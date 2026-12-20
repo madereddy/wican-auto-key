@@ -339,6 +339,7 @@ class VehicleProfile {
     ProximityConfig? proximity,
     bool? securityHardened,
     String? berryPack,
+    bool clearBerryPack = false,
     bool? drivewayTestConfirmed,
     PackIdentity? packIdentity,
     double? lastVoltage,
@@ -346,7 +347,7 @@ class VehicleProfile {
   }) {
     // A different WiCAN or a different pack invalidates the cached identity;
     // a different pack also invalidates the per-car driveway-test confirmation.
-    final newPack = berryPack ?? this.berryPack;
+    final newPack = clearBerryPack ? null : (berryPack ?? this.berryPack);
     final packChanged = newPack != this.berryPack;
     final deviceChanged = clearBleDevice ||
         (bleDeviceId != null && bleDeviceId != this.bleDeviceId);

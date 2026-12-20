@@ -48,7 +48,7 @@ class VehicleShareCodec {
 
   static Map<String, dynamic> toPayloadMap(VehicleProfile p) {
     final px = p.proximity;
-    final pack = berryPackFor(p);
+    final pack = p.berryPack ?? berryPackFor(p);
     return {
       'v': version,
       'name': p.name,
@@ -190,7 +190,8 @@ class VehicleShareCodec {
     while (existingIds.contains(id)) {
       id = 'veh_${(now ?? DateTime.now()).millisecondsSinceEpoch}_${n++}';
     }
-    final pack = json['pack'] is String ? text(json['pack'], '') : '';
+    final rawPack = json['pack'] is String ? text(json['pack'], '') : '';
+    final pack = RegExp(r'^[a-z0-9_]{1,40}$').hasMatch(rawPack) ? rawPack : '';
     return VehicleSharePreview(
       VehicleProfile(
         id: id,
@@ -201,6 +202,9 @@ class VehicleShareCodec {
         trunkLabel: text(json['trunk'], style == VehicleBodyStyle.sedan ? 'Trunk' : 'Tailgate'),
         supportsFactoryOilTemp: json['oil'] is bool ? json['oil'] as bool : true,
         proximity: proximity,
+        // Identity is re-checked (veh_info) and the driveway test re-confirmed
+        // on the receiving phone: both default to unknown / false.
+        berryPack: pack.isEmpty ? null : pack,
       ),
       pack.isEmpty ? null : pack,
     );

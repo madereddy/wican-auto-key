@@ -274,6 +274,14 @@ Future<void> showVehicleEditorDialog({
   var bodyStyle = existing?.bodyStyle ?? VehicleBodyStyle.suv;
   var paintColor = existing?.paintColor ?? VehiclePaintColor.classicSilver;
   var trunkManuallyEdited = isEdit;
+  // Which berry_scripts/<pack> runs on this car's WiCAN. Decides which
+  // controls work (vehicle.json). null = sensors only (no actuation).
+  var berryPack = existing?.berryPack;
+  final packOptions = <String>{
+    for (final t in VehicleProfile.templateCatalog) t.berryPack,
+    ?berryPack,
+  }.toList()
+    ..sort();
 
   return showDialog<void>(
     context: context,
@@ -299,6 +307,25 @@ Future<void> showVehicleEditorDialog({
                   labelText: 'Year / Make / Notes',
                   hintText: 'e.g. Toyota Main Body 0x750 or Honda CGW',
                 ),
+              ),
+              const SizedBox(height: 10),
+              DropdownButtonFormField<String?>(
+                key: const ValueKey('berry_pack_dropdown'),
+                initialValue: berryPack,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Berry Script Pack',
+                  helperText: 'Must match the scripts installed on this car\'s WiCAN',
+                ),
+                items: [
+                  const DropdownMenuItem<String?>(
+                    value: null,
+                    child: Text('None (sensors only)'),
+                  ),
+                  for (final p in packOptions)
+                    DropdownMenuItem<String?>(value: p, child: Text(p)),
+                ],
+                onChanged: (v) => setDialogState(() => berryPack = v),
               ),
               const SizedBox(height: 10),
               TextField(
@@ -402,6 +429,8 @@ Future<void> showVehicleEditorDialog({
                     bodyStyle: bodyStyle,
                     paintColor: paintColor,
                     trunkLabel: trunkLabel,
+                    berryPack: berryPack,
+                    clearBerryPack: berryPack == null,
                   ),
                 );
               } else {
@@ -413,6 +442,7 @@ Future<void> showVehicleEditorDialog({
                     bodyStyle: bodyStyle,
                     paintColor: paintColor,
                     trunkLabel: trunkLabel,
+                    berryPack: berryPack,
                   ),
                 );
               }

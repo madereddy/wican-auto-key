@@ -33,6 +33,22 @@ String _forge(Map<String, dynamic> m) =>
 
 void main() {
   deepLinkTests();
+  test('carries a custom vehicle\'s script pack; identity and driveway test start over', () {
+    final src = _source().copyWith(
+      name: 'My Daily',
+      berryPack: 'toyota_2015_main_body',
+      drivewayTestConfirmed: true,
+    );
+    final r = VehicleShareCodec.decode(VehicleShareCodec.encode(src)).profile;
+    expect(r.berryPack, 'toyota_2015_main_body');
+    expect(r.drivewayTestConfirmed, isFalse);
+  });
+
+  test('rejects a malformed pack name', () {
+    final r = VehicleShareCodec.decode(_forge({'v': 1, 'name': 'X', 'pack': '../etc'})).profile;
+    expect(r.berryPack, isNull);
+  });
+
   test('round-trips appearance and proximity tuning', () {
     final src = _source();
     final r = VehicleShareCodec.decode(VehicleShareCodec.encode(src)).profile;
