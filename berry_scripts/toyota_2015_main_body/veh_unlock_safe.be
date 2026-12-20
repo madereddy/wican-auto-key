@@ -12,7 +12,7 @@ import string
 var UNLOCK_FRAME   = '4005301100400000'  # Optional: replace with verified driver-only byte
 var LIGHTS_ON      = '4005301500400000'
 var LIGHTS_OFF     = '4005301500000000'
-var LIGHTS_HOLD_MS = 5500                # Safe under default 10s budget
+var LIGHTS_HOLD_MS = 4000                # Worst case ~8.35 s incl. 2 OBD timeouts + 5x 350 ms rx (10 s budget)
 
 def is_safe_to_actuate()
   var r_rpm = uds(0x7E0, 0x7E8, '01 0C')

@@ -4,22 +4,23 @@ publish_to: 'none'
 version: 0.5.0+1
 
 environment:
-  sdk: '>=3.4.0 <4.0.0'
+  sdk: '>=3.12.0 <4.0.0'
+  flutter: '>=3.44.0' # flutter_foreground_task 11.x
 
 dependencies:
   flutter:
     sdk: flutter
   # Pinned to final pure BSD-3-Clause release (2.0+ changed license)
   flutter_blue_plus: 1.36.8
-  flutter_foreground_task: ^8.17.0
-  permission_handler: ^11.3.1
+  flutter_foreground_task: ^11.0.3
+  permission_handler: ^13.1.1
   shared_preferences: ^2.3.3
   wakelock_plus: ^1.3.3
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  flutter_lints: ^4.0.0
+  flutter_lints: ^6.0.0
 
 flutter:
   uses-material-design: true

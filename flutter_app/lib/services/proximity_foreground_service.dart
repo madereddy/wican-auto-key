@@ -39,6 +39,10 @@ class ProximityServiceController {
         autoRunOnBoot: true,
         allowWakeLock: true,
         allowWifiLock: false,
+        // Walk-up must survive Android killing the service or the user
+        // swiping the app away from Recents.
+        allowAutoRestart: true,
+        stopWithTask: false,
       ),
     );
   }
@@ -409,7 +413,7 @@ class ProximityBleTaskHandler extends TaskHandler {
   }
 
   @override
-  Future<void> onDestroy(DateTime timestamp) async {
+  Future<void> onDestroy(DateTime timestamp, bool isTimeout) async {
     await _scanSub?.cancel();
     _scanSub = null;
     try {

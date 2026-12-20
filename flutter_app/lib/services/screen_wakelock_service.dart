@@ -6,8 +6,8 @@ class ScreenWakelockService {
   final Future<void> Function(bool enable)? _overrideToggle;
   bool _enabled = false;
 
-  ScreenWakelockService({Future<void> Function(bool enable)? overrideToggle})
-      : _overrideToggle = overrideToggle;
+  // Dart 3.12 private named parameter: callers still pass `overrideToggle:`.
+  ScreenWakelockService({this._overrideToggle});
 
   bool get isEnabled => _enabled;
 

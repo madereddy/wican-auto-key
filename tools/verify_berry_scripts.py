@@ -5,8 +5,12 @@ Static safety & contract verifier for WiCAN PRO v6 Berry scripts.
 Enforces AGENTS.md invariants:
 1. Every vehicle folder implements all 7 required contract scripts.
 2. Balanced Berry blocks (def/if/while/for matched with end).
-3. Total sleep_ms() inside each script stays safely under WiCAN PRO's
-   default 10,000 ms runtime budget (<= 8,500 ms).
+3. Estimated WORST-CASE runtime of each script stays safely under WiCAN PRO's
+   default 10,000 ms runtime budget (<= 8,500 ms). The estimate counts
+   sleep_ms(), receive timeouts (obd_isotp_rx / can_rx / obd_rx), uds()
+   requests at UDS_TIMEOUT_MS each (the ECM is normally asleep when parked,
+   so every OBD query times out), simple `while i < N` loop multipliers, and
+   the cost of calls to helper functions defined in the same script.
 4. Toyota 0x750 safety-critical scripts (veh_unlock_safe, veh_trunk) enforce
    OBD RPM (01 0C) and Speed (01 0D) interlocks before actuating.
 5. Toyota scripts never transmit to non-diagnostic CAN IDs (only 0x750 / 0x7E0).
@@ -48,27 +52,106 @@ def check_balanced_blocks(src: str) -> list[str]:
     return errors
 
 
-def estimate_sleep_ms(src: str) -> int:
-    vars_int = {}
-    for m in re.finditer(r"^\s*var\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(\d+)", src, re.M):
-        vars_int[m.group(1)] = int(m.group(2))
+# Worst-case wait assumed for one uds() request that gets no reply.
+# Assumption until measured on hardware: tighten once the WiCAN PRO v6
+# Berry uds() timeout is confirmed in the car.
+UDS_TIMEOUT_MS = 1000
 
-    loop_mult = 1
-    total = 0
+_WAIT_PATTERNS = [
+    (re.compile(r"\bsleep_ms\(\s*([A-Za-z0-9_]+)\s*\)"), None),
+    (re.compile(r"\b(?:obd_isotp_rx|can_rx|obd_rx)\(\s*([A-Za-z0-9_]+)\s*\)"), None),
+    (re.compile(r"\buds\("), UDS_TIMEOUT_MS),
+]
+
+
+def _strip_comment(raw: str) -> str:
+    return raw.split("#", 1)[0].strip()
+
+
+def _int_vars(src: str) -> dict[str, int]:
+    return {
+        m.group(1): int(m.group(2))
+        for m in re.finditer(r"^\s*var\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(\d+)", src, re.M)
+    }
+
+
+def _split_functions(src: str) -> tuple[dict[str, list[str]], list[str]]:
+    """Returns ({function_name: body_lines}, top_level_lines)."""
+    funcs: dict[str, list[str]] = {}
+    top: list[str] = []
+    current: str | None = None
+    depth = 0
     for raw in src.splitlines():
-        line = raw.split("#", 1)[0].strip()
+        line = _strip_comment(raw)
+        if not line:
+            continue
+        if current is None:
+            m_def = re.match(r"^def\s+([A-Za-z_][A-Za-z0-9_]*)", line)
+            if m_def:
+                current = m_def.group(1)
+                funcs[current] = []
+                depth = 1
+                continue
+            top.append(line)
+            continue
+        if re.match(r"^(def|if|while|for)\b", line):
+            depth += 1
+        elif re.match(r"^end\b", line):
+            depth -= 1
+            if depth == 0:
+                current = None
+                continue
+        funcs[current].append(line)
+    return funcs, top
+
+
+def _line_wait_ms(line: str, vars_int: dict[str, int]) -> int:
+    total = 0
+    for pattern, fixed in _WAIT_PATTERNS:
+        for m in pattern.finditer(line):
+            if fixed is not None:
+                total += fixed
+                continue
+            arg = m.group(1)
+            total += int(arg) if arg.isdigit() else vars_int.get(arg, 0)
+    return total
+
+
+def _block_cost(lines: list[str], vars_int, func_costs: dict[str, int]) -> int:
+    total = 0
+    loop_stack: list[int] = []
+    mult = 1
+    for line in lines:
+        if re.match(r"^end\b", line):
+            if loop_stack:
+                mult //= loop_stack.pop()
+            continue
+        # Waits/calls on this line (including inside if/while conditions)
+        cost = _line_wait_ms(line, vars_int)
+        for name, fcost in func_costs.items():
+            cost += fcost * len(re.findall(rf"\b{re.escape(name)}\s*\(", line))
+        total += cost * mult
         m_loop = re.match(r"^while\s+\w+\s*<\s*(\d+)", line)
         if m_loop:
-            loop_mult = int(m_loop.group(1))
-            continue
-        if re.match(r"^end\b", line) and loop_mult > 1:
-            loop_mult = 1
-            continue
-        for m_sleep in re.finditer(r"sleep_ms\(\s*([A-Za-z0-9_]+)\s*\)", line):
-            arg = m_sleep.group(1)
-            val = int(arg) if arg.isdigit() else vars_int.get(arg, 0)
-            total += val * loop_mult
+            loop_stack.append(int(m_loop.group(1)))
+            mult *= loop_stack[-1]
+        elif re.match(r"^(def|if|for|while)\b", line):
+            loop_stack.append(1)
     return total
+
+
+def estimate_runtime_ms(src: str) -> int:
+    """Conservative worst-case runtime estimate for one Berry script."""
+    vars_int = _int_vars(src)
+    funcs, top = _split_functions(src)
+    func_costs: dict[str, int] = {}
+    # Resolve helper costs (helpers may call earlier helpers; iterate to a fixpoint).
+    for _ in range(len(funcs) + 1):
+        func_costs = {
+            name: _block_cost(body, vars_int, {k: v for k, v in func_costs.items() if k != name})
+            for name, body in funcs.items()
+        }
+    return _block_cost(top, vars_int, func_costs)
 
 
 def main() -> int:
@@ -95,10 +178,10 @@ def main() -> int:
             for err in check_balanced_blocks(src):
                 failures.append(f"{vdir.name}/{req}: {err}")
 
-            sleep_total = estimate_sleep_ms(src)
-            if sleep_total > MAX_SLEEP_BUDGET_MS:
+            runtime_ms = estimate_runtime_ms(src)
+            if runtime_ms > MAX_SLEEP_BUDGET_MS:
                 failures.append(
-                    f"{vdir.name}/{req}: estimated sleep_ms total {sleep_total}ms "
+                    f"{vdir.name}/{req}: estimated worst-case runtime {runtime_ms}ms "
                     f"exceeds safe default budget ({MAX_SLEEP_BUDGET_MS}ms)"
                 )
 
@@ -121,7 +204,7 @@ def main() -> int:
                             f"{vdir.name}/{req}: missing is_safe_to_actuate() gate"
                         )
 
-            print(f"  OK {req:<20} (est sleep={sleep_total}ms)")
+            print(f"  OK {req:<20} (est worst-case runtime={runtime_ms}ms)")
 
     if failures:
         print("\nBERRY VERIFICATION FAILED:", file=sys.stderr)

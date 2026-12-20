@@ -220,6 +220,11 @@ final class WicanIosProximityBridge: NSObject {
       }
 
       if self.proximityEnabled {
+        // Tap-to-Confirm, "Unlock Now" and "Emergency Panic" are delivered as
+        // local notifications. Ask natively: permission_handler's iOS
+        // notification permission is compiled out unless the Podfile defines
+        // PERMISSION_NOTIFICATIONS=1, so its request never shows a prompt.
+        self.requestNotificationAuthorizationIfNeeded()
         if !wasEnabled || deviceChanged {
           // Safety invariant: enabling while standing next to the car starts in
           // away-cooldown and never fires immediately.
@@ -358,6 +363,22 @@ final class WicanIosProximityBridge: NSObject {
       options: []
     )
     UNUserNotificationCenter.current().setNotificationCategories([category])
+  }
+
+  private func requestNotificationAuthorizationIfNeeded() {
+    let center = UNUserNotificationCenter.current()
+    center.getNotificationSettings { settings in
+      guard settings.authorizationStatus == .notDetermined else { return }
+      center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+        if !granted {
+          self.emitStatus(
+            state: "cooldownWaitingAway",
+            message: "Notifications are off — Tap-to-Confirm alerts will not appear",
+            rssi: nil
+          )
+        }
+      }
+    }
   }
 
   private func postTapToConfirmNotification(vehicleName: String, rssi: Int) {

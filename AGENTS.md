@@ -38,7 +38,7 @@ Do **NOT** weaken, bypass, or remove any of these invariants during refactors or
    - **Phone side:** Check 12V battery voltage via `GET /api/status` and abort auto-unlock if `>= 13.4 V` (alternator charging / engine running).
    - **WiCAN Berry side:** `veh_unlock_safe.be` and `veh_trunk.be` MUST check OBD-II RPM (`01 0C`) and Speed (`01 0D`) on `0x7E0`/`0x7E8` and abort if `RPM > 0` or `Speed > 0`.
 3. **Berry Runtime Budget Safety:**
-   - WiCAN PRO's default Berry runtime budget is **10 seconds** (configurable up to 120 s). Any script that turns ON an active test (horn, headlights) MUST turn it OFF well inside the configured budget (default `<= 7s` total runtime unless explicitly documented).
+   - WiCAN PRO's default Berry runtime budget is **10 seconds** (configurable up to 120 s). Any script that turns ON an active test (horn, headlights) MUST turn it OFF well inside the configured budget. `tools/verify_berry_scripts.py` enforces an estimated **worst-case** runtime of `<= 8.5 s` per script, counting `sleep_ms`, receive timeouts (`obd_isotp_rx`/`can_rx`/`obd_rx`), each `uds()` call as a 1 s timeout (the ECM is asleep when parked), loops, and helper-function calls.
 4. **CAN Bus Safety:**
    - Confine Corolla active-test commands strictly to Main Body ECU `0x750` (sub-ECU `0x40`, Service `0x30`). Never transmit to powertrain/ABS/airbag/steering broadcast IDs (`0x000`–`0x6FF`).
 5. **Security & Secrets Hygiene:**
@@ -64,7 +64,7 @@ Do **NOT** weaken, bypass, or remove any of these invariants during refactors or
   - **Android:** Uses ATT-acknowledged indications (`forceIndications: true`) + `createBond()` + `mtu: 517`.
   - **iOS:** CoreBluetooth automatically selects **notifications** when both notify & indicate are offered. Therefore, iOS **MUST** run with `useNotifications: true` and send `CREDIT` frames (type `6`, `uint32 LE` cumulative bytes) every `4096` bytes during downloads, or WiCAN stalls after 16 KB and closes the stream after 30 s.
   - **iOS Connect Guards:** NEVER call `device.createBond()` or pass an explicit `mtu:` request on iOS (CoreBluetooth manages MTU and triggers the passkey prompt automatically on first encrypted GATT access).
-- **Dependency Pinning:** Keep `flutter_blue_plus: 1.36.8` pinned (final pure BSD-3-Clause release; `2.0+` changed licensing and API signatures).
+- **Dependency Pinning:** Keep `flutter_blue_plus: 1.36.8` pinned (final pure BSD-3-Clause release; `2.0+` changed licensing and API signatures). This pin also holds `wakelock_plus` at `1.8.0`. `flutter_foreground_task` is on `11.x` (requires Flutter `>= 3.44`; CI pins the Flutter version).
 
 ### Platform Differences (Android vs. iPhone)
 | Area | Android | iPhone (iOS) |
