@@ -8,9 +8,22 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import '../models/vehicle_profile.dart';
 import '../protocol/wican_ble_http.dart';
 import 'proximity_engine.dart';
+import 'walk_away_relock.dart';
 
 const String kNotifBtnUnlock = 'btn_quick_unlock';
+const String kNotifBtnLockMeIn = 'btn_lock_me_in';
 const String kNotifBtnPanic = 'btn_panic';
+
+const List<NotificationButton> _kButtonsLocked = [
+  NotificationButton(id: kNotifBtnUnlock, text: 'Unlock'),
+  NotificationButton(id: kNotifBtnPanic, text: 'Panic'),
+];
+
+/// Shown after an unlock: one tap locks her in once she is seated.
+const List<NotificationButton> _kButtonsUnlocked = [
+  NotificationButton(id: kNotifBtnLockMeIn, text: 'Lock me in'),
+  NotificationButton(id: kNotifBtnPanic, text: 'Panic'),
+];
 
 /// Entry point for the Android Foreground Service isolate.
 @pragma('vm:entry-point')
@@ -58,10 +71,7 @@ class ProximityServiceController {
       value: jsonEncode(vehicle.toJson()),
     );
 
-    final buttons = <NotificationButton>[
-      const NotificationButton(id: kNotifBtnUnlock, text: 'Unlock'),
-      const NotificationButton(id: kNotifBtnPanic, text: 'Panic'),
-    ];
+    const buttons = _kButtonsLocked;
 
     if (await FlutterForegroundTask.isRunningService) {
       FlutterForegroundTask.sendDataToTask({
@@ -95,6 +105,16 @@ class ProximityServiceController {
   static void sendForceArm() {
     FlutterForegroundTask.sendDataToTask({'type': 'force_arm'});
   }
+
+  /// Tells the running guard that the app itself sent a lock or unlock, so
+  /// walk-away relock and the "Lock me in" button follow the real state.
+  static Future<void> sendLockCommanded({required bool locked}) async {
+    if (!await FlutterForegroundTask.isRunningService) return;
+    FlutterForegroundTask.sendDataToTask({
+      'type': 'lock_commanded',
+      'locked': locked,
+    });
+  }
 }
 
 /// Runs inside Android's `connectedDevice` foreground service.
@@ -119,6 +139,7 @@ class ProximityBleTaskHandler extends TaskHandler {
 
   VehicleProfile? _vehicle;
   ProximityEngine? _engine;
+  WalkAwayRelockGuard? _relock;
 
   StreamSubscription<List<ScanResult>>? _scanSub;
   AndroidScanMode? _activeScanMode;
@@ -148,6 +169,7 @@ class ProximityBleTaskHandler extends TaskHandler {
       final parsed = VehicleProfile.fromJson(jsonDecode(raw) as Map<String, dynamic>);
       _vehicle = parsed;
       _engine = ProximityEngine(config: parsed.proximity);
+      _relock = WalkAwayRelockGuard(config: parsed.proximity);
     } catch (_) {}
   }
 
@@ -165,15 +187,45 @@ class ProximityBleTaskHandler extends TaskHandler {
       if (_engine == null || deviceChanged) {
         // New car / new WiCAN: always start in away-cooldown.
         _engine = ProximityEngine(config: parsed.proximity);
+        _relock = WalkAwayRelockGuard(config: parsed.proximity);
         _windowBestRssi = null;
         _lastTargetTimestamp = null;
       } else {
         _engine!.updateConfig(parsed.proximity);
+        (_relock ??= WalkAwayRelockGuard(config: parsed.proximity))
+            .updateConfig(parsed.proximity);
       }
     } else if (type == 'force_arm') {
       _engine?.forceArmForTesting();
       _pushStatusToUi('Armed manually for testing', null);
+    } else if (type == 'lock_commanded' && data['locked'] is bool) {
+      final v = _vehicle;
+      if (v != null) unawaited(_onLockStateCommanded(v, locked: data['locked'] as bool));
     }
+  }
+
+  /// Keeps walk-away relock and the notification buttons in step with the
+  /// last lock / unlock that actually reached the car.
+  Future<void> _onLockStateCommanded(VehicleProfile vehicle, {required bool locked}) async {
+    if (locked) {
+      _relock?.cancel();
+    } else {
+      // Unlocked by hand (app / notification) while near the car: the next
+      // walk-up must still wait for a full away-cooldown.
+      _engine?.markUnlockedNow();
+      _relock?.armAfterUnlock();
+    }
+    final cfg = vehicle.proximity;
+    final showLockMeIn = !locked && cfg.lockMeInPrompt;
+    await FlutterForegroundTask.updateService(
+      notificationTitle: locked ? 'Auto-Key • ${vehicle.name}' : '${vehicle.name} unlocked',
+      notificationText: locked
+          ? 'Locked'
+          : (cfg.walkAwayRelock
+              ? 'Tap "Lock me in" once seated. Relocks if you walk away.'
+              : 'Tap "Lock me in" once seated.'),
+      notificationButtons: showLockMeIn ? _kButtonsUnlocked : _kButtonsLocked,
+    );
   }
 
   @override
@@ -183,6 +235,8 @@ class ProximityBleTaskHandler extends TaskHandler {
 
     if (id == kNotifBtnPanic) {
       _enqueueScript(v, 'veh_panic', checkVoltage: false);
+    } else if (id == kNotifBtnLockMeIn) {
+      _enqueueScript(v, 'veh_lock', checkVoltage: false);
     } else if (id == kNotifBtnUnlock) {
       _engine?.markUnlockedNow();
       _enqueueScript(v, v.proximity.unlockScriptName, checkVoltage: false);
@@ -257,6 +311,18 @@ class ProximityBleTaskHandler extends TaskHandler {
 
       final eval = engine.onScanSample(rssi: sample);
       _pushStatusToUi(eval.reason, sample);
+
+      // Walk-away relock: the doors were unlocked recently and the signal is
+      // fading. Locking needs no voltage check (always the safe direction).
+      final relock = _relock?.onSample(rssi: sample) ?? RelockDecision.none;
+      if (relock == RelockDecision.relockNow) {
+        _pushStatusToUi('Walked away from unlocked car — locking', sample);
+        await FlutterForegroundTask.updateService(
+          notificationTitle: 'Auto-Key • ${vehicle.name}',
+          notificationText: 'You walked away — locking doors',
+        );
+        _enqueueScript(vehicle, 'veh_lock', checkVoltage: false, isRelock: true);
+      }
 
       if (eval.state != _lastNotifiedState || eval.trigger != ProximityTrigger.none) {
         _lastNotifiedState = eval.state;
@@ -345,6 +411,7 @@ class ProximityBleTaskHandler extends TaskHandler {
     VehicleProfile vehicle,
     String scriptName, {
     required bool checkVoltage,
+    bool isRelock = false,
   }) {
     _scriptsInFlight += 1;
     _scriptChain = _scriptChain.then((_) async {
@@ -353,6 +420,7 @@ class ProximityBleTaskHandler extends TaskHandler {
           vehicle,
           scriptName,
           checkVoltage: checkVoltage,
+          isRelock: isRelock,
         );
       } finally {
         _scriptsInFlight -= 1;
@@ -365,8 +433,10 @@ class ProximityBleTaskHandler extends TaskHandler {
     VehicleProfile vehicle,
     String scriptName, {
     required bool checkVoltage,
+    bool isRelock = false,
   }) async {
     final client = WicanBleHttpClient();
+    var reachedCar = false;
     try {
       final device = BluetoothDevice.fromId(vehicle.bleDeviceId!);
       await client.connect(device);
@@ -383,15 +453,32 @@ class ProximityBleTaskHandler extends TaskHandler {
       }
 
       final res = await client.runBerryScript(scriptName);
+      reachedCar = true;
       final ok = res.isOk;
       final summary = ok
-          ? 'Auto-ran $scriptName (${res.latency.inMilliseconds} ms)'
+          ? (isRelock
+              ? 'Walk-away lock sent (${res.latency.inMilliseconds} ms)'
+              : 'Auto-ran $scriptName (${res.latency.inMilliseconds} ms)')
           : '$scriptName HTTP ${res.statusCode}';
 
-      await FlutterForegroundTask.updateService(
-        notificationTitle: 'Auto-Key • ${vehicle.name}',
-        notificationText: summary,
-      );
+      final cfg = vehicle.proximity;
+      if (ok && WalkAwayRelockGuard.isLockScript(scriptName)) {
+        await _onLockStateCommanded(vehicle, locked: true);
+        await FlutterForegroundTask.updateService(notificationText: summary);
+      } else if (ok && WalkAwayRelockGuard.isUnlockScript(scriptName, cfg)) {
+        await _onLockStateCommanded(vehicle, locked: false);
+      } else if (isRelock) {
+        await FlutterForegroundTask.updateService(
+          notificationTitle: '${vehicle.name} may still be UNLOCKED',
+          notificationText: 'Walk-away lock failed ($summary). Lock it from the app.',
+          notificationButtons: _kButtonsUnlocked,
+        );
+      } else {
+        await FlutterForegroundTask.updateService(
+          notificationTitle: 'Auto-Key • ${vehicle.name}',
+          notificationText: summary,
+        );
+      }
       FlutterForegroundTask.sendDataToMain({
         'type': 'script_triggered',
         'script': scriptName,
@@ -400,6 +487,14 @@ class ProximityBleTaskHandler extends TaskHandler {
       });
     } catch (e) {
       _pushStatusToUi('Trigger $scriptName failed: $e', null);
+      if (isRelock && !reachedCar) {
+        // Out of reach already: say so loudly instead of failing silently.
+        await FlutterForegroundTask.updateService(
+          notificationTitle: '${vehicle.name} may still be UNLOCKED',
+          notificationText: 'Walk-away lock could not reach the car. Lock it when back in range.',
+          notificationButtons: _kButtonsUnlocked,
+        );
+      }
     } finally {
       await Future.delayed(const Duration(milliseconds: 250));
       await client.disconnect();

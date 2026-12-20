@@ -19,6 +19,7 @@ void main() {
         if (call.method == 'configureProximity') return true;
         if (call.method == 'stopProximity') return true;
         if (call.method == 'forceArmForTesting') return true;
+        if (call.method == 'noteLockCommand') return true;
         if (call.method == 'getStatus') {
           return <String, dynamic>{'platform': 'ios', 'armedAway': true};
         }
@@ -50,6 +51,10 @@ void main() {
       await coordinator.forceArmForTesting();
       expect(iosCalls.last.method, 'forceArmForTesting');
 
+      await coordinator.notifyLockCommanded(locked: false);
+      expect(iosCalls.last.method, 'noteLockCommand');
+      expect((iosCalls.last.arguments as Map)['locked'], isFalse);
+
       // Disabling proximity pushes `enabled: false` to native iOS so the
       // disable is persisted (survives relaunch / state restoration).
       final stopped = await coordinator.startOrUpdate(
@@ -72,6 +77,7 @@ void main() {
       var androidStarted = false;
       var androidStopped = false;
       var androidForced = false;
+      final lockReports = <bool>[];
 
       final coordinator = ProximityCoordinator(
         isIosOverride: false,
@@ -86,6 +92,9 @@ void main() {
         androidForceArm: () {
           androidForced = true;
         },
+        androidLockCommanded: ({required bool locked}) async {
+          lockReports.add(locked);
+        },
       );
 
       final vehicle = VehicleProfile.defaults().first.copyWith(
@@ -99,6 +108,11 @@ void main() {
 
       await coordinator.forceArmForTesting();
       expect(androidForced, isTrue);
+
+      await coordinator.notifyLockCommanded(locked: false);
+      await coordinator.notifyLockCommanded(locked: true);
+      expect(lockReports, [false, true]);
+      expect(iosCalls, isEmpty);
 
       await coordinator.stop();
       expect(androidStopped, isTrue);

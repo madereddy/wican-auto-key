@@ -19,6 +19,7 @@ class ProximityCoordinator {
   final Future<bool> Function(VehicleProfile) _androidStartOrUpdate;
   final Future<void> Function() _androidStop;
   final void Function() _androidForceArm;
+  final Future<void> Function({required bool locked}) _androidLockCommanded;
 
   StreamSubscription<Map<String, dynamic>>? _iosEventSub;
   void Function(Object data)? _androidCallback;
@@ -30,12 +31,15 @@ class ProximityCoordinator {
     Future<bool> Function(VehicleProfile)? androidStartOrUpdate,
     Future<void> Function()? androidStop,
     void Function()? androidForceArm,
+    Future<void> Function({required bool locked})? androidLockCommanded,
   })  : _isIos = isIosOverride ?? Platform.isIOS,
         _isAndroid = isAndroidOverride ?? Platform.isAndroid,
         _iosBridge = iosBridge ?? IosProximityBridge(),
         _androidStartOrUpdate = androidStartOrUpdate ?? ProximityServiceController.startOrUpdate,
         _androidStop = androidStop ?? ProximityServiceController.stop,
-        _androidForceArm = androidForceArm ?? ProximityServiceController.sendForceArm;
+        _androidForceArm = androidForceArm ?? ProximityServiceController.sendForceArm,
+        _androidLockCommanded =
+            androidLockCommanded ?? ProximityServiceController.sendLockCommanded;
 
   bool get isIos => _isIos;
   bool get isAndroid => _isAndroid;
@@ -93,6 +97,21 @@ class ProximityCoordinator {
       await _iosBridge.stop();
     } else if (_isAndroid) {
       await _androidStop();
+    }
+  }
+
+  /// The app itself sent a lock (`locked: true`) or unlock that succeeded.
+  /// Lets the background guard arm / cancel walk-away relock and swap its
+  /// "Lock me in" action. No-op when the guard is not running.
+  Future<void> notifyLockCommanded({required bool locked}) async {
+    try {
+      if (_isIos) {
+        await _iosBridge.noteLockCommand(locked: locked);
+      } else if (_isAndroid) {
+        await _androidLockCommanded(locked: locked);
+      }
+    } catch (_) {
+      // Best effort: the command itself already succeeded.
     }
   }
 

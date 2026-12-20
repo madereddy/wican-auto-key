@@ -34,6 +34,7 @@ Do **NOT** weaken, bypass, or remove any of these invariants during refactors or
    - `ProximityEngine` MUST require a full **away-cooldown** (default 90 s at `<= -86 dBm` or unseen) before arming, and **multi-sample confirmation** (3-sample moving average + 3 consecutive hits) to reject RF reflection spikes.
    - Enabling proximity while standing near the car MUST start in `cooldownWaitingAway` (never fire immediately).
    - Keep **Tap-to-Confirm Mode** and **Hold-for-Panic (`veh_panic`)** first-class features.
+   - Keep **Lock Me In** (one-tap lock offered after every unlock: home `LockMeInCard`, Android notification button, iOS `WICAN_LOCK_ME_IN` notification) and **Walk-Away Relock** first-class. `WalkAwayRelockGuard` (Dart) and the relock watch in `WicanIosProximityBridge.swift` must stay in step: arm only after an unlock actually succeeded, watch at most `walkAwayRelockWindowSeconds` (180 s), fire on the same 3-sample average + `requiredConfirmSamples` consecutive hits at a fade threshold clamped >= 8 dB below `unlockRssiDbm` (default -78 dBm, still inside BLE range so the lock can be delivered), fire once per unlock, cancel on any lock, never voltage-gate a lock, and warn ("may still be UNLOCKED") when the lock could not be delivered.
 2. **Defense-in-Depth Moving/Running Interlocks:**
    - **Phone side:** Check 12V battery voltage via `GET /api/battery` (`{"voltage": 12.6}`; `/api/status` has no voltage) and abort auto-unlock if `>= 13.4 V` (alternator charging / engine running).
    - **WiCAN Berry side:** `veh_unlock_safe.be` and `veh_trunk.be` MUST check OBD-II RPM (`01 0C`) and Speed (`01 0D`) on `0x7E0`/`0x7E8` and abort if `RPM > 0` or `Speed > 0`.
@@ -109,6 +110,7 @@ wican-auto-key/
 │   │   ├── services/
 │   │   │   ├── storage_service.dart
 │   │   │   ├── proximity_engine.dart        # Pure-Dart deterministic safety state machine
+│   │   │   ├── walk_away_relock.dart        # Pure-Dart relock-after-unlock watcher
 │   │   │   ├── proximity_foreground_service.dart # Android connectedDevice FGS
 │   │   │   ├── ios_proximity_bridge.dart    # Dart MethodChannel/EventChannel wrapper for iOS
 │   │   │   └── proximity_coordinator.dart   # Unified Android + iOS proximity router

@@ -351,6 +351,43 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
             onChanged: (v) => _update(_cfg.copyWith(enableVoltageInterlock: v)),
           ),
 
+          const Divider(height: 22),
+
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('"Lock Me In" Button After Unlock'),
+            subtitle: const Text(
+              'Big one-tap lock on the home screen and in the notification once you are seated',
+              style: TextStyle(fontSize: 12, color: Colors.white54),
+            ),
+            value: _cfg.lockMeInPrompt,
+            onChanged: (v) => _update(_cfg.copyWith(lockMeInPrompt: v)),
+          ),
+
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Relock If I Walk Away'),
+            subtitle: Text(
+              'Within ${(_cfg.walkAwayRelockWindowSeconds / 60).round()} min of an unlock, locks again if '
+              'the signal fades below ${_cfg.walkAwayLockRssiDbm} dBm (you turned back). '
+              'Needs the walk-up guard on.',
+              style: const TextStyle(fontSize: 12, color: Colors.white54),
+            ),
+            value: _cfg.walkAwayRelock,
+            onChanged: (v) => _update(_cfg.copyWith(walkAwayRelock: v)),
+          ),
+          if (_cfg.walkAwayRelock)
+            Slider(
+              min: -90,
+              max: -70,
+              divisions: 20,
+              value: _cfg.walkAwayLockRssiDbm.toDouble().clamp(-90, -70),
+              label: '${_cfg.walkAwayLockRssiDbm} dBm',
+              onChanged: (v) => _update(_cfg.copyWith(walkAwayLockRssiDbm: v.round())),
+            ),
+
           const SizedBox(height: 14),
           if (_cfg.enabled)
             OutlinedButton.icon(

@@ -60,3 +60,13 @@ Android OEMs aggressively kill background BLE scanners unless exempted:
    - Door unlocks within ~1.5–2 seconds of reaching the driver's door handle.
    - Phone disconnects BLE cleanly immediately after.
    - Walking away again does **not** re-trigger unlock.
+
+## Phase 6: Lock Me In & Walk-Away Relock Check
+Both are on by default (**Safety & Proximity** sheet → *"Lock Me In" Button After Unlock* and *Relock If I Walk Away*). Relock only runs while the walk-up guard is enabled, because it reuses the guard's Bluetooth scan / held link.
+1. **Lock me in:** walk up until the doors unlock, get in and close the door. The home screen shows a big **Lock me in** card, and the notification (Android) / a lock-screen notification (iPhone) offers **Lock me in**. Tap it: doors lock and the prompt disappears.
+2. **Turned back:** walk up until the doors unlock, then *don't* open the door: turn around and walk back toward the house at normal pace. Within ~10–40 ft the car should lock again and the notification should say so.
+3. **No false relock at the door:** unlock, then stand at the driver's door for 30 s with the phone in the purse, turning and bending as you would loading bags. The car must stay unlocked. If it relocks, lower *walk-away relock threshold* (more negative, e.g. `-82 dBm`).
+4. **Too late warning:** unlock, then run or drive the phone quickly out of range. If the lock could not be delivered, you get a **"may still be UNLOCKED"** notification. Lock it once you are back in range.
+5. **Sitting in the car:** unlock, get in and sit for 3+ minutes without locking. Nothing should happen (the watch expires after the window; default 3 min).
+
+Locking is the fail-safe direction: a false relock while you sit in the car just locks you in, and one at the door costs a tap on Unlock. Note the car's own crank can briefly drop the WiCAN link; on iPhone that may show the "may still be UNLOCKED" warning while you are already inside. Lock from the app to clear it.

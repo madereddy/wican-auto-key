@@ -43,6 +43,12 @@ class IosProximityBridge {
     await _methodChannel.invokeMethod<bool>('forceArmForTesting');
   }
 
+  /// The Flutter UI sent a lock / unlock that succeeded (see
+  /// `WicanIosProximityBridge.noteLockCommand`).
+  Future<void> noteLockCommand({required bool locked}) async {
+    await _methodChannel.invokeMethod<bool>('noteLockCommand', {'locked': locked});
+  }
+
   Future<Map<String, dynamic>> getStatus() async {
     final res = await _methodChannel.invokeMethod<Map<dynamic, dynamic>>('getStatus');
     return res == null ? <String, dynamic>{} : Map<String, dynamic>.from(res);

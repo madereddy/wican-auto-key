@@ -28,7 +28,7 @@ rm -rf /tmp/wican_ios_backup
    - `WicanBleFrameCodec.swift`
    - `WicanIosProximityBridge.swift`
    - `WicanAppIntents.swift`
-3. Add `ios/RunnerTests/WicanBleFrameCodecTests.swift` to the **RunnerTests** target.
+3. Add `ios/RunnerTests/WicanBleFrameCodecTests.swift` and `ios/RunnerTests/WicanNativeConfigTests.swift` to the **RunnerTests** target.
 4. Set **Minimum Deployments → iOS 16.0** (required for `AppIntents` / Action Button / Lock Screen shortcuts).
 5. Merge the keys from `ios/Runner/Info.plist.snippet.xml` into `ios/Runner/Info.plist`:
    - `NSBluetoothAlwaysUsageDescription`

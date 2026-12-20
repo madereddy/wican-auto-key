@@ -49,6 +49,20 @@ class ProximityConfig {
   /// Berry script executed on Stage 1 approach (`veh_lights` by default).
   final String welcomeLightsScriptName;
 
+  /// Lock again automatically if the user walks away (signal fades) within
+  /// [walkAwayRelockWindowSeconds] of an unlock. Locking is the fail-safe direction.
+  final bool walkAwayRelock;
+
+  /// Fade threshold (dBm) for walk-away relock. Must stay well inside BLE
+  /// range so the lock can still be delivered; clamped below [unlockRssiDbm].
+  final int walkAwayLockRssiDbm;
+
+  /// How long after an unlock walk-away relock keeps watching.
+  final int walkAwayRelockWindowSeconds;
+
+  /// After an unlock, offer a one-tap "Lock me in" (notification + app).
+  final bool lockMeInPrompt;
+
   const ProximityConfig({
     this.enabled = false,
     this.unlockRssiDbm = -62,
@@ -62,6 +76,10 @@ class ProximityConfig {
     this.requireTapConfirmation = false,
     this.unlockScriptName = 'veh_unlock_safe',
     this.welcomeLightsScriptName = 'veh_lights',
+    this.walkAwayRelock = true,
+    this.walkAwayLockRssiDbm = -78,
+    this.walkAwayRelockWindowSeconds = 180,
+    this.lockMeInPrompt = true,
   });
 
   ProximityConfig copyWith({
@@ -77,6 +95,10 @@ class ProximityConfig {
     bool? requireTapConfirmation,
     String? unlockScriptName,
     String? welcomeLightsScriptName,
+    bool? walkAwayRelock,
+    int? walkAwayLockRssiDbm,
+    int? walkAwayRelockWindowSeconds,
+    bool? lockMeInPrompt,
   }) {
     return ProximityConfig(
       enabled: enabled ?? this.enabled,
@@ -91,6 +113,11 @@ class ProximityConfig {
       requireTapConfirmation: requireTapConfirmation ?? this.requireTapConfirmation,
       unlockScriptName: unlockScriptName ?? this.unlockScriptName,
       welcomeLightsScriptName: welcomeLightsScriptName ?? this.welcomeLightsScriptName,
+      walkAwayRelock: walkAwayRelock ?? this.walkAwayRelock,
+      walkAwayLockRssiDbm: walkAwayLockRssiDbm ?? this.walkAwayLockRssiDbm,
+      walkAwayRelockWindowSeconds:
+          walkAwayRelockWindowSeconds ?? this.walkAwayRelockWindowSeconds,
+      lockMeInPrompt: lockMeInPrompt ?? this.lockMeInPrompt,
     );
   }
 
@@ -107,6 +134,10 @@ class ProximityConfig {
         'requireTapConfirmation': requireTapConfirmation,
         'unlockScriptName': unlockScriptName,
         'welcomeLightsScriptName': welcomeLightsScriptName,
+        'walkAwayRelock': walkAwayRelock,
+        'walkAwayLockRssiDbm': walkAwayLockRssiDbm,
+        'walkAwayRelockWindowSeconds': walkAwayRelockWindowSeconds,
+        'lockMeInPrompt': lockMeInPrompt,
       };
 
   factory ProximityConfig.fromJson(Map<String, dynamic>? json) {
@@ -124,6 +155,11 @@ class ProximityConfig {
       requireTapConfirmation: (json['requireTapConfirmation'] as bool?) ?? false,
       unlockScriptName: (json['unlockScriptName'] as String?) ?? 'veh_unlock_safe',
       welcomeLightsScriptName: (json['welcomeLightsScriptName'] as String?) ?? 'veh_lights',
+      walkAwayRelock: (json['walkAwayRelock'] as bool?) ?? true,
+      walkAwayLockRssiDbm: (json['walkAwayLockRssiDbm'] as num?)?.toInt() ?? -78,
+      walkAwayRelockWindowSeconds:
+          (json['walkAwayRelockWindowSeconds'] as num?)?.toInt() ?? 180,
+      lockMeInPrompt: (json['lockMeInPrompt'] as bool?) ?? true,
     );
   }
 }

@@ -33,6 +33,7 @@ import '../widgets/ambient_backdrop.dart';
 import '../widgets/car3d/car_model.dart';
 import '../widgets/car3d/car_showroom.dart';
 import '../widgets/home_controls.dart';
+import '../widgets/lock_me_in_card.dart';
 import '../widgets/vehicle_silhouette.dart';
 
 enum _ActiveView {
@@ -92,6 +93,11 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
   /// The WiCAN has no door-state feedback, so this is not a sensor reading.
   bool? _lockedState;
   DateTime? _lockChangedAt;
+
+  /// "Lock me in" stays on the home screen this long after an unlock.
+  static const Duration _lockMeInVisibleFor = Duration(minutes: 10);
+  bool _lockMeInDismissed = false;
+  Timer? _lockMeInTimer;
 
   VehicleProfile get _vehicle => _vehicles[_selectedIndex];
 
@@ -153,6 +159,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
   void dispose() {
     unawaited(_wakelock.setEnabled(false));
     _toastTimer?.cancel();
+    _lockMeInTimer?.cancel();
     _telemetrySub?.cancel();
     _telemetry.dispose();
     _coordinator.dispose();
@@ -243,10 +250,54 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     } else if (type == 'script_triggered') {
       final summary = (data['summary'] as String?) ?? 'Auto-unlock executed';
       final ok = (data['ok'] as bool?) ?? true;
+      final script = data['script'] as String?;
       _appendLog('BG: $summary');
       _setToast(summary, ok: ok);
-      if (ok) _triggerLightFlash();
+      if (ok) {
+        _triggerLightFlash();
+        // The background guard (or iOS native bridge) already knows; only
+        // mirror the state here.
+        final locked = _lockedStateAfter(script);
+        if (locked != null) _recordLockCommand(locked);
+      }
     }
+  }
+
+  /// `true`/`false` if [script] locks/unlocks the doors, else `null`.
+  bool? _lockedStateAfter(String? script) {
+    if (script == null) return null;
+    if (script == 'veh_lock') return true;
+    if (script == 'veh_unlock' ||
+        script == 'veh_unlock_safe' ||
+        script == _vehicle.proximity.unlockScriptName) {
+      return false;
+    }
+    return null;
+  }
+
+  void _recordLockCommand(bool locked) {
+    if (!mounted) return;
+    _lockMeInTimer?.cancel();
+    setState(() {
+      _lockedState = locked;
+      _lockChangedAt = DateTime.now();
+      _lockMeInDismissed = false;
+    });
+    if (!locked) {
+      _lockMeInTimer = Timer(_lockMeInVisibleFor, () {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  bool get _showLockMeIn {
+    final at = _lockChangedAt;
+    return _lockedState == false &&
+        !_lockMeInDismissed &&
+        _vehicle.proximity.lockMeInPrompt &&
+        _vehicle.bleDeviceId != null &&
+        at != null &&
+        DateTime.now().difference(at) < _lockMeInVisibleFor;
   }
 
   void _appendLog(String line) {
@@ -431,7 +482,9 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       _lastDtcReport = null;
       _lockedState = null;
       _lockChangedAt = null;
+      _lockMeInDismissed = false;
     });
+    _lockMeInTimer?.cancel();
     if (animatePage && _vehiclePageController.hasClients) {
       _vehiclePageController.animateToPage(
         index,
@@ -502,13 +555,11 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       }
 
       if (res.isOk) {
-        if (scriptName == 'veh_lock' ||
-            scriptName == 'veh_unlock' ||
-            scriptName == 'veh_unlock_safe') {
-          setState(() {
-            _lockedState = scriptName == 'veh_lock';
-            _lockChangedAt = DateTime.now();
-          });
+        final locked = _lockedStateAfter(scriptName);
+        if (locked != null) {
+          _recordLockCommand(locked);
+          // Arms / cancels walk-away relock in the background guard.
+          unawaited(_coordinator.notifyLockCommanded(locked: locked));
         }
         _triggerLightFlash();
         final keepAlive =
@@ -1160,6 +1211,16 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       children: [
         if (!_vehicle.securityHardened) _buildSecurityBanner(),
         _buildHeroStage(),
+        if (_showLockMeIn)
+          LockMeInCard(
+            vehicleName: _vehicle.name,
+            unlockedAt: _lockChangedAt!,
+            busy: _busy,
+            walkAwayRelockOn:
+                _vehicle.proximity.enabled && _vehicle.proximity.walkAwayRelock,
+            onLock: () => _runBerryScript('veh_lock', actionId: 'lock', label: 'Lock'),
+            onDismiss: () => setState(() => _lockMeInDismissed = true),
+          ),
         _buildQuickControls(),
         const SizedBox(height: 8),
         _buildStatusRail(),

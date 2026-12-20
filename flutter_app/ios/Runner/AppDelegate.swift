@@ -60,6 +60,15 @@ import UserNotifications
       case "getStatus":
         result(bridge.currentStatus())
 
+      case "noteLockCommand":
+        guard let args = call.arguments as? [String: Any],
+              let locked = args["locked"] as? Bool else {
+          result(FlutterError(code: "BAD_ARGS", message: "Missing locked", details: nil))
+          return
+        }
+        bridge.noteLockCommand(locked: locked)
+        result(true)
+
       case "runScriptNative":
         guard let args = call.arguments as? [String: Any],
               let scriptName = args["scriptName"] as? String else {

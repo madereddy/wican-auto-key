@@ -23,6 +23,18 @@ struct WicanNativeProximityConfig: Codable {
   var requireTapConfirmation: Bool
   var unlockScriptName: String
   var welcomeLightsScriptName: String
+  // Optional: configs persisted by older builds lack these keys.
+  var walkAwayRelock: Bool?
+  var walkAwayLockRssiDbm: Int?
+  var walkAwayRelockWindowSeconds: Int?
+  var lockMeInPrompt: Bool?
+
+  var relockEnabled: Bool { walkAwayRelock ?? true }
+  var lockMeInEnabled: Bool { lockMeInPrompt ?? true }
+  var relockWindow: TimeInterval { TimeInterval(walkAwayRelockWindowSeconds ?? 180) }
+  /// Fade threshold, kept at least 8 dB below the doorstep threshold
+  /// (mirrors `WalkAwayRelockGuard.fadeThresholdDbm` in Dart).
+  var relockFadeDbm: Int { min(walkAwayLockRssiDbm ?? -78, unlockRssiDbm - 8) }
 }
 
 /// Native iOS CoreBluetooth walk-up guard with State Preservation & Restoration.
@@ -56,6 +68,15 @@ struct WicanNativeProximityConfig: Codable {
 ///   `maxApproachSessions` sessions without reaching the doorstep (user is
 ///   lingering nearby, e.g. the car is parked by the house) the guard disarms
 ///   until the user leaves BLE range again.
+/// - **Walk-away relock:** after an unlock succeeds the link is already held
+///   (cooldown), so `readRSSI()` is sampled for `walkAwayRelockWindowSeconds`
+///   in ~20 s background sessions. If the 3-sample average fades below the
+///   relock threshold on `requiredConfirmSamples` consecutive reads (she turned
+///   back), `veh_lock` is sent while the WiCAN is still in range. A lock from
+///   any source ends the watch. If the link drops first, a notification warns
+///   that the car may still be unlocked.
+/// - **Lock me in:** after an unlock a notification offers a one-tap
+///   "Lock Me In" action (no device auth needed: locking is always safe).
 final class WicanIosProximityBridge: NSObject {
   static let shared = WicanIosProximityBridge()
 
@@ -66,6 +87,10 @@ final class WicanIosProximityBridge: NSObject {
   static let notifCategoryId = "WICAN_AUTO_KEY_ACTIONS"
   static let notifActionUnlock = "WICAN_ACTION_UNLOCK"
   static let notifActionPanic = "WICAN_ACTION_PANIC"
+  static let notifCategoryLockMeIn = "WICAN_LOCK_ME_IN"
+  static let notifActionLockMeIn = "WICAN_ACTION_LOCK_ME_IN"
+  static let lockMeInNotificationId = "wican_lock_me_in"
+  static let relockSessionSeconds: TimeInterval = 20
 
   // Tunables
   static let rssiSampleInterval: TimeInterval = 0.5
@@ -104,6 +129,14 @@ final class WicanIosProximityBridge: NSObject {
   private var doorstepHits = 0
   private var welcomeFiredThisApproach = false
   private var backgroundTask: UIBackgroundTaskIdentifier = .invalid // main thread only
+
+  // Walk-away relock watch (after an unlock)
+  private var relockDeadline: Date?
+  private var relockSessionActive = false
+  private var relockGeneration = 0
+  private var relockWindowRssi: [Int] = []
+  private var relockFadeHits = 0
+  private var relockCyclingLink = false
 
   // One-shot commands (App Intents, notification actions, Flutter runScriptNative)
   private struct PendingOneShot {
@@ -339,8 +372,154 @@ final class WicanIosProximityBridge: NSObject {
         self.runScriptOneShot(scriptName: cfg.proximity.unlockScriptName, checkVoltage: false) { _ in }
       } else if actionIdentifier == Self.notifActionPanic {
         self.runScriptOneShot(scriptName: "veh_panic", checkVoltage: false) { _ in }
+      } else if actionIdentifier == Self.notifActionLockMeIn {
+        self.runScriptOneShot(scriptName: "veh_lock", checkVoltage: false) { _ in }
       }
     }
+  }
+
+  /// The Flutter UI sent a lock / unlock over its own BLE client and it
+  /// succeeded: keep walk-away relock and the Lock Me In prompt in step.
+  func noteLockCommand(locked: Bool) {
+    queue.async {
+      self.handleLockStateCommanded(locked: locked)
+    }
+  }
+
+  // MARK: - Lock Me In & walk-away relock
+
+  private func isUnlockScript(_ name: String) -> Bool {
+    name == "veh_unlock" || name == "veh_unlock_safe" || name == activeConfig?.proximity.unlockScriptName
+  }
+
+  /// Runs on `queue` after any lock / unlock reached the car.
+  private func handleLockStateCommanded(locked: Bool) {
+    if locked {
+      cancelRelockWatch()
+      UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.lockMeInNotificationId])
+      return
+    }
+    guard let cfg = activeConfig else { return }
+    if cfg.proximity.lockMeInEnabled {
+      postLockMeInNotification(vehicleName: cfg.name, relockOn: proximityEnabled && cfg.proximity.relockEnabled)
+    }
+    // A manual unlock next to the car must not leave the guard armed for an
+    // instant auto-unlock; it re-arms only after a real away period.
+    if proximityEnabled && armed {
+      endApproach()
+      armed = false
+      lastDisconnectAt = Date()
+    }
+    startRelockWatch()
+  }
+
+  private func startRelockWatch() {
+    guard proximityEnabled, let cfg = activeConfig, cfg.proximity.relockEnabled else { return }
+    relockDeadline = Date().addingTimeInterval(cfg.proximity.relockWindow)
+    relockFadeHits = 0
+    relockWindowRssi.removeAll()
+    if linkReady, let p = targetPeripheral, !approachActive {
+      startRelockSession(p)
+    }
+    // Otherwise didUpdateNotificationState starts it once the link is ready.
+  }
+
+  private var relockWatchPending: Bool {
+    guard let d = relockDeadline else { return false }
+    return Date() < d
+  }
+
+  private func startRelockSession(_ peripheral: CBPeripheral) {
+    guard relockWatchPending, !relockSessionActive else { return }
+    relockSessionActive = true
+    relockGeneration &+= 1
+    let generation = relockGeneration
+    beginBackgroundWindow()
+    peripheral.readRSSI()
+    queue.asyncAfter(deadline: .now() + Self.relockSessionSeconds) { [weak self] in
+      guard let self = self, self.relockSessionActive, self.relockGeneration == generation else { return }
+      self.relockSessionTimedOut()
+    }
+  }
+
+  private func endRelockSession() {
+    guard relockSessionActive else { return }
+    relockSessionActive = false
+    relockGeneration &+= 1
+    if !approachActive { endBackgroundWindow() }
+  }
+
+  private func cancelRelockWatch() {
+    relockDeadline = nil
+    relockFadeHits = 0
+    relockWindowRssi.removeAll()
+    endRelockSession()
+  }
+
+  private func relockSessionTimedOut() {
+    endRelockSession()
+    guard relockWatchPending else {
+      // Stayed near the car for the whole window (got in / drove off).
+      cancelRelockWatch()
+      return
+    }
+    // Same trick as approach sessions: cycling the link makes the immediate
+    // re-connect wake us with a fresh background window. Flag it so the
+    // self-initiated disconnect is not reported as "out of range".
+    relockCyclingLink = true
+    if let p = targetPeripheral {
+      central.cancelPeripheralConnection(p)
+    }
+  }
+
+  private func scheduleNextRelockRead(_ peripheral: CBPeripheral) {
+    let generation = relockGeneration
+    queue.asyncAfter(deadline: .now() + Self.rssiSampleInterval) { [weak self] in
+      guard let self = self, self.relockSessionActive, self.relockGeneration == generation,
+            peripheral.state == .connected else { return }
+      peripheral.readRSSI()
+    }
+  }
+
+  private func handleRelockRssi(_ peripheral: CBPeripheral, value: Int?) {
+    guard let cfg = activeConfig else { return }
+    guard relockWatchPending else {
+      cancelRelockWatch()
+      return
+    }
+    guard let val = value else {
+      scheduleNextRelockRead(peripheral)
+      return
+    }
+    relockWindowRssi.append(val)
+    if relockWindowRssi.count > 3 { relockWindowRssi.removeFirst() }
+    let avg = relockWindowRssi.reduce(0, +) / relockWindowRssi.count
+
+    if avg <= cfg.proximity.relockFadeDbm {
+      relockFadeHits += 1
+    } else {
+      relockFadeHits = 0
+    }
+
+    if relockFadeHits >= max(1, cfg.proximity.requiredConfirmSamples) {
+      cancelRelockWatch()
+      emitStatus(state: "cooldownWaitingAway", message: "Walked away from unlocked car (\(avg) dBm) — locking", rssi: val)
+      executeScript(scriptName: "veh_lock", checkVoltage: false) { [weak self] res in
+        guard let self = self else { return }
+        switch res {
+        case .success(let (status, _)) where (200..<300).contains(status):
+          self.postSimpleNotification(
+            id: "wican_walk_away_locked",
+            title: "\(cfg.name) locked",
+            body: "You walked away, so the doors were locked again."
+          )
+        default:
+          self.postMayBeUnlockedNotification(vehicleName: cfg.name)
+        }
+      }
+      return
+    }
+    scheduleNextRelockRead(peripheral)
   }
 
   // MARK: - Notifications (Tap-to-Confirm & Emergency Panic)
@@ -362,7 +541,48 @@ final class WicanIosProximityBridge: NSObject {
       intentIdentifiers: [],
       options: []
     )
-    UNUserNotificationCenter.current().setNotificationCategories([category])
+    let lockAction = UNNotificationAction(
+      identifier: Self.notifActionLockMeIn,
+      title: "Lock Me In",
+      options: []
+    )
+    let lockCategory = UNNotificationCategory(
+      identifier: Self.notifCategoryLockMeIn,
+      actions: [lockAction, panicAction],
+      intentIdentifiers: [],
+      options: []
+    )
+    UNUserNotificationCenter.current().setNotificationCategories([category, lockCategory])
+  }
+
+  private func postLockMeInNotification(vehicleName: String, relockOn: Bool) {
+    let content = UNMutableNotificationContent()
+    content.title = "\(vehicleName) unlocked"
+    content.body = relockOn
+      ? "Get in, then tap Lock Me In. If you walk away instead, it relocks."
+      : "Get in, then tap Lock Me In."
+    content.categoryIdentifier = Self.notifCategoryLockMeIn
+    // Fixed id: a newer unlock replaces the old prompt; a lock removes it.
+    let req = UNNotificationRequest(identifier: Self.lockMeInNotificationId, content: content, trigger: nil)
+    UNUserNotificationCenter.current().add(req)
+  }
+
+  private func postMayBeUnlockedNotification(vehicleName: String) {
+    let content = UNMutableNotificationContent()
+    content.title = "\(vehicleName) may still be UNLOCKED"
+    content.body = "Walk-away lock could not reach the car. Lock it when you are back in range."
+    content.sound = .default
+    content.categoryIdentifier = Self.notifCategoryLockMeIn
+    let req = UNNotificationRequest(identifier: Self.lockMeInNotificationId, content: content, trigger: nil)
+    UNUserNotificationCenter.current().add(req)
+  }
+
+  private func postSimpleNotification(id: String, title: String, body: String) {
+    let content = UNMutableNotificationContent()
+    content.title = title
+    content.body = body
+    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.lockMeInNotificationId])
+    UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
   }
 
   private func requestNotificationAuthorizationIfNeeded() {
@@ -460,6 +680,7 @@ final class WicanIosProximityBridge: NSObject {
   private func disarmAndRelease(message: String) {
     armed = false
     endApproach()
+    cancelRelockWatch()
     if pendingOneShots.isEmpty && !httpBusy && httpQueue.isEmpty {
       dropLink()
     }
@@ -649,6 +870,11 @@ final class WicanIosProximityBridge: NSObject {
         case .success(let (status, data)):
           let ok = (200..<300).contains(status)
           let text = String(data: data, encoding: .utf8) ?? ""
+          if ok && scriptName == "veh_lock" {
+            self.handleLockStateCommanded(locked: true)
+          } else if ok && self.isUnlockScript(scriptName) {
+            self.handleLockStateCommanded(locked: false)
+          }
           self.emitScriptResult(
             script: scriptName,
             ok: ok,
@@ -838,6 +1064,10 @@ extension WicanIosProximityBridge: CBCentralManagerDelegate {
       radioWasInterrupted = true
       scanningForTarget = false
       endApproach()
+      if relockDeadline != nil, let cfg = activeConfig {
+        postMayBeUnlockedNotification(vehicleName: cfg.name)
+      }
+      cancelRelockWatch()
       resetLinkState(error: Self.error(5, "Bluetooth is off."))
       failOneShots(Self.error(5, "Bluetooth is off."))
       if proximityEnabled {
@@ -925,6 +1155,15 @@ extension WicanIosProximityBridge: CBCentralManagerDelegate {
 
   func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
     endApproach()
+    endRelockSession()
+    if relockCyclingLink {
+      relockCyclingLink = false // our own session refresh; re-connect follows
+    } else if relockWatchPending, let cfg = activeConfig {
+      // Range was lost before the fade was confirmed (ran / drove the phone
+      // away fast): we can no longer lock, so say so.
+      cancelRelockWatch()
+      postMayBeUnlockedNotification(vehicleName: cfg.name)
+    }
     resetLinkState(error: Self.error(14, "BLE link lost"))
     lastDisconnectAt = Date()
 
@@ -991,7 +1230,9 @@ extension WicanIosProximityBridge: CBPeripheralDelegate {
 
     // 2. Walk-up guard
     if proximityEnabled {
-      if armed {
+      if relockWatchPending && !armed {
+        startRelockSession(peripheral)
+      } else if armed {
         if !approachActive { startApproach(peripheral) }
       } else if let cfg = activeConfig {
         emitStatus(
@@ -1006,6 +1247,11 @@ extension WicanIosProximityBridge: CBPeripheralDelegate {
   }
 
   func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
+    if relockSessionActive && !approachActive {
+      let v = RSSI.intValue
+      handleRelockRssi(peripheral, value: (error == nil && v < 0) ? v : nil)
+      return
+    }
     guard approachActive, let cfg = activeConfig else { return }
     let val = RSSI.intValue
     guard error == nil, val < 0 else { // 127 = RSSI unavailable
