@@ -180,14 +180,6 @@ class WicanBleHttpClient {
       timeout: const Duration(seconds: 15),
     );
 
-    _connSub = device.connectionState.listen((state) {
-      if (state == BluetoothConnectionState.disconnected) {
-        _log('BLE link disconnected.');
-        _failPending(StateError('BLE link disconnected'));
-        _cleanupRefs();
-      }
-    });
-
     // Android requires explicit createBond(); iOS prompts for passkey automatically
     // on first encrypted GATT access (FFF3/FFF4).
     var newlyBonded = false;
@@ -220,12 +212,26 @@ class WicanBleHttpClient {
     }
 
     if (!found) {
+      _device = device; // ensure disconnect() actually drops the link
       await disconnect();
       throw StateError(
         'HTTP-over-BLE characteristics (FFF3/FFF4) not found. '
         'Verify WiCAN PRO is running v6 firmware with BLE enabled.',
       );
     }
+
+    // Watch for link loss only once the final link is up. Subscribing earlier
+    // meant the deliberate disconnect during the post-bond GATT refresh ran
+    // _cleanupRefs() (nulling _device), so the first command after pairing
+    // failed with "Not connected".
+    _device = device;
+    _connSub = device.connectionState.listen((state) {
+      if (state == BluetoothConnectionState.disconnected) {
+        _log('BLE link disconnected.');
+        _failPending(StateError('BLE link disconnected'));
+        _cleanupRefs();
+      }
+    });
 
     _rxSub = _httpOutChar!.onValueReceived.listen(_onRawChunk);
     await _httpOutChar!.setNotifyValue(
@@ -459,6 +465,12 @@ class WicanBleHttpClient {
         _log('RX [seq=${frame.seq}] HTTP $_rspStatus');
       } catch (e) {
         _failPending(FormatException('Malformed RSP header: $e'));
+        return;
+      }
+      // A response with no body may be signalled by LAST on the RSP head
+      // itself; complete now instead of waiting for the request timeout.
+      if (frame.isLast) {
+        _completePending(Uint8List(0));
       }
       return;
     }
@@ -485,19 +497,24 @@ class WicanBleHttpClient {
       }
 
       if (frame.isLast) {
-        final elapsed = _pendingStopwatch?.elapsed ?? Duration.zero;
-        final bytes = _rspBodyBuilder.takeBytes();
-        _log('RX [seq=${frame.seq}] DONE (${bytes.length}B in ${elapsed.inMilliseconds} ms)');
-        _pendingCompleter?.complete(
-          WicanHttpResponse(
-            statusCode: _rspStatus ?? 0,
-            contentType: _rspContentType,
-            bodyBytes: bytes,
-            latency: elapsed,
-          ),
-        );
+        _completePending(_rspBodyBuilder.takeBytes());
       }
     }
+  }
+
+  void _completePending(Uint8List bytes) {
+    final completer = _pendingCompleter;
+    if (completer == null || completer.isCompleted) return;
+    final elapsed = _pendingStopwatch?.elapsed ?? Duration.zero;
+    _log('RX [seq=$_activeSeq] DONE (${bytes.length}B in ${elapsed.inMilliseconds} ms)');
+    completer.complete(
+      WicanHttpResponse(
+        statusCode: _rspStatus ?? 0,
+        contentType: _rspContentType,
+        bodyBytes: bytes,
+        latency: elapsed,
+      ),
+    );
   }
 
   void _failPending(Object error) {

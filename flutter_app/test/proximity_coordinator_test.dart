@@ -50,11 +50,21 @@ void main() {
       await coordinator.forceArmForTesting();
       expect(iosCalls.last.method, 'forceArmForTesting');
 
-      // Disabling proximity stops native iOS CoreBluetooth monitoring
+      // Disabling proximity pushes `enabled: false` to native iOS so the
+      // disable is persisted (survives relaunch / state restoration).
       final stopped = await coordinator.startOrUpdate(
         vehicle.copyWith(proximity: const ProximityConfig(enabled: false)),
       );
       expect(stopped, isFalse);
+      expect(iosCalls.last.method, 'configureProximity');
+      final disabledJson = (iosCalls.last.arguments as Map)['vehicleJson'] as String;
+      expect(disabledJson, contains('"enabled":false'));
+
+      // Unassigning the WiCAN entirely stops native monitoring.
+      final unassigned = await coordinator.startOrUpdate(
+        vehicle.copyWith(clearBleDevice: true),
+      );
+      expect(unassigned, isFalse);
       expect(iosCalls.last.method, 'stopProximity');
     });
 

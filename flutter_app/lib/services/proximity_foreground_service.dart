@@ -34,7 +34,8 @@ class ProximityServiceController {
         playSound: false,
       ),
       foregroundTaskOptions: ForegroundTaskOptions(
-        eventAction: ForegroundTaskEventAction.repeat(4000), // scan cadence: every 4 seconds
+        // Sampling cadence over ONE long-running filtered scan (see ProximityBleTaskHandler).
+        eventAction: ForegroundTaskEventAction.repeat(ProximityBleTaskHandler.kSampleIntervalMs),
         autoRunOnBoot: true,
         allowWakeLock: true,
         allowWifiLock: false,
@@ -93,15 +94,47 @@ class ProximityServiceController {
 }
 
 /// Runs inside Android's `connectedDevice` foreground service.
+///
+/// Scanning strategy (see AGENTS.md §3):
+/// - Android 7+ silently throttles apps that call `startScan` more than 5 times
+///   per 30 s, so this handler keeps ONE long-running, hardware-filtered scan
+///   (FFF0 service UUID, `continuousUpdates`) instead of a new scan per cycle.
+/// - Every [kSampleIntervalMs] the strongest RSSI seen in that window (or
+///   `null` if unseen) is fed into the shared [ProximityEngine].
+/// - Scan mode is `lowLatency` only while armed/approaching (fast walk-up
+///   response) and `balanced` while in away-cooldown (battery).
+/// - Berry scripts run on a serial queue so a slow script never blocks
+///   sampling, and samples are NOT fed to the engine while our own BLE
+///   connection is open (WiCAN stops advertising while connected, which would
+///   otherwise look like "walked away" and reset the approach).
 class ProximityBleTaskHandler extends TaskHandler {
+  static const int kSampleIntervalMs = 2000;
+  static const Duration _scanRestartMinGap = Duration(seconds: 8);
+  static const Duration _scanHygieneRestart = Duration(minutes: 10);
+  static const Duration _postScriptSettle = Duration(milliseconds: 1500);
+
   VehicleProfile? _vehicle;
   ProximityEngine? _engine;
-  bool _cycleBusy = false;
+
+  StreamSubscription<List<ScanResult>>? _scanSub;
+  AndroidScanMode? _activeScanMode;
+  DateTime? _lastScanStart;
+  DateTime? _lastTargetTimestamp;
+  int? _windowBestRssi;
+
+  Future<void> _scriptChain = Future.value();
+  int _scriptsInFlight = 0;
+  DateTime? _scriptSettleUntil;
+
+  ProximityState? _lastNotifiedState;
+  bool _bluetoothWasOff = false;
+  bool _tickBusy = false;
 
   @override
   Future<void> onStart(DateTime timestamp, TaskStarter starter) async {
     WidgetsFlutterBinding.ensureInitialized();
     await _loadConfigFromStore();
+    _scanSub = FlutterBluePlus.onScanResults.listen(_onScanResults);
   }
 
   Future<void> _loadConfigFromStore() async {
@@ -122,9 +155,14 @@ class ProximityBleTaskHandler extends TaskHandler {
       final parsed = VehicleProfile.fromJson(
         Map<String, dynamic>.from(data['vehicle'] as Map),
       );
+      final deviceChanged = _vehicle?.bleDeviceId?.toUpperCase() !=
+          parsed.bleDeviceId?.toUpperCase();
       _vehicle = parsed;
-      if (_engine == null) {
+      if (_engine == null || deviceChanged) {
+        // New car / new WiCAN: always start in away-cooldown.
         _engine = ProximityEngine(config: parsed.proximity);
+        _windowBestRssi = null;
+        _lastTargetTimestamp = null;
       } else {
         _engine!.updateConfig(parsed.proximity);
       }
@@ -140,97 +178,186 @@ class ProximityBleTaskHandler extends TaskHandler {
     if (v == null || v.bleDeviceId == null) return;
 
     if (id == kNotifBtnPanic) {
-      unawaited(_executeScriptImmediate(v, 'veh_panic', checkVoltage: false));
+      _enqueueScript(v, 'veh_panic', checkVoltage: false, asyncRun: true);
     } else if (id == kNotifBtnUnlock) {
-      unawaited(_executeScriptImmediate(v, v.proximity.unlockScriptName, checkVoltage: false));
       _engine?.markUnlockedNow();
+      _enqueueScript(v, v.proximity.unlockScriptName, checkVoltage: false);
+    }
+  }
+
+  void _onScanResults(List<ScanResult> results) {
+    final target = _vehicle?.bleDeviceId?.toUpperCase();
+    if (target == null) return;
+    for (final r in results) {
+      if (r.device.remoteId.str.toUpperCase() != target) continue;
+      // scanResults re-emits the accumulated list; only count fresh adverts.
+      if (_lastTargetTimestamp != null && !r.timeStamp.isAfter(_lastTargetTimestamp!)) {
+        continue;
+      }
+      _lastTargetTimestamp = r.timeStamp;
+      if (_windowBestRssi == null || r.rssi > _windowBestRssi!) {
+        _windowBestRssi = r.rssi;
+      }
     }
   }
 
   @override
   void onRepeatEvent(DateTime timestamp) {
-    if (_cycleBusy) return;
-    unawaited(_runScanCycle());
+    if (_tickBusy) return;
+    _tickBusy = true;
+    unawaited(_tick().whenComplete(() => _tickBusy = false));
   }
 
-  Future<void> _runScanCycle() async {
+  Future<void> _tick() async {
     final vehicle = _vehicle;
     final engine = _engine;
     if (vehicle == null ||
         engine == null ||
         vehicle.bleDeviceId == null ||
         !vehicle.proximity.enabled) {
+      await _stopScanIfRunning();
       return;
     }
 
-    _cycleBusy = true;
     try {
       final adapterState = await FlutterBluePlus.adapterState.first;
       if (adapterState != BluetoothAdapterState.on) {
-        _pushStatusToUi('Bluetooth is OFF', null);
+        if (!_bluetoothWasOff) {
+          _bluetoothWasOff = true;
+          _activeScanMode = null;
+          _pushStatusToUi('Bluetooth is OFF', null);
+        }
+        return;
+      }
+      _bluetoothWasOff = false;
+
+      await _ensureScanning(engine.state);
+
+      // Take this window's sample and start a new window.
+      final sample = _windowBestRssi;
+      _windowBestRssi = null;
+
+      // While our own GATT link is open (or just closed) WiCAN is not
+      // advertising: skip the sample instead of treating it as "away".
+      final settle = _scriptSettleUntil;
+      if (_scriptsInFlight > 0 || (settle != null && DateTime.now().isBefore(settle))) {
         return;
       }
 
-      int? strongestRssi;
-      final sub = FlutterBluePlus.scanResults.listen((results) {
-        for (final r in results) {
-          if (r.device.remoteId.str.toUpperCase() ==
-              vehicle.bleDeviceId!.toUpperCase()) {
-            if (strongestRssi == null || r.rssi > strongestRssi!) {
-              strongestRssi = r.rssi;
-            }
-          }
-        }
-      });
+      final eval = engine.onScanSample(rssi: sample);
+      _pushStatusToUi(eval.reason, sample);
 
-      try {
-        await FlutterBluePlus.startScan(
-          withServices: [WicanBleUuids.service],
-          timeout: const Duration(milliseconds: 2200),
+      if (eval.state != _lastNotifiedState || eval.trigger != ProximityTrigger.none) {
+        _lastNotifiedState = eval.state;
+        await FlutterForegroundTask.updateService(
+          notificationTitle: 'Auto-Key • ${vehicle.name}',
+          notificationText: eval.reason,
         );
-        await Future.delayed(const Duration(milliseconds: 2400));
-      } finally {
-        await FlutterBluePlus.stopScan();
-        await sub.cancel();
       }
 
-      final eval = engine.onScanSample(rssi: strongestRssi);
-      _pushStatusToUi(eval.reason, strongestRssi);
-
-      await FlutterForegroundTask.updateService(
-        notificationTitle: 'Auto-Key • ${vehicle.name}',
-        notificationText: eval.reason,
-      );
-
-      if (eval.trigger == ProximityTrigger.stage1WelcomeLights) {
-        await _executeScriptImmediate(
-          vehicle,
-          vehicle.proximity.welcomeLightsScriptName,
-          checkVoltage: vehicle.proximity.enableVoltageInterlock,
-        );
-      } else if (eval.trigger == ProximityTrigger.stage2DoorstepUnlock) {
-        await _executeScriptImmediate(
-          vehicle,
-          vehicle.proximity.unlockScriptName,
-          checkVoltage: vehicle.proximity.enableVoltageInterlock,
-        );
-      } else if (eval.trigger == ProximityTrigger.stage2RequestTapConfirmation) {
-        await FlutterForegroundTask.updateService(
-          notificationTitle: 'At ${vehicle.name} — Tap Unlock',
-          notificationText: 'Tap "Unlock" below to unlock doors safely',
-        );
+      switch (eval.trigger) {
+        case ProximityTrigger.stage1WelcomeLights:
+          _enqueueScript(
+            vehicle,
+            vehicle.proximity.welcomeLightsScriptName,
+            checkVoltage: vehicle.proximity.enableVoltageInterlock,
+            asyncRun: true,
+          );
+          break;
+        case ProximityTrigger.stage2DoorstepUnlock:
+          _enqueueScript(
+            vehicle,
+            vehicle.proximity.unlockScriptName,
+            checkVoltage: vehicle.proximity.enableVoltageInterlock,
+          );
+          break;
+        case ProximityTrigger.stage2RequestTapConfirmation:
+          await FlutterForegroundTask.updateService(
+            notificationTitle: 'At ${vehicle.name} — Tap Unlock',
+            notificationText: 'Tap "Unlock" below to unlock doors safely',
+          );
+          break;
+        case ProximityTrigger.none:
+          break;
       }
     } catch (e) {
       _pushStatusToUi('Scan error: $e', null);
-    } finally {
-      _cycleBusy = false;
     }
+  }
+
+  AndroidScanMode _scanModeFor(ProximityState state) {
+    switch (state) {
+      case ProximityState.armedAway:
+      case ProximityState.approaching:
+        return AndroidScanMode.lowLatency;
+      case ProximityState.cooldownWaitingAway:
+      case ProximityState.disarmed:
+        return AndroidScanMode.balanced;
+    }
+  }
+
+  Future<void> _ensureScanning(ProximityState state) async {
+    final wanted = _scanModeFor(state);
+    final now = DateTime.now();
+    final last = _lastScanStart;
+
+    final needsStart = !FlutterBluePlus.isScanningNow || _activeScanMode == null;
+    final needsModeChange = _activeScanMode != null && _activeScanMode!.value != wanted.value;
+    final needsHygiene = last != null &&
+        now.difference(last) >= _scanHygieneRestart &&
+        state != ProximityState.approaching;
+
+    if (!needsStart && !needsModeChange && !needsHygiene) return;
+
+    // Never exceed Android's 5-starts-per-30s budget (startScan also
+    // stops any running scan, so every call counts).
+    if (last != null && now.difference(last) < _scanRestartMinGap) return;
+
+    _lastScanStart = now;
+    _activeScanMode = wanted;
+    await FlutterBluePlus.startScan(
+      withServices: [WicanBleUuids.service],
+      continuousUpdates: true,
+      androidScanMode: wanted,
+    );
+  }
+
+  Future<void> _stopScanIfRunning() async {
+    if (FlutterBluePlus.isScanningNow) {
+      try {
+        await FlutterBluePlus.stopScan();
+      } catch (_) {}
+    }
+    _activeScanMode = null;
+  }
+
+  void _enqueueScript(
+    VehicleProfile vehicle,
+    String scriptName, {
+    required bool checkVoltage,
+    bool asyncRun = false,
+  }) {
+    _scriptsInFlight += 1;
+    _scriptChain = _scriptChain.then((_) async {
+      try {
+        await _executeScriptImmediate(
+          vehicle,
+          scriptName,
+          checkVoltage: checkVoltage,
+          asyncRun: asyncRun,
+        );
+      } finally {
+        _scriptsInFlight -= 1;
+        _scriptSettleUntil = DateTime.now().add(_postScriptSettle);
+      }
+    });
   }
 
   Future<void> _executeScriptImmediate(
     VehicleProfile vehicle,
     String scriptName, {
     required bool checkVoltage,
+    bool asyncRun = false,
   }) async {
     final client = WicanBleHttpClient();
     try {
@@ -248,7 +375,7 @@ class ProximityBleTaskHandler extends TaskHandler {
         }
       }
 
-      final res = await client.runBerryScript(scriptName);
+      final res = await client.runBerryScript(scriptName, asyncRun: asyncRun);
       final ok = res.isOk;
       final summary = ok
           ? 'Auto-ran $scriptName (${res.latency.inMilliseconds} ms)'
@@ -283,6 +410,8 @@ class ProximityBleTaskHandler extends TaskHandler {
 
   @override
   Future<void> onDestroy(DateTime timestamp) async {
+    await _scanSub?.cancel();
+    _scanSub = null;
     try {
       await FlutterBluePlus.stopScan();
     } catch (_) {}

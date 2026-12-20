@@ -45,6 +45,13 @@ Do **NOT** weaken, bypass, or remove any of these invariants during refactors or
    - Never commit WiCAN v6 App Tokens, custom Wi-Fi passwords, private BLE passkeys, keystores, or `.env` files.
    - Keep the in-app reminder banner active until the user confirms factory BLE PIN (`123456`) and AP password (`@meatpi#`) were replaced.
    - Always disconnect BLE shortly (~250 ms) after completing a command so WiCAN's shared 2.4 GHz radio returns to Wi-Fi/advertising.
+     - **iOS walk-up exception:** while proximity is *enabled* on iPhone, `WicanIosProximityBridge` deliberately keeps an idle link (or a pending `connect`) to the WiCAN — it is the only background wake source iOS offers and the only way to prove the user left range. With proximity *disabled*, iOS releases the link ~250 ms after each command like everywhere else.
+6. **iOS Away Proof (`WicanIosProximityBridge.swift`):**
+   - The guard arms ONLY when a pending connect completes `>= awayCooldownSeconds` after the last disconnect (phone was genuinely out of BLE range). Never arm from a timer, and never let a self-initiated disconnect count as "away" (they are always followed by an immediate re-connect).
+   - Enabling proximity, changing the paired WiCAN, a normal (non-restoration) launch and a Bluetooth power cycle MUST restart the away clock.
+   - Disabling proximity MUST be persisted natively (`ProximityCoordinator` sends `enabled: false` via `configureProximity`) so CoreBluetooth State Restoration cannot silently re-arm it.
+   - `UnlockCarSafelyIntent` MUST require device authentication (`authenticationPolicy = .requiresAuthentication` on iOS 17+, `isProtectedDataAvailable` guard on iOS 16).
+7. **Android Scan Budget (`proximity_foreground_service.dart`):** Android 7+ silently drops scans from apps that call `startScan` more than 5 times per 30 s. Keep ONE long-running FFF0-filtered scan (`continuousUpdates: true`) sampled every 2 s, restart it at most once per 8 s, and never feed the engine samples while our own GATT link is open (WiCAN stops advertising while connected).
 
 ---
 
@@ -62,7 +69,7 @@ Do **NOT** weaken, bypass, or remove any of these invariants during refactors or
 ### Platform Differences (Android vs. iPhone)
 | Area | Android | iPhone (iOS) |
 | :--- | :--- | :--- |
-| **Background Proximity** | `flutter_foreground_task` (`connectedDevice` FGS) scans every 4 s with live RSSI | CoreBluetooth coalesces duplicate adverts in background (`AllowDuplicates` ignored) & throttles scans. Pure-Dart `flutter_blue_plus` listeners suspend. Needs **native Swift `CBCentralManager` + State Restoration** (`UIBackgroundModes: bluetooth-central`) and pending-connect / `readRSSI()` or **App Intents / Control Center / Action Button** triggers. |
+| **Background Proximity** | `flutter_foreground_task` (`connectedDevice` FGS) runs one continuous FFF0-filtered scan (`lowLatency` when armed, `balanced` in cooldown) sampled every 2 s | CoreBluetooth coalesces duplicate adverts in background (`AllowDuplicates` ignored) & throttles scans. Pure-Dart `flutter_blue_plus` listeners suspend. Needs **native Swift `CBCentralManager` + State Restoration** (`UIBackgroundModes: bluetooth-central`) and pending-connect / `readRSSI()` or **App Intents / Control Center / Action Button** triggers. |
 | **Device ID** | Hardware MAC address | Per-app, per-device random UUID (`CBPeripheral.identifier`) — cannot share paired IDs across phones. |
 | **GATT Cache** | Reconnect after initial `createBond()` if `FFF3`/`FFF4` missing | Aggressively cached by iOS; after WiCAN firmware updates, user must **Forget This Device** in iOS Bluetooth Settings. |
 | **Distribution** | Direct APK / `flutter run` | Free Apple ID expires every **7 days**. Use paid Apple Developer Program + **TestFlight** (90-day OTA builds) for reliable daily spouse use. |
