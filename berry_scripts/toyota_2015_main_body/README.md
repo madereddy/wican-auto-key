@@ -2,16 +2,17 @@
 
 Reference Berry scripts for pre-TNGA Toyota models sharing the `0x750` / `0x758` Main Body ECU diagnostic address (including 2015 Camry, 2015 Corolla, 2015 RAV4, and Prius platforms). **The 2015 Corolla LE is the primary target of this project.**
 
-Always bench-verify each frame on your exact vehicle using Techstream J2534 or WiCAN CAN Monitor (`tools/parse_techstream_log.py`) before enabling daily proximity unlock.
+Always bench-verify each frame on your exact vehicle before enabling daily proximity unlock. **No Techstream?** Use the gated `veh_probe_body` bit probe (step 8) with a WiCAN CAN Monitor trace running.
 
 ## What is and isn't verified yet
 
 | Item | Status |
 | :--- | :--- |
-| Berry API names (`can_tx`, `uds`, `obd_claim`, `obd_isotp_rx`, `obd_release`, `emit`) | **Unverified.** Berry rejects unknown names at compile time, so one wrong name stops that whole script. Step 1 checks this. |
-| `uds()` reply format (spaces, header, NRC) | **Unverified.** The RPM/Speed interlock now normalises the reply and **fails closed** on anything it can't read. Step 1 logs the real format. |
+| Berry API names (`can_tx`, `uds`, `obd_claim`, `obd_isotp_rx`, `obd_release`, `emit`, `sleep_ms`, `log`) | **Documented** in the WiCAN PRO Scripts reference (docs.meatpi.com). Provisioning compiles every script on the device (`POST /api/scripts/check`) before upload. |
+| `uds()` reply format | **Documented:** positive answer as spaced hex without header (`41 0C 0B B8`), or `nil` with `uds_nrc` set: `< 0` no answer (ECM asleep), `>= 0` negative response. The interlock treats a negative response as unreadable and **fails closed**. Step 1 still logs the real reply. |
+| `can_tx` needs the CAN interface in **Normal** mode with a proven bit rate | **Documented.** See *Required WiCAN settings* below. |
 | Lock / unlock frames (`30 11 00 80` / `30 11 00 40`) | Community-known for this platform; confirm on the car. |
-| Driver-door-only unlock frame | **Not captured.** `veh_unlock_safe` unlocks all doors until it is. |
+| Driver-door-only unlock frame | **Not captured.** `veh_unlock_safe` unlocks all doors until it is. Find it with `veh_probe_body` (step 8). |
 | Trunk (`30 11 00 00 80`), headlights (`30 15 …`), horn (`30 06 …`) frames | **Unverified guesses.** |
 | Body ECU response with ignition OFF / CAN asleep | **Unknown.** Scripts double-send to cover bus wake-up. |
 | How long an active test stays on without a keep-alive | **Unknown.** It affects `LIGHTS_HOLD_MS`. |
@@ -27,15 +28,30 @@ Do these in order and stop at the first failure. Windows down, key fob in your p
 
    Every API line should say `present`. Run (b) should show the RPM reply format, and run (a) should show no reply.
 2. **Interlock check, engine idling.** Run `veh_trunk`. The log must say `BLOCKED: engine running`, and the trunk must stay shut. Then run `veh_unlock_safe` while idling: it must also block.
-3. **Phone-side 12 V check.** Run `python3 tools/ble_ping_test.py --path /api/status` once with the engine off and once idling. Confirm the JSON has one of `batt_voltage` / `vbatt` / `battery_voltage` / `voltage` / `vbat`. If not, the app's 13.4 V interlock silently does nothing, so report the real key name.
+3. **Phone-side 12 V check.** Run `python3 tools/ble_ping_test.py --path /api/battery` once with the engine off and once idling. WiCAN PRO answers `{"voltage": 12.6}`; idling should read about 13.8–14.4 V, which the app's 13.4 V interlock blocks. (`/api/status` has no voltage field.)
 4. **Lock / unlock, car awake** (just closed the door): `veh_lock`, then `veh_unlock`.
 5. **Lock / unlock, car asleep** (about 10 minutes after locking with the fob): `veh_unlock`. If the first press does nothing and a second works, the bus wake-up needs a longer gap.
 6. **OEM alarm check.** Follow Phase 2 step 4 in [`SAFETY_AND_CALIBRATION.md`](../../SAFETY_AND_CALIBRATION.md). If the alarm sounds, stop: walk-up unlock is not safe to enable yet.
 7. **Lights timing.** Run `veh_lights` in the dark with the stalk OFF and AUTO. Time how long the lights actually stay on. If they go off before `LIGHTS_HOLD_MS`, the ECU drops the active test on its own and a keep-alive is needed.
-8. **Driver-door-only unlock.** Capture with Techstream (`Main Body → Active Test`), convert with `python3 tools/parse_techstream_log.py <log>`, and put the frame in `UNLOCK_FRAME` in `veh_unlock_safe.be`.
+8. **Driver-door-only unlock (no Techstream needed).** Use the gated bit probe `veh_probe_body.be`:
+   - In WiCAN's web UI start **CAN Monitor → Trace** (filter `0x750`/`0x758`) so you keep the raw replies; use **Save CSV** afterwards.
+   - Edit `veh_probe_body.be`: `ARMED = true`, `BYTE = 1`, `BIT = 0`. Upload it (`provision_wican.py --deploy-scripts`) and run it while you stand at the driver door with the fob. Note what the car did and the `0x758` reply in the log (`70 …` = accepted, `7F 30 xx` = refused).
+   - Repeat for `BIT` 0–5 of `BYTE = 1` (6 and 7 are the known unlock-all/lock-all), then `BYTE = 2`, `BIT` 0–7. One bit per run fits the default 10 s budget; to sweep several per run, raise **Scripts → max runtime** and `COUNT` (about 2.7 s per bit).
+   - Put the bit that unlocks only the driver door into `UNLOCK_FRAME` in `veh_unlock_safe.be`, and the one that pops the trunk into `veh_trunk.be`. Then set `ARMED = false` again and re-upload.
+   - If you later get Techstream (Toyota TIS subscription), WiCAN PRO is itself a J2534 PassThru device: install MeatPi's J2534 driver, run *Main Body → Active Test → Door Lock*, and the driver log in `C:\Users\Public\Documents\WiCAN\` records every frame; `tools/parse_techstream_log.py` converts it.
 9. **Driveway walk-up.** Do Phase 3 calibration in `SAFETY_AND_CALIBRATION.md`. Then test both phones: walk out of range, wait at least 90 s, and walk back.
 
 Paste the logs from steps 1, 3, 5 and 7 into an issue or a chat with your coding agent; they decide the remaining script changes.
+
+## Required WiCAN settings
+
+Out of the box several of these are off, and the scripts then silently do nothing:
+
+- **CAN interface: ON, Normal mode, bit rate fixed at 500 kbit/s.** Not Automatic: in Automatic WiCAN sends nothing until it hears traffic, and a parked Corolla's bus is quiet, so `can_tx` never goes out. Listen-only also blocks `can_tx`.
+- **Scripts: enabled.** Default runtime budget 10 s is fine; leave **Exclusive bus** on.
+- **BLE passkey changed from 123456.** With the factory passkey WiCAN keeps BLE off and answers every request 401.
+- **Sleep.** WiCAN's radios are off while it sleeps, so walk-up can't work then. Defaults sleep below 13.1 V after 5 min, i.e. soon after you park. For walk-up, set the sleep voltage near **12.2 V** with a long delay (it still sleeps below 11.9 V for 5 min to protect the battery), or disable sleep only for testing. Measure the awake current draw with the car parked before relying on this daily.
+- **One phone at a time.** While a phone is connected over BLE, WiCAN suspends its Wi-Fi and is invisible to other phones.
 
 ## Runtime budget
 

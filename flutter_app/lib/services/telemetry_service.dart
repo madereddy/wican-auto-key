@@ -7,7 +7,7 @@ import '../protocol/wican_ble_http.dart';
 import 'trip_tracker.dart';
 
 /// Polls WiCAN PRO v6 `GET /api/autopid/data` (and periodically `/api/autopid`
-/// + `/api/status`) over BLE every ~1.2s while the Drive or Sensors tab is open,
+/// + `/api/battery`) over BLE every ~1.2s while the Drive or Sensors tab is open,
 /// OR runs a realistic driving simulator so you can preview & test the full
 /// cockpit without being connected to the car.
 class TelemetryService {
@@ -94,7 +94,7 @@ class TelemetryService {
         _consecutiveErrors = 0;
       }
 
-      // Every 5th cycle (~6s), check /api/status (12V battery) & /api/autopid (pause reason)
+      // Every 5th cycle (~6s), check /api/battery (12V battery) & /api/autopid (pause reason)
       if (_tick % 5 == 0) {
         final vbat = await client.readBatteryVoltage();
         if (vbat != null) _lastBatteryV = vbat;

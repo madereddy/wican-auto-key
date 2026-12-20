@@ -30,6 +30,13 @@ end
 def obd_pid_value(request, positive_prefix, nbytes)
   var raw = uds(0x7E0, 0x7E8, request)
   if raw == nil
+    # uds() returns nil for BOTH "no answer" and a negative response.
+    # uds_nrc < 0: no answer (ECM asleep = parked). uds_nrc >= 0: the ECM is
+    # awake but refused the PID -> treat as unreadable and fail closed.
+    if uds_nrc >= 0
+      log('OBD ' + request + ': negative response NRC ' + str(uds_nrc))
+      return -1
+    end
     return nil
   end
   var h = compact_hex(str(raw))

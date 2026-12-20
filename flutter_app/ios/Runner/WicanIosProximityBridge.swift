@@ -640,13 +640,11 @@ final class WicanIosProximityBridge: NSObject {
   private func executeScript(
     scriptName: String,
     checkVoltage: Bool,
-    asyncRun: Bool = false,
     completion: ((Result<(Int, String), Error>) -> Void)?
   ) {
     let runAction = {
-      var body: [String: Any] = ["name": scriptName]
-      if asyncRun { body["async"] = true }
-      self.enqueueHttp(method: "POST", path: "/api/scripts/run", jsonBody: body) { result in
+      // Synchronous on WiCAN PRO v6: answers when the script ends; 409 if busy.
+      self.enqueueHttp(method: "POST", path: "/api/scripts/run", jsonBody: ["name": scriptName]) { result in
         switch result {
         case .success(let (status, data)):
           let ok = (200..<300).contains(status)
@@ -670,7 +668,8 @@ final class WicanIosProximityBridge: NSObject {
       return
     }
 
-    enqueueHttp(method: "GET", path: "/api/status", jsonBody: nil) { res in
+    // 12V battery lives at GET /api/battery ({"voltage": 13.5}); /api/status has none.
+    enqueueHttp(method: "GET", path: "/api/battery", jsonBody: nil) { res in
       if case .success(let (status, data)) = res, (200..<300).contains(status),
          let vbat = WicanBleFrameCodec.extractVoltage(from: data),
          vbat >= cfg.proximity.runningVoltageCutoff {
@@ -1038,11 +1037,11 @@ extension WicanIosProximityBridge: CBPeripheralDelegate {
        !welcomeFiredThisApproach,
        avg >= cfg.proximity.welcomeLightsRssiDbm {
       welcomeFiredThisApproach = true
-      // async=true so the approach keeps sampling while the lights script runs.
+      // The HTTP request completes when the script ends; RSSI sampling keeps
+      // running meanwhile, and a doorstep unlock queues behind it.
       executeScript(
         scriptName: cfg.proximity.welcomeLightsScriptName,
         checkVoltage: cfg.proximity.enableVoltageInterlock,
-        asyncRun: true,
         completion: nil
       )
     }

@@ -182,7 +182,7 @@ class ProximityBleTaskHandler extends TaskHandler {
     if (v == null || v.bleDeviceId == null) return;
 
     if (id == kNotifBtnPanic) {
-      _enqueueScript(v, 'veh_panic', checkVoltage: false, asyncRun: true);
+      _enqueueScript(v, 'veh_panic', checkVoltage: false);
     } else if (id == kNotifBtnUnlock) {
       _engine?.markUnlockedNow();
       _enqueueScript(v, v.proximity.unlockScriptName, checkVoltage: false);
@@ -192,8 +192,15 @@ class ProximityBleTaskHandler extends TaskHandler {
   void _onScanResults(List<ScanResult> results) {
     final target = _vehicle?.bleDeviceId?.toUpperCase();
     if (target == null) return;
+    // WiCAN PRO advertises from a rotating resolvable private address; its
+    // advertised name WiC_<device id> is stable (docs.meatpi.com BLE API), so
+    // match either the bonded address or the paired device's name.
+    final targetName = _vehicle?.bleDeviceName;
+    final nameUsable = targetName != null && targetName.startsWith('WiC_');
     for (final r in results) {
-      if (r.device.remoteId.str.toUpperCase() != target) continue;
+      final idMatch = r.device.remoteId.str.toUpperCase() == target;
+      final nameMatch = nameUsable && r.advertisementData.advName == targetName;
+      if (!idMatch && !nameMatch) continue;
       // scanResults re-emits the accumulated list; only count fresh adverts.
       if (_lastTargetTimestamp != null && !r.timeStamp.isAfter(_lastTargetTimestamp!)) {
         continue;
@@ -265,7 +272,6 @@ class ProximityBleTaskHandler extends TaskHandler {
             vehicle,
             vehicle.proximity.welcomeLightsScriptName,
             checkVoltage: vehicle.proximity.enableVoltageInterlock,
-            asyncRun: true,
           );
           break;
         case ProximityTrigger.stage2DoorstepUnlock:
@@ -339,7 +345,6 @@ class ProximityBleTaskHandler extends TaskHandler {
     VehicleProfile vehicle,
     String scriptName, {
     required bool checkVoltage,
-    bool asyncRun = false,
   }) {
     _scriptsInFlight += 1;
     _scriptChain = _scriptChain.then((_) async {
@@ -348,7 +353,6 @@ class ProximityBleTaskHandler extends TaskHandler {
           vehicle,
           scriptName,
           checkVoltage: checkVoltage,
-          asyncRun: asyncRun,
         );
       } finally {
         _scriptsInFlight -= 1;
@@ -361,7 +365,6 @@ class ProximityBleTaskHandler extends TaskHandler {
     VehicleProfile vehicle,
     String scriptName, {
     required bool checkVoltage,
-    bool asyncRun = false,
   }) async {
     final client = WicanBleHttpClient();
     try {
@@ -379,7 +382,7 @@ class ProximityBleTaskHandler extends TaskHandler {
         }
       }
 
-      final res = await client.runBerryScript(scriptName, asyncRun: asyncRun);
+      final res = await client.runBerryScript(scriptName);
       final ok = res.isOk;
       final summary = ok
           ? 'Auto-ran $scriptName (${res.latency.inMilliseconds} ms)'

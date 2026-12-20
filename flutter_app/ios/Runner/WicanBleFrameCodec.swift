@@ -103,12 +103,13 @@ final class WicanBleFrameCodec {
     return frames
   }
 
-  /// Extracts 12V battery voltage across common WiCAN /api/status JSON keys.
+  /// Extracts 12V battery voltage from WiCAN `GET /api/battery` ({"voltage": 13.5}),
+  /// tolerating a few legacy key names.
   static func extractVoltage(from jsonData: Data) -> Double? {
     guard let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else {
       return nil
     }
-    let keys = ["batt_voltage", "vbatt", "battery_voltage", "voltage", "vbat"]
+    let keys = ["voltage", "batt_voltage", "vbatt", "battery_voltage", "vbat"]
     for key in keys {
       if let num = obj[key] as? NSNumber {
         return num.doubleValue

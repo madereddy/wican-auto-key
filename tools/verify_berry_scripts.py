@@ -167,7 +167,10 @@ def main() -> int:
 
     for vdir in vehicle_dirs:
         print(f"Checking vehicle contract: {vdir.name}")
-        for req in REQUIRED_CONTRACT:
+        extras = sorted(
+            p.name for p in vdir.glob("veh_*.be") if p.name not in REQUIRED_CONTRACT
+        )
+        for req in list(REQUIRED_CONTRACT) + extras:
             script_path = vdir / req
             if not script_path.exists():
                 failures.append(f"{vdir.name}: missing required contract script {req}")
@@ -194,7 +197,12 @@ def main() -> int:
                             "(only diagnostic IDs 0x750/0x7E0 allowed)"
                         )
 
-                if req in ("veh_unlock_safe.be", "veh_trunk.be"):
+                if req == "veh_probe_body.be":
+                    if not re.search(r"^var\s+ARMED\s*=\s*false\b", src, re.M):
+                        failures.append(
+                            f"{vdir.name}/{req}: bit probe must ship with ARMED = false"
+                        )
+                if req in ("veh_unlock_safe.be", "veh_trunk.be", "veh_probe_body.be"):
                     if "01 0C" not in src or "01 0D" not in src:
                         failures.append(
                             f"{vdir.name}/{req}: missing OBD RPM (01 0C) or Speed (01 0D) safety interlock"

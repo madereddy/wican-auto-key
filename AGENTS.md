@@ -35,12 +35,13 @@ Do **NOT** weaken, bypass, or remove any of these invariants during refactors or
    - Enabling proximity while standing near the car MUST start in `cooldownWaitingAway` (never fire immediately).
    - Keep **Tap-to-Confirm Mode** and **Hold-for-Panic (`veh_panic`)** first-class features.
 2. **Defense-in-Depth Moving/Running Interlocks:**
-   - **Phone side:** Check 12V battery voltage via `GET /api/status` and abort auto-unlock if `>= 13.4 V` (alternator charging / engine running).
+   - **Phone side:** Check 12V battery voltage via `GET /api/battery` (`{"voltage": 12.6}`; `/api/status` has no voltage) and abort auto-unlock if `>= 13.4 V` (alternator charging / engine running).
    - **WiCAN Berry side:** `veh_unlock_safe.be` and `veh_trunk.be` MUST check OBD-II RPM (`01 0C`) and Speed (`01 0D`) on `0x7E0`/`0x7E8` and abort if `RPM > 0` or `Speed > 0`.
 3. **Berry Runtime Budget Safety:**
    - WiCAN PRO's default Berry runtime budget is **10 seconds** (configurable up to 120 s). Any script that turns ON an active test (horn, headlights) MUST turn it OFF well inside the configured budget. `tools/verify_berry_scripts.py` enforces an estimated **worst-case** runtime of `<= 8.5 s` per script, counting `sleep_ms`, receive timeouts (`obd_isotp_rx`/`can_rx`/`obd_rx`), each `uds()` call as a 1 s timeout (the ECM is asleep when parked), loops, and helper-function calls.
 4. **CAN Bus Safety:**
    - Confine Corolla active-test commands strictly to Main Body ECU `0x750` (sub-ECU `0x40`, Service `0x30`). Never transmit to powertrain/ABS/airbag/steering broadcast IDs (`0x000`–`0x6FF`).
+   - `veh_probe_body.be` (body-ECU bit probe for finding frames without Techstream) MUST ship with `ARMED = false` and keep the RPM/speed gate; the linter enforces both.
 5. **Security & Secrets Hygiene:**
    - Never commit WiCAN v6 App Tokens, custom Wi-Fi passwords, private BLE passkeys, keystores, or `.env` files.
    - Keep the in-app reminder banner active until the user confirms factory BLE PIN (`123456`) and AP password (`@meatpi#`) were replaced.
@@ -171,7 +172,7 @@ python3 tools/ble_ping_test.py --run-script veh_lights
 
 ## 7. Live Telemetry & Driving Cockpit Architecture (`v0.4.0+`)
 
-- **Data Source:** Polls WiCAN PRO v6 `GET /api/autopid/data` every ~1.2 s while the `Drive` or `Sensors` tab is open (and checks `GET /api/autopid` + `GET /api/status` every 5th cycle for pause reasons and 12V battery fallback).
+- **Data Source:** Polls WiCAN PRO v6 `GET /api/autopid/data` every ~1.2 s while the `Drive` or `Sensors` tab is open (and checks `GET /api/autopid` + `GET /api/battery` every 5th cycle for pause reasons and 12V battery fallback).
 - **Zero Hardcoded Vehicle Sensor Assumptions:** `TelemetryParser` normalizes common OBD-II / AutoPID keys into canonical sensors (`coolant_temp_c`, `oil_temp_c`, `cvt_temp_c`, `rpm`, `speed_kmh`, etc.) and automatically exposes any unknown/custom AutoPID keys under `SensorCategory.custom`.
 - **2015 Toyota Corolla `2ZR-FE` Oil Temp Note:** Do NOT synthesize fake oil temperatures on the 2015 Corolla; `oil_temp_c` stays `null` (rendered as `N/A`) unless the car actually publishes PID `01 5C` or a custom oil temp parameter.
 - **BLE Radio Courtesy:** Active telemetry polling automatically pauses before firing Berry scripts (`veh_*`) and stops when leaving the `Drive`/`Sensors` tabs so WiCAN PRO's shared 2.4 GHz radio returns cleanly to Wi-Fi/standby.
@@ -197,7 +198,7 @@ python3 tools/ble_ping_test.py --run-script veh_lights
 
 ## 10. Home Assistant Package & Vehicle Appearance (`v0.7.0+`)
 
-- **`home_assistant/packages/wican_auto_key.yaml`**: Drop-in HA package wiring all 8 standardized `veh_*` Berry scripts via `rest_command` (Bearer App Token auth via `!secret`, `"async": true` on multi-second scripts) + low-12V battery and nighttime driveway welcome-lights automations. Pair with `jay-oswald/ha-wican` (> `2.0.0-beta3`) via HACS for local webhook telemetry (zero MQTT required).
+- **`home_assistant/packages/wican_auto_key.yaml`**: Drop-in HA package wiring all 8 standardized `veh_*` Berry scripts via `rest_command` (Bearer App Token auth via `!secret`; `POST /api/scripts/run` is synchronous, so the timeout exceeds the script budget) + low-12V battery and nighttime driveway welcome-lights automations. Pair with `jay-oswald/ha-wican` (> `2.0.0-beta3`) via HACS for local webhook telemetry (zero MQTT required).
 - **`home_assistant/dashboards/wican_vehicles_lovelace.yaml`**: Built-in Lovelace card (no custom frontend plugins required).
 - **Vehicle Editing & Paint Colors**: `showVehicleEditorDialog()` in `vehicle_switcher_sheet.dart` edits name, subtitle, body style, trunk label, and 6 metallic paint finishes while preserving `bleDeviceId`, `proximity`, and `securityHardened` invariants (covered by `vehicle_switcher_widget_test.dart`).
 - **CI Verification**: `tools/verify_ha_yaml.py` validates all HA YAML files on every push in `.github/workflows/ci.yml`.

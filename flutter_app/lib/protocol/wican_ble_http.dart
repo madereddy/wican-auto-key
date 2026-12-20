@@ -368,22 +368,20 @@ class WicanBleHttpClient {
         body: Uint8List.fromList(utf8.encode(jsonEncode(payload))),
       );
 
-  /// Convenience helper for WiCAN PRO v6 Berry scripts.
-  /// Set [asyncRun] to true on firmware 6.0.0-beta.19+ for multi-second scripts
-  /// (e.g. welcome lights or panic) so HTTP returns immediately while WiCAN executes.
-  Future<WicanHttpResponse> runBerryScript(
-    String scriptName, {
-    bool asyncRun = false,
-  }) =>
-      postJson('/api/scripts/run', {
-        'name': scriptName,
-        if (asyncRun) 'async': true,
-      });
+  /// Runs a stored Berry script (`POST /api/scripts/run {"name": ...}`).
+  ///
+  /// Synchronous on WiCAN PRO v6: the response arrives when the script ends
+  /// (its output, up to 4 KB). Only one script runs at a time; a second run
+  /// is answered 409 (busy or scripting disabled).
+  Future<WicanHttpResponse> runBerryScript(String scriptName) =>
+      postJson('/api/scripts/run', {'name': scriptName});
 
-  /// Reads 12V battery voltage from /api/status if available (returns null on error).
+  /// Reads the averaged 12V battery voltage from `GET /api/battery`
+  /// (`{"voltage": 13.5}`; `null` before the first sample). Returns null on
+  /// any error. Note: `/api/status` carries NO battery voltage.
   Future<double?> readBatteryVoltage() async {
     try {
-      final res = await get('/api/status');
+      final res = await get('/api/battery');
       if (!res.isOk) return null;
       return extractVoltageFromJson(jsonDecode(res.bodyText));
     } catch (_) {
@@ -393,7 +391,7 @@ class WicanBleHttpClient {
 
   static double? extractVoltageFromJson(dynamic json) {
     if (json is! Map) return null;
-    for (final key in const ['batt_voltage', 'vbatt', 'battery_voltage', 'voltage', 'vbat']) {
+    for (final key in const ['voltage', 'batt_voltage', 'vbatt', 'battery_voltage', 'vbat']) {
       final val = json[key];
       if (val is num) return val.toDouble();
       if (val is String) {
