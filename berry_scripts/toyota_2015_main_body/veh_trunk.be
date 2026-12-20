@@ -7,7 +7,11 @@ import string
 
 var TRUNK_FRAME = '4005301100008000'
 
-# --- OBD-II interlock helpers (fail CLOSED) ---------------------------------
+# >>> lib:obd_interlock (generated from berry_scripts/_lib/obd_interlock.be — do not edit)
+# --- OBD-II RPM / speed interlock (fail CLOSED) -----------------------------
+# Single source of truth: berry_scripts/_lib/obd_interlock.be. Copied into each
+# script between the lib:obd_interlock markers by tools/build_berry_packs.py.
+# The including script must `import string` BEFORE this region.
 # uds() reply format is normalised (spaces/colons/newlines removed, upper-case)
 # so a header, missing spaces or an NRC can never be mistaken for "no reply".
 
@@ -41,7 +45,10 @@ def obd_pid_value(request, positive_prefix, nbytes)
   end
   var h = compact_hex(str(raw))
   if size(h) == 0
-    return nil
+    # uds() signals "no answer" with nil (handled above). A non-nil empty
+    # reply is unexplained, so treat it as unreadable and fail CLOSED.
+    log('OBD ' + request + ': empty reply')
+    return -1
   end
   var at = string.find(h, positive_prefix)
   if at < 0 || size(h) < at + size(positive_prefix) + nbytes * 2
@@ -87,6 +94,7 @@ def is_safe_to_actuate()
 
   return true
 end
+# <<< lib:obd_interlock
 
 def send_750_and_log(tag, hex8)
   obd_claim(0x750, 0x758)

@@ -44,22 +44,25 @@ Do **NOT** weaken, bypass, or remove any of these invariants during refactors or
 3. **Defense-in-Depth Moving/Running Interlocks:**
    - **Phone side:** Check 12V battery voltage via `GET /api/battery` (`{"voltage": 12.6}`; `/api/status` has no voltage) and abort auto-unlock if `>= 13.4 V` (alternator charging / engine running).
    - **WiCAN Berry side:** `veh_unlock_safe.be` and `veh_trunk.be` MUST check OBD-II RPM (`01 0C`) and Speed (`01 0D`) on `0x7E0`/`0x7E8` and abort if `RPM > 0` or `Speed > 0`.
-4. **Berry Runtime Budget Safety:**
+4. **Shared Berry helpers are generated; behaviour tests must pass:**
+   - `compact_hex`, `obd_pid_value`, `is_safe_to_actuate` exist once, in `berry_scripts/_lib/obd_interlock.be`, and are inlined between `# >>> lib:obd_interlock` / `# <<< lib:obd_interlock` markers by `tools/build_berry_packs.py`. NEVER edit a generated region by hand (edit the lib, then rebuild); never hand-roll another copy of the interlock. Uploaded scripts stay standalone (WiCAN does not document importing user modules).
+   - `tools/test_berry_behaviour.py` must pass for every pack: interlocked scripts fail closed (engine running, moving, NRC, unreadable reply send no frame) and transmit when the ECM is asleep; lights/horn end OFF; worst-case runtime <= 8.5 s; placeholders and read-only scripts never actuate. If a scenario fails, fix the script, never weaken the test. Folders starting with `_` are not packs and never ship in the app.
+5. **Berry Runtime Budget Safety:**
    - WiCAN PRO's default Berry runtime budget is **10 seconds** (configurable up to 120 s). Any script that turns ON an active test (horn, headlights) MUST turn it OFF well inside the configured budget. `tools/verify_berry_scripts.py` enforces an estimated **worst-case** runtime of `<= 8.5 s` per script, counting `sleep_ms`, receive timeouts (`obd_isotp_rx`/`can_rx`/`obd_rx`), each `uds()` call as a 1 s timeout (the ECM is asleep when parked), loops, and helper-function calls.
-5. **CAN Bus Safety:**
+6. **CAN Bus Safety:**
    - Confine Corolla active-test commands strictly to Main Body ECU `0x750` (sub-ECU `0x40`, Service `0x30`). Never transmit to powertrain/ABS/airbag/steering broadcast IDs (`0x000`–`0x6FF`).
    - `veh_probe_body.be` (body-ECU bit probe for finding frames without Techstream) MUST ship with `ARMED = false` and keep the RPM/speed gate; the linter enforces both.
-6. **Security & Secrets Hygiene:**
+7. **Security & Secrets Hygiene:**
    - Never commit WiCAN v6 App Tokens, custom Wi-Fi passwords, private BLE passkeys, keystores, or `.env` files.
    - Keep the in-app reminder banner active until the user confirms factory BLE PIN (`123456`) and AP password (`@meatpi#`) were replaced.
    - Always disconnect BLE shortly (~250 ms) after completing a command so WiCAN's shared 2.4 GHz radio returns to Wi-Fi/advertising.
      - **iOS walk-up exception:** while proximity is *enabled* on iPhone, `WicanIosProximityBridge` deliberately keeps an idle link (or a pending `connect`) to the WiCAN — it is the only background wake source iOS offers and the only way to prove the user left range. With proximity *disabled*, iOS releases the link ~250 ms after each command like everywhere else.
-7. **iOS Away Proof (`WicanIosProximityBridge.swift`):**
+8. **iOS Away Proof (`WicanIosProximityBridge.swift`):**
    - The guard arms ONLY when a pending connect completes `>= awayCooldownSeconds` after the last disconnect (phone was genuinely out of BLE range). Never arm from a timer, and never let a self-initiated disconnect count as "away" (they are always followed by an immediate re-connect).
    - Enabling proximity, changing the paired WiCAN, a normal (non-restoration) launch and a Bluetooth power cycle MUST restart the away clock.
    - Disabling proximity MUST be persisted natively (`ProximityCoordinator` sends `enabled: false` via `configureProximity`) so CoreBluetooth State Restoration cannot silently re-arm it.
    - `UnlockCarSafelyIntent` MUST require device authentication (`authenticationPolicy = .requiresAuthentication` on iOS 17+, `isProtectedDataAvailable` guard on iOS 16).
-8. **Android Scan Budget (`proximity_foreground_service.dart`):** Android 7+ silently drops scans from apps that call `startScan` more than 5 times per 30 s. Keep ONE long-running FFF0-filtered scan (`continuousUpdates: true`) sampled every 2 s, restart it at most once per 8 s, and never feed the engine samples while our own GATT link is open (WiCAN stops advertising while connected).
+9. **Android Scan Budget (`proximity_foreground_service.dart`):** Android 7+ silently drops scans from apps that call `startScan` more than 5 times per 30 s. Keep ONE long-running FFF0-filtered scan (`continuousUpdates: true`) sampled every 2 s, restart it at most once per 8 s, and never feed the engine samples while our own GATT link is open (WiCAN stops advertising while connected).
 
 ---
 
@@ -91,7 +94,10 @@ wican-auto-key/
 ├── AGENTS.md                                # You are here
 ├── README.md                                # Project overview & quick start
 ├── SAFETY_AND_CALIBRATION.md                # Driveway test, OEM alarm check & purse calibration
+├── CONTRIBUTING.md                          # How to add a car, status honesty rules, evidence for `verified`
 ├── berry_scripts/
+│   ├── _lib/obd_interlock.be                # SINGLE SOURCE of the shared OBD RPM/speed interlock helpers
+│   ├── _template/                           # copy-ready starter pack (telemetry_only, all placeholders)
 │   ├── README.md                            # WiCAN PRO v6 settings & Berry install guide
 │   ├── <pack>/vehicle.json                  # Capability manifest + veh_info.be in every pack
 │   ├── toyota_2015_main_body/                     # 2015 Corolla 0x750 scripts (with OBD RPM/speed interlocks)
@@ -137,6 +143,10 @@ wican-auto-key/
 │       ├── vehicle_silhouette_widget_test.dart
 │       └── wican_ble_framing_test.dart
 └── tools/
+    ├── build_berry_packs.py                 # Inlines berry_scripts/_lib into scripts (--check in linter + CI)
+    ├── test_berry_behaviour.py              # Runs every script in real Berry vs simulated WiCAN bindings
+    ├── berry_sim/                           # prelude.be (WiCAN binding fakes) + build_berry.sh (pinned Berry v1.1.0)
+    ├── new_pack.py                          # Creates a pack from _template/ (+ test_new_pack.py)
     ├── sync_pack_manifests.py               # Copies berry_scripts/*/vehicle.json -> flutter_app/assets/packs/
     ├── test_verify_berry_scripts.py         # Linter unit tests (fixture packs that must fail)
     ├── verify_berry_scripts.py              # Static safety & contract linter for Berry scripts
@@ -153,6 +163,11 @@ Run these checks before committing any change:
 ```bash
 # 1. Berry script safety & contract linter (checks per-pack vehicle.json manifests, 9-script contract incl. veh_info, 10s budget, OBD interlocks)
 python3 tools/verify_berry_scripts.py
+python3 tools/build_berry_packs.py --check      # generated lib regions up to date
+python3 tools/test_verify_berry_scripts.py && python3 tools/test_new_pack.py
+python3 tools/sync_pack_manifests.py --check
+tools/berry_sim/build_berry.sh                  # once: pinned upstream Berry into tools/berry_sim/.build (gitignored)
+python3 tools/test_berry_behaviour.py           # behaviour tests in a real Berry interpreter
 
 # 2. Flutter analyze + full Dart test suite (6 test files covering safety engine, coordinator, storage, framing, widgets)
 cd flutter_app

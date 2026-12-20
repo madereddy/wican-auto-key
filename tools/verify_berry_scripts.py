@@ -31,11 +31,19 @@ Enforces AGENTS.md invariants for EVERY pack under berry_scripts/:
 9. `veh_probe_body.be`, when present, ships with ARMED = false.
 10. If flutter_app/assets/packs exists, it must be an exact copy of the
     manifests (run tools/sync_pack_manifests.py).
+11. Folders whose name starts with `_` (`_lib`, `_template`) are not packs and are
+    skipped. Shared helper regions (`# >>> lib:<name>` ... `# <<< lib:<name>`) must
+    match berry_scripts/_lib/<name>.be exactly (tools/build_berry_packs.py --check).
+    A helper region does not count as "this script calls uds(" when deciding if a
+    placeholder script is really inert, because the helper is only definitions.
 """
 import json
 import re
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import build_berry_packs  # noqa: E402
 
 CONTRACT_SCRIPTS = [
     "veh_lock",
@@ -100,6 +108,12 @@ _WAIT_PATTERNS = [
 
 def _strip_comment(raw: str) -> str:
     return raw.split("#", 1)[0].strip()
+
+
+def _strip_lib_regions(src: str) -> str:
+    return re.sub(
+        r"^# >>> lib:(\w+)\b.*?^# <<< lib:\1\s*$", "", src, flags=re.S | re.M
+    )
 
 
 def _int_vars(src: str) -> dict[str, int]:
@@ -315,7 +329,9 @@ def verify_pack(pack: str, vdir: Path, manifest: dict) -> tuple[list[str], list[
             )
 
         has_can_tx = "can_tx(" in code
-        has_uds = bool(re.search(r"\buds(?:_ext)?\(", code))
+        # Generated helper regions only define functions; judge "inert" on the rest.
+        own_code = "\n".join(_strip_comment(l) for l in _strip_lib_regions(src).splitlines())
+        has_uds = bool(re.search(r"\buds(?:_ext)?\(", own_code))
 
         # --- CAN transmit allowlist (from the manifest, floor enforced here) ---
         for m_call in re.finditer(r"can_tx\(\s*([^,)]*)", code):
@@ -386,17 +402,21 @@ def verify_pack(pack: str, vdir: Path, manifest: dict) -> tuple[list[str], list[
     return failures, report
 
 
+def _pack_manifests(berry_dir: Path):
+    return [p for p in berry_dir.glob("*/vehicle.json") if not p.parent.name.startswith("_")]
+
+
 def check_assets_in_sync(berry_dir: Path, assets_dir: Path) -> list[str]:
     """The Flutter app bundles copies of the manifests; they must match exactly."""
     failures: list[str] = []
-    for pack in sorted(p.parent.name for p in berry_dir.glob("*/vehicle.json")):
+    for pack in sorted(p.parent.name for p in _pack_manifests(berry_dir)):
         copy = assets_dir / f"{pack}.json"
         src = berry_dir / pack / "vehicle.json"
         if not copy.exists():
             failures.append(f"{assets_dir.name}/{pack}.json missing - run tools/sync_pack_manifests.py")
         elif copy.read_bytes() != src.read_bytes():
             failures.append(f"{assets_dir.name}/{pack}.json is stale - run tools/sync_pack_manifests.py")
-    packs = {p.parent.name for p in berry_dir.glob("*/vehicle.json")}
+    packs = {p.parent.name for p in _pack_manifests(berry_dir)}
     for f in sorted(assets_dir.glob("*.json")):
         if f.stem not in packs:
             failures.append(f"{assets_dir.name}/{f.name} has no matching pack - run tools/sync_pack_manifests.py")
@@ -405,7 +425,9 @@ def check_assets_in_sync(berry_dir: Path, assets_dir: Path) -> list[str]:
 
 def verify_repo(berry_dir: Path, assets_dir: Path | None = None, verbose: bool = True) -> list[str]:
     failures: list[str] = []
-    vehicle_dirs = sorted(p for p in berry_dir.iterdir() if p.is_dir())
+    vehicle_dirs = sorted(
+        p for p in berry_dir.iterdir() if p.is_dir() and not p.name.startswith("_")
+    )
     if not vehicle_dirs:
         return ["No vehicle directories found under berry_scripts/"]
     for vdir in vehicle_dirs:
@@ -419,6 +441,7 @@ def verify_repo(berry_dir: Path, assets_dir: Path | None = None, verbose: bool =
         failures.extend(pack_failures)
         if verbose:
             print("\n".join(report))
+    failures.extend(build_berry_packs.check_or_build(berry_dir, write=False))
     if assets_dir is not None and assets_dir.exists():
         failures.extend(check_assets_in_sync(berry_dir, assets_dir))
     return failures

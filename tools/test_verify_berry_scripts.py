@@ -163,6 +163,42 @@ class LinterTests(unittest.TestCase):
         (assets / f"{PACK}.json").write_text("{}")
         self.assertFails(v.check_assets_in_sync(self.tmp, assets), "stale")
 
+    def test_underscore_folders_are_not_packs(self):
+        self.assertEqual(self.build(good_manifest()), [])
+        junk = self.tmp / "_template"
+        junk.mkdir()
+        (junk / "veh_lock.be").write_text("can_tx(0x100, false, '00')\n")
+        (junk / "vehicle.json").write_text("not json")
+        self.assertEqual(v.verify_repo(self.tmp, verbose=False), [])
+
+    def test_stale_or_broken_lib_region_is_rejected(self):
+        lib = self.tmp / "_lib"
+        lib.mkdir()
+        (lib / "obd_interlock.be").write_text("# helper v2\n")
+        s = good_scripts()
+        s["veh_trunk"] = "# >>> lib:obd_interlock (x)\n# helper v1\n# <<< lib:obd_interlock\n" + INTERLOCKED_SRC
+        self.assertFails(self.build(good_manifest(), s), "out of date")
+        self.setUp()
+        (self.tmp / "_lib").mkdir()
+        s["veh_trunk"] = "# >>> lib:obd_interlock\n" + INTERLOCKED_SRC
+        self.assertFails(self.build(good_manifest(), s), "not closed")
+        self.setUp()
+        (self.tmp / "_lib").mkdir()
+        s["veh_trunk"] = "# >>> lib:nope\n# <<< lib:nope\n" + INTERLOCKED_SRC
+        self.assertFails(self.build(good_manifest(), s), "unknown lib")
+
+    def test_lib_region_uds_does_not_make_placeholder_active(self):
+        lib = self.tmp / "_lib"
+        lib.mkdir()
+        (lib / "obd_interlock.be").write_text("def h()\n  return uds(0x7E0, 0x7E8, '01 0C')\nend\n")
+        m = good_manifest()
+        m["capabilities"]["veh_trunk"] = cap("placeholder")
+        m["support_tier"] = "partial"
+        s = good_scripts()
+        s["veh_trunk"] = ("# >>> lib:obd_interlock (generated from berry_scripts/_lib/obd_interlock.be — do not edit)\ndef h()\n  return uds(0x7E0, 0x7E8, '01 0C')\nend\n"
+                          "# <<< lib:obd_interlock\nlog('placeholder')\n")
+        self.assertEqual(self.build(m, s), [])
+
     def test_repo_as_checked_in_passes(self):
         root = Path(__file__).resolve().parent.parent
         self.assertEqual(

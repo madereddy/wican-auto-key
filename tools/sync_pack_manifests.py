@@ -16,6 +16,8 @@ def sync(repo_root: Path, check_only: bool = False) -> list[str]:
     problems: list[str] = []
     wanted = {}
     for manifest in sorted(berry.glob("*/vehicle.json")):
+        if manifest.parent.name.startswith("_"):
+            continue  # _template / _lib are not packs and must never ship in the app
         wanted[f"{manifest.parent.name}.json"] = manifest
     if not check_only:
         dest.mkdir(parents=True, exist_ok=True)

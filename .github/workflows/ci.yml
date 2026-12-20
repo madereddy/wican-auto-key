@@ -28,17 +28,29 @@ jobs:
           python-version: '3.12'
       - name: Verify Berry script contract, runtime budget, and OBD interlocks
         run: python3 tools/verify_berry_scripts.py
-      - name: Linter unit tests & app manifest copies in sync
+      - name: Shared Berry lib regions up to date
+        run: python3 tools/build_berry_packs.py --check
+      - name: Linter unit tests, starter pack & app manifest copies in sync
         run: |
           python3 tools/test_verify_berry_scripts.py
+          python3 tools/test_new_pack.py
           python3 tools/sync_pack_manifests.py --check
+      - name: Cache pinned upstream Berry interpreter
+        uses: actions/cache@v4
+        with:
+          path: tools/berry_sim/.build
+          key: berry-${{ runner.os }}-${{ hashFiles('tools/berry_sim/build_berry.sh') }}
+      - name: Build pinned upstream Berry interpreter
+        run: tools/berry_sim/build_berry.sh
+      - name: Berry behaviour tests (real interpreter, simulated WiCAN bindings)
+        run: python3 tools/test_berry_behaviour.py
       - name: Install PyYAML & verify Home Assistant YAML package
         run: |
           pip install --quiet pyyaml
           python3 tools/verify_ha_yaml.py
       - name: Check Python tool syntax & self-tests
         run: |
-          python3 -m py_compile tools/ble_ping_test.py tools/verify_berry_scripts.py tools/provision_wican.py tools/mock_wican_server.py tools/parse_techstream_log.py tools/sync_pack_manifests.py tools/test_verify_berry_scripts.py
+          python3 -m py_compile tools/ble_ping_test.py tools/verify_berry_scripts.py tools/provision_wican.py tools/mock_wican_server.py tools/parse_techstream_log.py tools/sync_pack_manifests.py tools/test_verify_berry_scripts.py tools/build_berry_packs.py tools/new_pack.py tools/test_new_pack.py tools/test_berry_behaviour.py
           python3 tools/parse_techstream_log.py --self-test
           python3 tools/provision_wican.py --vehicle toyota_2015_main_body --dry-run
       - name: Check bash init script syntax
