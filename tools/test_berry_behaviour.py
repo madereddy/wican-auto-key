@@ -64,7 +64,16 @@ class RunResult:
 
     @property
     def actuations(self):
-        return self.calls(*ACTUATING)
+        """can_tx / raw ISO-TP / DTC clears, plus every diagnostic request that is
+        not a pure read (e.g. 2F output control over uds_ext on a Honda)."""
+        acts = self.calls(*ACTUATING)
+        for e in self.events:
+            req = e[3] if e[0] in ("uds", "uds_ext") else e[1] if e[0] == "obd_request" else None
+            if e[0] in ("uds", "uds_ext", "obd_request"):
+                data = lint._request_bytes(req) if isinstance(req, str) else None
+                if data is None or data[0] not in lint.READ_SERVICES:
+                    acts.append(e)
+        return acts
 
     @property
     def logs(self):
@@ -149,6 +158,36 @@ BLOCKED = {
     "negative_response_frame_speed": uds(r0C=RPM0, r0D={"reply": "7F 01 12"}),
 }
 
+# Scripts that call is_safe_to_actuate_dual(tx29, rx29) also ask on 29-bit ids.
+# A 'uds_ext' section answers ONLY the 29-bit requests (see prelude.be), so these
+# model a car that speaks OBD on one addressing and is silent on the other.
+OBD_29_TX, OBD_29_RX = 0x18DA10F1, 0x18DAF110
+
+
+def uds29(base: dict | None = None, **by_req):
+    m = {"r0C": "01 0C", "r0D": "01 0D"}
+    sc = dict(base or {"uds": {}})
+    sc["uds_ext"] = {m[k]: v for k, v in by_req.items()}
+    return sc
+
+
+DUAL_PROCEED = {
+    "both_asleep": uds29(),
+    "only_11bit_answers_zero": uds29(uds(r0C=RPM0, r0D=SPD0)),
+    "only_29bit_answers_zero": uds29(r0C=RPM0, r0D=SPD0),
+    "both_answer_zero": uds29(uds(r0C=RPM0, r0D=SPD0), r0C=RPM0, r0D=SPD0),
+}
+
+DUAL_BLOCKED = {
+    "idling_29bit_only": uds29(r0C={"reply": "41 0C 0B B8"}),
+    "idling_29bit_only_11bit_zero": uds29(uds(r0C=RPM0, r0D=SPD0), r0C={"reply": "41 0C 0B B8"}),
+    "moving_29bit_only": uds29(r0C=RPM0, r0D={"reply": "41 0D 32"}),
+    "nrc_29bit_rpm": uds29(r0C={"nrc": 0x22}),
+    "garbage_29bit_speed": uds29(r0C=RPM0, r0D={"reply": "??"}),
+    "idling_11bit_only": uds29(uds(r0C={"reply": "41 0C 0B B8"})),
+    "moving_11bit_only": uds29(uds(r0C=RPM0, r0D={"reply": "41 0D 05"})),
+}
+
 # Body-ECU replies on 0x758 must never crash a script that already transmitted.
 BODY_REPLIES = {
     "body_none": None,
@@ -183,7 +222,7 @@ def check_actuation_run(res: RunResult, src: str, allowed_ids: set[int], label: 
         if e[1] not in allowed_ids:
             errs.append(f"{label}: obd_claim tx {hex(e[1])} not in allowed ids")
     for e in res.calls("uds", "uds_ext"):
-        if e[1] != 0x7E0 and e[1] not in allowed_ids:
+        if e[1] not in (0x7E0, OBD_29_TX) and e[1] not in allowed_ids:
             errs.append(f"{label}: uds tx {hex(e[1])} is neither 0x7E0 nor an allowed id")
     if res.calls("obd_isotp_tx", "dtc_clear"):
         errs.append(f"{label}: obd_isotp_tx / dtc_clear are not allowed in contract scripts")
@@ -207,7 +246,7 @@ def check_interlock(src: str, allowed_ids: set[int], armed: bool = False) -> lis
     for name, sc in PROCEED.items():
         res = run_script(src, sc)
         errs += check_actuation_run(res, src, allowed_ids, f"proceed:{name}")
-        if res.rc == 0 and not res.can_tx:
+        if res.rc == 0 and not res.actuations:
             errs.append(f"proceed:{name}: expected body-ECU frames but nothing was transmitted")
     for name, sc in BLOCKED.items():
         res = run_script(src, sc)
@@ -215,6 +254,18 @@ def check_interlock(src: str, allowed_ids: set[int], armed: bool = False) -> lis
             errs.append(f"blocked:{name}: interpreter error: {res.stderr.strip()[:300]}")
         elif res.actuations:
             errs.append(f"blocked:{name}: FAIL OPEN - transmitted {res.actuations[:2]}")
+    if "is_safe_to_actuate_dual(" in lint._strip_lib_regions(src):
+        for name, sc in DUAL_PROCEED.items():
+            res = run_script(src, sc)
+            errs += check_actuation_run(res, src, allowed_ids, f"proceed:{name}")
+            if res.rc == 0 and not res.actuations:
+                errs.append(f"proceed:{name}: expected actuation but nothing was sent")
+        for name, sc in DUAL_BLOCKED.items():
+            res = run_script(src, sc)
+            if res.rc != 0:
+                errs.append(f"blocked:{name}: interpreter error: {res.stderr.strip()[:300]}")
+            elif res.actuations:
+                errs.append(f"blocked:{name}: FAIL OPEN - transmitted {res.actuations[:2]}")
     for name, reply in BODY_REPLIES.items():
         sc = {"isotp_rx": reply}
         res = run_script(src, sc)
@@ -232,7 +283,7 @@ def discover():
 
 
 def allowed_ids_of(manifest) -> set[int]:
-    return {int(x, 16) for x in manifest["allowed_can_tx_ids"]}
+    return {int(x, 16) for x in manifest["allowed_can_tx_ids"] + manifest.get("allowed_uds_ext_ids", [])}
 
 
 def make_script_test(pack_dir: Path, manifest: dict, script: str):
@@ -295,7 +346,7 @@ def make_script_test(pack_dir: Path, manifest: dict, script: str):
             for bname, reply in BODY_REPLIES.items():
                 res = run_script(src, {"isotp_rx": reply})
                 errs += check_actuation_run(res, src, allowed, f"{bname}")
-                if res.rc == 0 and not res.can_tx:
+                if res.rc == 0 and not res.actuations:
                     errs.append(f"{bname}: active script transmitted nothing")
             if name in ("veh_lights", "veh_horn", "veh_panic") and not on_off_pairs(src):
                 # No named X_ON / X_OFF pair: fall back to "the last frame for every
@@ -350,6 +401,57 @@ class StarterPackBehaviour(unittest.TestCase):
                 t = make_script_test(pack, manifest, script.name)
                 with self.subTest(script=script.name):
                     t(self)
+
+
+def dual_fixture(entry: str = "is_safe_to_actuate_dual(0x18DA10F1, 0x18DAF110)") -> str:
+    """A minimal interlocked script built on the real shared lib."""
+    import build_berry_packs as bbp
+    lib = (BERRY_DIR / "_lib" / "obd_interlock.be").read_text(encoding="utf-8").rstrip("\n")
+    return (
+        "import string\n"
+        f"{bbp.open_marker('obd_interlock')}\n{lib}\n{bbp.close_marker('obd_interlock')}\n"
+        f"if !{entry}\n  emit('script', 'blocked', 'reason', 'engine_or_speed')\n  return\nend\n"
+        "can_tx(0x750, false, '4005301100400000')\n"
+    )
+
+
+class DualInterlockLibTests(unittest.TestCase):
+    """is_safe_to_actuate_dual(): 11-bit AND 29-bit OBD, fail closed on either."""
+
+    def test_dual_interlock_passes_every_scenario(self):
+        errs = check_interlock(dual_fixture(), {0x750})
+        self.assertEqual(errs, [], "\n  " + "\n  ".join(errs))
+
+    def test_dual_worst_case_is_four_requests(self):
+        self.assertEqual(lint.estimate_runtime_ms(dual_fixture()), 4 * lint.UDS_TIMEOUT_MS)
+        res = run_script(dual_fixture(), DUAL_PROCEED["both_asleep"])
+        self.assertEqual(len(res.calls("uds")), 2)
+        self.assertEqual(len(res.calls("uds_ext")), 2)
+        self.assertTrue(all(e[1] == OBD_29_TX and e[2] == OBD_29_RX for e in res.calls("uds_ext")))
+
+    def test_11bit_only_interlock_fails_open_on_29bit_only_car(self):
+        # Why the dual entry point exists: the classic gate cannot see a car
+        # that answers OBD only on 29-bit ids.
+        res = run_script(dual_fixture("is_safe_to_actuate()"), DUAL_BLOCKED["idling_29bit_only"])
+        self.assertTrue(res.actuations, "expected the 11-bit-only gate to (wrongly) proceed")
+
+    def test_29bit_output_control_counts_as_actuation(self):
+        # Otherwise a Honda script that skipped its interlock would look inert.
+        src = dual_fixture().replace(
+            "can_tx(0x750, false, '4005301100400000')", "uds_ext(0x18DA40F1, 0x18DAF140, '2F 12 34 03 01')")
+        res = run_script(src, DUAL_PROCEED["both_asleep"])
+        self.assertEqual([e[3] for e in res.actuations], ["2F 12 34 03 01"])
+        self.assertEqual(check_interlock(src, {0x750, 0x18DA40F1}), [])
+        ungated = src.replace("if !is_safe_to_actuate_dual(0x18DA10F1, 0x18DAF110)", "if false")
+        errs = check_interlock(ungated, {0x750, 0x18DA40F1})
+        self.assertTrue(any("FAIL OPEN" in e for e in errs), errs)
+
+    def test_dropping_the_29bit_rpm_check_is_caught(self):
+        mutated = dual_fixture().replace(
+            "if !obd_rpm_ok('OBD RPM (29-bit)'", "if false && !obd_rpm_ok('OBD RPM (29-bit)'"
+        )
+        errs = check_interlock(mutated, {0x750})
+        self.assertTrue(any("blocked:idling_29bit_only" in e for e in errs), errs)
 
 
 class HarnessSelfTests(unittest.TestCase):

@@ -21,7 +21,7 @@ This is the Pilot's version of the Corolla's Techstream route:
 2. WiCAN PRO is itself a J2534 pass-thru device. Install MeatPi's J2534 driver and run i-HDS: *Body Electrical → (body control module) → Unit Output Control → Door lock / Door unlock*. Repeat for the driver-door-only unlock, the tailgate, exterior lights and the horn if HDS lists them.
 3. The WiCAN J2534 driver log records every frame HDS sent and every reply. It includes the session change and any security-access exchange.
 
-Paste those logs into an issue or a chat with your coding agent. They decide what goes into `veh_*.be`. Do not try to work out or bypass security access yourself. If HDS needs it, the captured exchange shows what the car expects, and that is a decision for the reviewed linter change below.
+Run `python3 tools/parse_hds_log.py <capture.log>`. It lists every request and reply, flags anything the linter will refuse, and prints the `allowed_uds_ext_ids` entry and `uds_ext(...)` lines to review. Then paste the log and that output into an issue or a chat with your coding agent. They decide what goes into `veh_*.be`. Do not try to work out or bypass security access yourself. If HDS needs it, the captured exchange shows what the car expects, and that is a decision for the reviewed linter change below.
 
 ## What blocks writing actuation scripts today
 
@@ -30,8 +30,9 @@ Paste those logs into an issue or a chat with your coding agent. They decide wha
 | Body control module 29-bit address | **Unknown.** Find it with `veh_probe_ecus`. |
 | Lock / unlock / driver-door-only / tailgate / lights / horn requests | **Unknown.** Capture them from i-HDS (above). |
 | Session and security access the body module needs for output control | **Unknown.** Shown in the i-HDS capture. |
-| Does the engine computer answer OBD RPM/speed on 11-bit `0x7E0`/`0x7E8`? | **Unknown, and safety-critical.** `veh_probe_obd` checks it. If the car answers only on 29-bit ids, the shared interlock would read "ECM asleep" while the engine runs, and would **fail open**. |
-| Linter support | **Blocked by design.** `allowed_can_tx_ids` may only list 11-bit `0x700`–`0x7FF` (AGENTS.md §2). A Pilot pack that actuates over `uds_ext()` or 29-bit `can_tx` needs a **reviewed linter change**, not just a manifest edit. |
+| Does the engine computer answer OBD RPM/speed on 11-bit `0x7E0`/`0x7E8`? | **Unknown.** `veh_probe_obd` checks it. The 11-bit-only `is_safe_to_actuate()` would **fail open** on a car that answers only on 29-bit ids, so Pilot scripts must use the dual entry point either way. |
+| Linter support | **Ready.** A manifest may list the body module's 29-bit request id in `allowed_uds_ext_ids` (never a protected module such as engine, EPS, ABS, SRS, gateway). Only `10 01/03`, `2F`, `30`, `31` may actuate; security access, writes and resets are never allowed. See AGENTS.md §2. |
+| Engine/speed interlock | **Ready.** Interlocked Pilot scripts call `is_safe_to_actuate_dual(0x18DA10F1, 0x18DAF110)`, which asks on 11-bit and 29-bit and blocks if either reports the engine running, the car moving, or an unreadable reply. Behaviour tests cover a car that answers only on one addressing. |
 | Two-step unlock behaviour | Documented in the 2023 owner's manual: the first fob press unlocks only the driver's door (and fuel door), and a second press unlocks the rest. The car can therefore do driver-door-only natively, which is what `veh_unlock_safe` wants. |
 
 ## Pilot bring-up order (read-only so far)
@@ -43,7 +44,7 @@ Do these in order, with the car in Park and the key fob in your pocket. Nothing 
 1. **`veh_probe_obd`: run it twice.**
    - (a) Run it with the engine idling. The log must show an RPM reply on **11-bit 0x7E0**, and the verdict line says which addressing answered.
    - (b) Run it about 10 minutes after locking the car, when it should show no answers.
-   - If run (a) prints `ONLY 29-bit answers`, stop. The shared interlock (`berry_scripts/_lib/obd_interlock.be`) must learn 29-bit addressing first, through a reviewed change with new behaviour tests.
+   - If run (a) prints `ONLY 29-bit answers`, that's fine for the Pilot scripts (they use `is_safe_to_actuate_dual`), but never reuse an 11-bit-only Toyota-style script on this car.
 2. **`veh_health_check`** with the ignition on. This is a read-only DTC scan that confirms OBD works through the gateway.
 3. **`veh_probe_ecus`: find the body module.**
    - Turn the ignition ON (engine off) and start **CAN Monitor → Trace** in WiCAN's web UI, then run the probe.

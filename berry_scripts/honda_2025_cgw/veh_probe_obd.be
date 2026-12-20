@@ -38,7 +38,7 @@ var ext_spd = show('29-bit 0x18DA10F1 01 0D (speed)', uds_ext(PGMFI_TX, PGMFI_RX
 if std_rpm && std_spd
   log('verdict: 11-bit OBD answers -> the shared interlock can read this car (if this was the idling run)')
 elif ext_rpm || ext_spd
-  log('verdict: ONLY 29-bit answers -> the shared 11-bit interlock would FAIL OPEN here; do NOT write actuation scripts yet')
+  log('verdict: ONLY 29-bit answers -> an 11-bit-only interlock would FAIL OPEN here; scripts must use is_safe_to_actuate_dual')
 else
   log('verdict: nothing answered (expected when asleep; if the engine was running, check CAN settings: Normal mode, 500 kbit/s)')
 end

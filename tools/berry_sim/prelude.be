@@ -28,8 +28,15 @@ def __lookup(section, key)
   return nil
 end
 
+# Scenario section 'uds' answers both uds() and uds_ext(). A scenario that also
+# has a 'uds_ext' section answers 29-bit requests from that section ONLY, so a
+# test can model a car that answers OBD on one addressing and not the other.
 def __uds_common(name, tx, rx, req)
-  var e = __lookup('uds', str(req))
+  var section = 'uds'
+  if name == 'uds_ext' && __sc.contains('uds_ext')
+    section = 'uds_ext'
+  end
+  var e = __lookup(section, str(req))
   var reply = nil
   uds_nrc = -1
   if e != nil
