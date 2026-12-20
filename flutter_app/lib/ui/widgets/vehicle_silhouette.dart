@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../models/vehicle_profile.dart';
 import '../theme/app_theme.dart';
+import 'car3d/car_assets.dart';
 import 'car3d/car_model.dart';
 import 'car3d/car_renderer.dart';
 
@@ -133,7 +134,7 @@ class _VehicleHeroStageState extends State<VehicleHeroStage>
                 ),
               ),
               Positioned.fill(
-                child: Car3DView(
+                child: VehicleCar3D(
                   shape: widget.shape ?? CarShape.forStyle(widget.bodyStyle),
                   paintColor: widget.paintColor,
                   camera: widget.camera,

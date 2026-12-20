@@ -7,6 +7,7 @@ import '../../../models/vehicle_profile.dart';
 import '../../sheets/vehicle_switcher_sheet.dart' show paintColorLabel, paintSwatchColor;
 import '../../theme/app_theme.dart';
 import '../ambient_backdrop.dart';
+import 'car_assets.dart';
 import 'car_model.dart';
 import 'car_renderer.dart';
 
@@ -70,6 +71,7 @@ class _CarShowroomScreenState extends State<CarShowroomScreen>
   bool _lights = true;
   late bool _turntable = widget.autoRotate;
   bool _dragging = false;
+  ImportedCarModel? _imported;
 
   double _yawVelocity = 0; // rad/s, inertia after a fling
   double _zoomAtStart = 1;
@@ -227,8 +229,9 @@ class _CarShowroomScreenState extends State<CarShowroomScreen>
                   onScaleUpdate: _onScaleUpdate,
                   onScaleEnd: _onScaleEnd,
                   onDoubleTap: _resetView,
-                  child: Car3DView(
+                  child: VehicleCar3D(
                     key: const ValueKey('showroom_car'),
+                    onModel: (m) => setState(() => _imported = m),
                     shape: _shape,
                     paintColor: _paint,
                     camera: _camera,
@@ -330,12 +333,19 @@ class _CarShowroomScreenState extends State<CarShowroomScreen>
                             },
                             child: Text('Apply ${paintColorLabel(_paint)}'),
                           )
-                        : const Center(
-                            key: ValueKey('note'),
+                        : Center(
+                            key: const ValueKey('note'),
                             child: Text(
-                              'Simplified studio model generated from published dimensions',
+                              _imported != null
+                                  ? [
+                                      if (_imported!.attribution != null) _imported!.attribution!,
+                                      if (_imported!.license != null) _imported!.license!,
+                                    ].join(' · ')
+                                  : 'Simplified studio model generated from published dimensions',
                               textAlign: TextAlign.center,
-                              style: TextStyle(fontSize: 11, color: AppColors.textTertiary),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11, color: AppColors.textTertiary),
                             ),
                           ),
                   ),

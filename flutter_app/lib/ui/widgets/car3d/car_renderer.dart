@@ -43,6 +43,9 @@ class CarCamera {
 /// ground shadow and a fading floor reflection.
 class CarRenderPainter extends CustomPainter {
   final CarShape shape;
+
+  /// Imported mesh to draw instead of the procedural [shape] model.
+  final CarMesh? mesh;
   final VehiclePaintColor paintColor;
   final CarCamera camera;
   final bool headlightsOn;
@@ -55,6 +58,7 @@ class CarRenderPainter extends CustomPainter {
 
   CarRenderPainter({
     required this.shape,
+    this.mesh,
     required this.paintColor,
     this.camera = CarCamera.hero,
     this.headlightsOn = false,
@@ -70,10 +74,10 @@ class CarRenderPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
-    final mesh = shape.build();
+    final mesh = this.mesh ?? shape.build();
     final proj = _Projector(mesh, camera, size, groundRatio);
 
-    if (shadow) _paintShadow(canvas, proj);
+    if (shadow) _paintShadow(canvas, proj, mesh);
     if (reflection) {
       final groundY = proj.project(const Vec3(0, 0, 0)).dy;
       final fade = proj.carScreenHeight * 0.55;
@@ -94,15 +98,15 @@ class CarRenderPainter extends CustomPainter {
     _paintMesh(canvas, mesh, proj, mirror: false);
   }
 
-  void _paintShadow(Canvas canvas, _Projector proj) {
+  void _paintShadow(Canvas canvas, _Projector proj, CarMesh mesh) {
     for (final pass in const [(1.12, 0.55, 22.0), (0.92, 0.75, 7.0)]) {
       final path = Path();
       for (var i = 0; i <= 32; i++) {
         final a = i / 32 * 2 * math.pi;
         final p = proj.project(Vec3(
-          math.cos(a) * shape.length / 2 * pass.$1,
+          math.cos(a) * mesh.length / 2 * pass.$1,
           0,
-          math.sin(a) * shape.width / 2 * pass.$1,
+          math.sin(a) * mesh.width / 2 * pass.$1,
         ));
         if (i == 0) {
           path.moveTo(p.dx, p.dy);
@@ -165,7 +169,7 @@ class CarRenderPainter extends CustomPainter {
         positions[o * 2 + 1] = screen[vi * 2 + 1];
         var nrm = mesh.normals[vi];
         if (mirror) nrm = Vec3(nrm.x, -nrm.y, nrm.z);
-        colors[o] = _shade(m, proj.rotate(nrm), ramp);
+        colors[o] = _shade(m, proj.rotate(nrm), ramp, mesh.customColors?[t]);
         o++;
       }
     }
@@ -177,7 +181,7 @@ class CarRenderPainter extends CustomPainter {
     );
   }
 
-  int _shade(CarMaterial m, Vec3 n, List<Color> ramp) {
+  int _shade(CarMaterial m, Vec3 n, List<Color> ramp, [int? customColor]) {
     final l = _light.normalized();
     final h = (l + const Vec3(0, 0, 1)).normalized();
     final diff = math.max(0.0, n.dot(l));
@@ -224,6 +228,23 @@ class CarRenderPainter extends CustomPainter {
         specK = 0.25;
         ambK = 0.6;
         envK = 0.1;
+      case CarMaterial.chrome:
+        r = 0.78;
+        g = 0.80;
+        b = 0.84;
+        specK = 1.2;
+        specPow = 20;
+        ambK = 0.45;
+        envK = 0.6;
+      case CarMaterial.custom:
+        final c = Color(customColor ?? 0xFF808080);
+        r = c.r;
+        g = c.g;
+        b = c.b;
+        specK = 0.5;
+        specPow = 30;
+        ambK = 0.3;
+        envK = 0.15;
       case CarMaterial.bedliner:
         r = g = b = 0.035;
         ambK = 0.7;
@@ -258,6 +279,7 @@ class CarRenderPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant CarRenderPainter old) =>
       old.shape != shape ||
+      !identical(old.mesh, mesh) ||
       old.paintColor != paintColor ||
       old.camera != camera ||
       old.headlightsOn != headlightsOn ||
@@ -325,6 +347,7 @@ class _Projector {
 /// Convenience widget: a 3D car filling its box.
 class Car3DView extends StatelessWidget {
   final CarShape shape;
+  final CarMesh? mesh;
   final VehiclePaintColor paintColor;
   final CarCamera camera;
   final bool headlightsOn;
@@ -335,6 +358,7 @@ class Car3DView extends StatelessWidget {
   const Car3DView({
     super.key,
     required this.shape,
+    this.mesh,
     required this.paintColor,
     this.camera = CarCamera.hero,
     this.headlightsOn = false,
@@ -350,6 +374,7 @@ class Car3DView extends StatelessWidget {
         size: Size.infinite,
         painter: CarRenderPainter(
           shape: shape,
+          mesh: mesh,
           paintColor: paintColor,
           camera: camera,
           headlightsOn: headlightsOn,

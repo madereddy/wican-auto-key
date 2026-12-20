@@ -47,7 +47,8 @@ void main() {
       }
       for (final p in mesh.positions) {
         expect(p.y, greaterThanOrEqualTo(-0.001));
-        expect(p.y, lessThanOrEqualTo(shape.height + 0.001));
+        // Roof rails may sit up to ~1.5 cm proud of the roof shell.
+        expect(p.y, lessThanOrEqualTo(shape.height + (shape.roofRails ? 0.02 : 0.001)));
         expect(p.x.abs(), lessThanOrEqualTo(shape.length / 2 + 0.05));
       }
     }

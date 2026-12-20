@@ -22,13 +22,45 @@ class Vec3 {
 }
 
 /// Surface finish of a triangle; the renderer maps each to a shading model.
-enum CarMaterial { paint, glass, tire, rim, rimDark, trim, bedliner, headlight, taillight }
+enum CarMaterial {
+  paint,
+  glass,
+  tire,
+  rim,
+  rimDark,
+  trim,
+  chrome,
+  bedliner,
+  headlight,
+  taillight,
+
+  /// Imported-model surface with its own base colour (see [CarMesh.customColors]).
+  custom,
+}
+
+/// Front-end design language, so each model reads as itself at a glance.
+enum GrilleStyle {
+  /// Slim upper slot over a large trapezoid lower intake (2015 Corolla).
+  lowerTrapezoid,
+
+  /// Slim upper grille, modest lower intake (2015 Camry, 2025 Civic/Accord).
+  slimUpper,
+
+  /// Tall upright SUV grille (CR-V, Pilot).
+  tallUpright,
+
+  /// Big bold octagon / truck grille (2025 RAV4, Tacoma).
+  bold,
+}
 
 class CarMesh {
   final List<Vec3> positions;
   final List<Vec3> normals; // per vertex (smooth shading)
   final List<int> indices; // 3 per triangle
   final List<CarMaterial> materials; // 1 per triangle
+
+  /// ARGB base colour per triangle for [CarMaterial.custom] (imported models).
+  final List<int>? customColors;
 
   /// Per-triangle depth bias (metres, negative = drawn later). Parts that sit
   /// on top of the body shell (glass, light bars) are biased forward so the
@@ -44,6 +76,7 @@ class CarMesh {
     required this.indices,
     required this.materials,
     required this.depthBias,
+    this.customColors,
     required this.length,
     required this.width,
     required this.height,
@@ -73,6 +106,12 @@ class CarShape {
   /// Truck only: front of the bed as a fraction of length.
   final double bedFront;
 
+  /// Styling cues.
+  final GrilleStyle grille;
+  final bool chromeWing; // Honda's chrome bar over the grille
+  final bool roofRails;
+  final bool archCladding; // black plastic wheel-arch flares
+
   const CarShape({
     required this.key,
     required this.style,
@@ -91,6 +130,10 @@ class CarShape {
     required this.hoodRatio,
     required this.deckRatio,
     this.bedFront = 0,
+    this.grille = GrilleStyle.slimUpper,
+    this.chromeWing = false,
+    this.roofRails = false,
+    this.archCladding = false,
   });
 
   // ---- Catalogue: one shape per built-in template -------------------------
@@ -111,6 +154,7 @@ class CarShape {
     wheelRadius: 0.36, groundClearance: 0.21, frontOverhang: 0.92,
     windshieldBase: 0.74, roofFront: 0.62, roofRear: 0.10, rearGlassBase: 0.03,
     beltRatio: 0.60, hoodRatio: 0.58, deckRatio: 0.62,
+    grille: GrilleStyle.tallUpright, roofRails: true, archCladding: true,
   );
 
   static const CarShape _truck = CarShape(
@@ -120,19 +164,21 @@ class CarShape {
     wheelRadius: 0.39, groundClearance: 0.24, frontOverhang: 0.95,
     windshieldBase: 0.76, roofFront: 0.67, roofRear: 0.43, rearGlassBase: 0.42,
     beltRatio: 0.62, hoodRatio: 0.62, deckRatio: 0.60, bedFront: 0.40,
+    grille: GrilleStyle.bold, archCladding: true,
   );
 
   static final Map<String, CarShape> catalog = {
-    'toyota_corolla_2015': _sedan.copyWith(key: 'toyota_corolla_2015'),
+    'toyota_corolla_2015': _sedan.copyWith(
+      key: 'toyota_corolla_2015', grille: GrilleStyle.lowerTrapezoid),
     'toyota_camry_2015': _sedan.copyWith(
       key: 'toyota_camry_2015', length: 4.85, width: 1.82, height: 1.47, wheelbase: 2.775,
       wheelRadius: 0.33, roofRear: 0.33),
     'honda_civic_2015': _sedan.copyWith(
       key: 'honda_civic_2015', length: 4.55, width: 1.75, height: 1.43, wheelbase: 2.67,
-      windshieldBase: 0.72, roofFront: 0.60),
+      windshieldBase: 0.72, roofFront: 0.60, chromeWing: true),
     'honda_accord_2015': _sedan.copyWith(
       key: 'honda_accord_2015', length: 4.87, width: 1.85, height: 1.47, wheelbase: 2.775,
-      wheelRadius: 0.33),
+      wheelRadius: 0.33, chromeWing: true),
     // 2025 sedans: lower, longer, fastback rooflines.
     'honda_civic_2025': _sedan.copyWith(
       key: 'honda_civic_2025', length: 4.67, width: 1.80, height: 1.42, wheelbase: 2.735,
@@ -142,14 +188,15 @@ class CarShape {
       wheelRadius: 0.34, roofRear: 0.30, rearGlassBase: 0.13, deckRatio: 0.65),
     'toyota_camry_2025': _sedan.copyWith(
       key: 'toyota_camry_2025', length: 4.92, width: 1.84, height: 1.445, wheelbase: 2.825,
-      wheelRadius: 0.34, roofRear: 0.31, rearGlassBase: 0.17, hoodRatio: 0.56),
+      wheelRadius: 0.34, roofRear: 0.31, rearGlassBase: 0.17, hoodRatio: 0.56,
+      grille: GrilleStyle.lowerTrapezoid),
     'toyota_rav4_2015': _suv.copyWith(
       key: 'toyota_rav4_2015', length: 4.57, width: 1.845, height: 1.66, wheelbase: 2.66,
-      wheelRadius: 0.35, roofRear: 0.12, rearGlassBase: 0.05),
-    'honda_crv_2025': _suv.copyWith(key: 'honda_crv_2025'),
+      wheelRadius: 0.35, roofRear: 0.12, rearGlassBase: 0.05, grille: GrilleStyle.slimUpper),
+    'honda_crv_2025': _suv.copyWith(key: 'honda_crv_2025', roofRails: false),
     'toyota_rav4_2025': _suv.copyWith(
       key: 'toyota_rav4_2025', length: 4.60, width: 1.855, height: 1.68, wheelbase: 2.69,
-      wheelRadius: 0.37, hoodRatio: 0.61),
+      wheelRadius: 0.37, hoodRatio: 0.61, grille: GrilleStyle.bold),
     // Three-row SUV: long, tall, upright tailgate.
     'honda_pilot_2025': _suv.copyWith(
       key: 'honda_pilot_2025', length: 5.08, width: 2.00, height: 1.80, wheelbase: 2.89,
@@ -210,6 +257,10 @@ class CarShape {
     double? rearGlassBase,
     double? hoodRatio,
     double? deckRatio,
+    GrilleStyle? grille,
+    bool? chromeWing,
+    bool? roofRails,
+    bool? archCladding,
   }) {
     return CarShape(
       key: key ?? this.key,
@@ -229,6 +280,10 @@ class CarShape {
       hoodRatio: hoodRatio ?? this.hoodRatio,
       deckRatio: deckRatio ?? this.deckRatio,
       bedFront: bedFront,
+      grille: grille ?? this.grille,
+      chromeWing: chromeWing ?? this.chromeWing,
+      roofRails: roofRails ?? this.roofRails,
+      archCladding: archCladding ?? this.archCladding,
     );
   }
 
@@ -240,7 +295,7 @@ class CarShape {
   CarMesh build() => _cache.putIfAbsent(_cacheKey, () => _CarMeshBuilder(this).build());
 
   String get _cacheKey =>
-      '$key|$length|$width|$height|$wheelbase|$wheelRadius|$windshieldBase|$roofRear|$rearGlassBase|$deckRatio|$hoodRatio';
+      '$key|$length|$width|$height|$wheelbase|$wheelRadius|$windshieldBase|$roofRear|$rearGlassBase|$deckRatio|$hoodRatio|$grille|$chromeWing|$roofRails|$archCladding';
 }
 
 /// Catmull-Rom interpolation through sorted (t, y) control points.
@@ -361,6 +416,7 @@ class _CarMeshBuilder {
     _buildGreenhouse();
     _currentBias = -0.45;
     _buildLights();
+    _buildDetails();
     _currentBias = 0;
     for (final ax in [_frontAxleX, _rearAxleX]) {
       for (final side in [-1.0, 1.0]) {
@@ -410,6 +466,10 @@ class _CarMeshBuilder {
         // Lower cladding / bumpers: bottom quarter of the ring.
         final ang = (k + 0.5) / _ring * 2 * math.pi;
         if (math.sin(ang) < -0.80) m = CarMaterial.trim;
+        if (s.archCladding &&
+            _nearArch((_pos[a] + _pos[b] + _pos[c] + _pos[d]) * 0.25)) {
+          m = CarMaterial.trim;
+        }
         if (s.style == VehicleBodyStyle.truck && t < s.bedFront - 0.01 && t > 0.02 &&
             math.sin(ang) > 0.93) {
           m = CarMaterial.bedliner;
@@ -501,6 +561,131 @@ class _CarMeshBuilder {
           Vec3(xr + 0.09, yr - 0.03, zr), Vec3(xr, yr - 0.03, side * s.width * 0.08),
           CarMaterial.taillight, const Vec3(-1, 0, 0), side > 0);
     }
+  }
+
+  bool _nearArch(Vec3 p) {
+    final r = s.wheelRadius;
+    for (final ax in [_frontAxleX, _rearAxleX]) {
+      final dx = p.x - ax, dy = p.y - r;
+      final d = math.sqrt(dx * dx + dy * dy);
+      if (d < r * 1.42 && d > r * 0.9 && p.y > r * 0.6 && p.z.abs() > s.width * 0.30) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// A planar polygon facing [outward]; winding is fixed up automatically.
+  void _face(List<Vec3> pts, CarMaterial m, Vec3 outward) {
+    final n = (pts[1] - pts[0]).cross(pts[2] - pts[0]);
+    final ordered = n.dot(outward) >= 0 ? pts : pts.reversed.toList();
+    final nn = outward.normalized();
+    final ids = [for (final p in ordered) _v(p, nn)];
+    for (var i = 1; i + 1 < ids.length; i++) {
+      _tri(ids[0], ids[i], ids[i + 1], m);
+    }
+  }
+
+  /// Axis-aligned box (all six faces).
+  void _box(Vec3 c, Vec3 half, CarMaterial m) {
+    final x0 = c.x - half.x, x1 = c.x + half.x;
+    final y0 = c.y - half.y, y1 = c.y + half.y;
+    final z0 = c.z - half.z, z1 = c.z + half.z;
+    _face([Vec3(x1, y0, z0), Vec3(x1, y1, z0), Vec3(x1, y1, z1), Vec3(x1, y0, z1)], m,
+        const Vec3(1, 0, 0));
+    _face([Vec3(x0, y0, z0), Vec3(x0, y0, z1), Vec3(x0, y1, z1), Vec3(x0, y1, z0)], m,
+        const Vec3(-1, 0, 0));
+    _face([Vec3(x0, y1, z0), Vec3(x0, y1, z1), Vec3(x1, y1, z1), Vec3(x1, y1, z0)], m,
+        const Vec3(0, 1, 0));
+    _face([Vec3(x0, y0, z0), Vec3(x1, y0, z0), Vec3(x1, y0, z1), Vec3(x0, y0, z1)], m,
+        const Vec3(0, -1, 0));
+    _face([Vec3(x0, y0, z1), Vec3(x1, y0, z1), Vec3(x1, y1, z1), Vec3(x0, y1, z1)], m,
+        const Vec3(0, 0, 1));
+    _face([Vec3(x0, y0, z0), Vec3(x0, y1, z0), Vec3(x1, y1, z0), Vec3(x1, y0, z0)], m,
+        const Vec3(0, 0, -1));
+  }
+
+  /// Grille, chrome wing, mirrors, roof rails and rear plate recess.
+  void _buildDetails() {
+    const fwd = Vec3(1, 0, 0);
+    final xf = s.length / 2 + 0.006;
+    final yTop = _spline(_topLine, 1.0);
+    final yBot = _bottomAt(s.length / 2);
+    final span = yTop - yBot;
+    final hwFront = _halfWidth(1.0) * 0.80;
+    List<Vec3> slot(double z0, double z1, double y0, double y1, {double inset = 0}) => [
+          Vec3(xf, y0, -z0),
+          Vec3(xf, y0, z0),
+          Vec3(xf, y1, z1),
+          Vec3(xf, y1, -z1 + inset),
+        ];
+
+    switch (s.grille) {
+      case GrilleStyle.lowerTrapezoid:
+        _face(slot(hwFront * 0.55, hwFront * 0.32, yBot + span * 0.70, yBot + span * 0.84),
+            CarMaterial.trim, fwd);
+        _face(slot(hwFront * 0.62, hwFront * 0.78, yBot + span * 0.12, yBot + span * 0.58),
+            CarMaterial.trim, fwd);
+      case GrilleStyle.slimUpper:
+        _face(slot(hwFront * 0.62, hwFront * 0.55, yBot + span * 0.62, yBot + span * 0.84),
+            CarMaterial.trim, fwd);
+        _face(slot(hwFront * 0.55, hwFront * 0.62, yBot + span * 0.14, yBot + span * 0.40),
+            CarMaterial.trim, fwd);
+      case GrilleStyle.tallUpright:
+        _face(slot(hwFront * 0.60, hwFront * 0.66, yBot + span * 0.30, yBot + span * 0.86),
+            CarMaterial.trim, fwd);
+        _face(slot(hwFront * 0.70, hwFront * 0.70, yBot + span * 0.05, yBot + span * 0.20),
+            CarMaterial.trim, fwd);
+      case GrilleStyle.bold:
+        _face(slot(hwFront * 0.78, hwFront * 0.74, yBot + span * 0.22, yBot + span * 0.88),
+            CarMaterial.trim, fwd);
+    }
+    if (s.chromeWing) {
+      _face(slot(hwFront * 0.82, hwFront * 0.86, yBot + span * 0.80, yBot + span * 0.88),
+          CarMaterial.chrome, fwd);
+    }
+
+    // Side mirrors at the A-pillar base (depth-sorted normally so the far
+    // mirror hides behind the cabin).
+    _currentBias = 0;
+    final tm = s.windshieldBase - 0.03;
+    final ym = _spline(_topLine, tm) + 0.035;
+    final hwm = _halfWidth(tm) * 0.97;
+    for (final side in [-1.0, 1.0]) {
+      _box(Vec3(_x(tm), ym, side * (hwm + 0.045)), const Vec3(0.045, 0.04, 0.06),
+          CarMaterial.paint);
+      _face([
+        Vec3(_x(tm) - 0.047, ym - 0.03, side * (hwm + 0.0)),
+        Vec3(_x(tm) - 0.047, ym + 0.03, side * (hwm + 0.0)),
+        Vec3(_x(tm) - 0.047, ym + 0.03, side * (hwm + 0.095)),
+        Vec3(_x(tm) - 0.047, ym - 0.03, side * (hwm + 0.095)),
+      ], CarMaterial.glass, const Vec3(-1, 0, 0));
+    }
+    _currentBias = -0.45;
+
+    // Roof rails.
+    if (s.roofRails) {
+      final mid = (s.roofRear + s.roofFront) / 2;
+      final halfSpan = (s.roofFront - s.roofRear) * 0.36;
+      final len = halfSpan * 2 * s.length;
+      for (final side in [-1.0, 1.0]) {
+        final zr = side * _halfWidth(mid) * 0.90 * 0.80 * 0.80;
+        _box(Vec3(_x(mid), s.height - 0.005, zr), Vec3(len / 2, 0.018, 0.022),
+            CarMaterial.trim);
+      }
+    }
+
+    // Rear licence-plate recess.
+    final yr = s.style == VehicleBodyStyle.truck
+        ? s.beltRatio * s.height * 0.62
+        : _spline(_topLine, 0.0) * 0.78;
+    final xr = -s.length / 2 - 0.006;
+    _face([
+      Vec3(xr, yr - 0.08, -0.17),
+      Vec3(xr, yr + 0.08, -0.17),
+      Vec3(xr, yr + 0.08, 0.17),
+      Vec3(xr, yr - 0.08, 0.17),
+    ], CarMaterial.trim, const Vec3(-1, 0, 0));
   }
 
   void _quad(Vec3 a, Vec3 b, Vec3 c, Vec3 d, CarMaterial m, Vec3 n, bool flip) {
