@@ -1,0 +1,63 @@
+# WiCAN Auto-Key (Multi-Vehicle Walk-Up BLE Remote & OBD-II Cockpit)
+
+[![License: MPL-2.0](https://img.shields.io/badge/License-MPL_2.0-brightgreen.svg)](LICENSE)
+
+A local-only, zero-cloud Flutter remote, proximity walk-up auto-unlock guard, and live OBD-II driving cockpit for the **MeatPi WiCAN PRO (v6 firmware)**—designed around a minimalist Tesla-inspired matte-obsidian interface and a standardized **Berry Script Contract**.
+
+Includes starter vehicle templates for both **2015-era** and **2025-era** vehicles (2015 Camry, Corolla, RAV4, Civic, Accord; 2025 Civic, Accord, CR-V, Pilot, Camry, RAV4, Tacoma) plus custom vehicle creation.
+
+---
+
+## Key Features
+
+### 1. Safety-First Walk-Up Auto-Unlock (Dark Parking Lots)
+- **Tight Close-Range Trigger (`-62 dBm` default, ~3–6 ft):** Prevents early unlocking from across a parking lot. Includes a live **Purse / Pocket RSSI Calibration** tool to measure signal strength right at the driver's door handle.
+- **Multi-Sample Confirmation:** 3-sample moving average + 3 consecutive hits reject RF reflection spikes.
+- **Away-Cooldown Hysteresis (90 s default):** Auto-unlock only arms after the phone has been out of range (`<= -86 dBm` or unseen) for at least 90 seconds.
+- **Welcome Lights & Driver-Door-Only Ready:** `veh_unlock_safe.be` turns on exterior headlights and supports optional 2-stage approach lighting (`-74 dBm` lights -> `-62 dBm` unlock) plus driver-door-only frames.
+- **Defense-in-Depth Moving/Running Interlocks:** Phone checks 12V battery voltage (`>= 13.4 V` blocks unlock) AND WiCAN PRO Berry scripts check OBD-II RPM (`01 0C`) and Speed (`01 0D`) directly on the bus before actuating.
+- **Two Trust Modes + Emergency Panic:** Switch between silent **Hands-Free Mode** and lock-screen **Tap-to-Confirm Mode**, with a quick **Panic** control (`veh_panic.be`) in the app and notification shade.
+- **Encrypted Bonded BLE (`LE Secure Connections`):** Uses WiCAN PRO's `sc_only` bonding and disconnects ~250 ms after each command to return the radio to Wi-Fi/advertising.
+
+### 2. Live Driving Cockpit & OBD-II Sensors
+- **Tesla-Authentic Single-Scroll Home Screen:** No bottom tab bar—swipe horizontally across vehicles, long-press the 3–5 icon monochrome Quick Controls bar to customize, and open full-screen **Drive Cockpit** or **Sensors & Health** views.
+- **Sweeping Digital Tachometer + Speedometer Cluster:** Animated RPM arc with redline zone, tabular MPH / km/h readout, Engine Load & Throttle bars, and automatic **2-column Landscape Dash Mode** (`>= 680 px`) with screen keep-awake (`wakelock_plus`).
+- **Thermal Monitor Trio (with Rolling 60-Point Sparklines):** Coolant Temp (`01 05`), Engine Oil Temp (`01 5C`, shows `N/A` cleanly on engines without a thermistor), and Trans/CVT Fluid Temp (with automatic `SVC WINDOW` indicator for 35–45 °C checks).
+- **Custom Thermal Alert Chimes, 0–60 Timer & Auto-Drive:** Configurable caution/critical alert ceilings with chimes & haptics, automatic 0–60 mph / 0–100 km/h stopwatch, trip computer + CSV export, and optional auto-switch to Drive mode on engine start.
+- **Built-In Drive Simulator (`Demo`):** Test the full cockpit, gauges, 0–60 timer, and CSV export immediately before plugging into a vehicle.
+
+### 3. Standardized 8-Script Berry Contract (Multi-Vehicle)
+All vehicle-specific CAN/UDS logic lives on the WiCAN PRO. Every platform template implements the same 8 script names:
+
+| Script Name | Trigger | Purpose |
+| :--- | :--- | :--- |
+| `veh_lock` | Quick Control: Lock | Locks all doors |
+| `veh_unlock` | Quick Control: Unlock | Unlocks all doors (manual remote tap) |
+| `veh_unlock_safe` | **Walk-Up Auto-Unlock** | OBD RPM/Speed gate + welcome lights + safe unlock |
+| `veh_trunk` | Quick Control: Trunk / Tailgate (hold) | OBD RPM/Speed gate + trunk/tailgate release |
+| `veh_lights` | Quick Control: Lights / Stage 1 Approach | Exterior welcome lights pulse (inside 10 s default budget) |
+| `veh_horn` | Quick Control: Horn | Atomic 300 ms horn chirp |
+| `veh_panic` | Quick Control / Notification: Panic | Atomic 5-cycle horn + headlights deterrent |
+| `veh_health_check` | Sensors & Health: Scan DTCs | Read-only Mode 03 & Mode 07 trouble code scan |
+
+---
+
+## Quick Start
+
+1. **Initialize & Push Repository (with Flutter tests + Berry/HA linters):**
+   ```bash
+   chmod +x tools/init_repo.sh
+   ./tools/init_repo.sh wican-auto-key --public
+   ```
+2. **Test Offline Against the Built-In Mock WiCAN PRO v6 Server:**
+   ```bash
+   python3 tools/mock_wican_server.py --port 18080 --token demo123 &
+   python3 tools/provision_wican.py --host http://127.0.0.1:18080 --token demo123 --vehicle toyota_2015_main_body --backup --deploy-scripts --verify
+   ```
+3. **Provision Your WiCAN PRO & Calibrate in the Driveway:** Follow [`SETUP_RUNBOOK.md`](SETUP_RUNBOOK.md) and [`SAFETY_AND_CALIBRATION.md`](SAFETY_AND_CALIBRATION.md).
+4. **iPhone (iOS) Build & Home Assistant Setup:** See [`IOS_SETUP.md`](IOS_SETUP.md) and [`home_assistant/README.md`](home_assistant/README.md).
+
+---
+
+## License
+Licensed under the **Mozilla Public License 2.0 (`MPL-2.0`)**. See [`LICENSE`](LICENSE) and [`CONTRIBUTING.md`](CONTRIBUTING.md).

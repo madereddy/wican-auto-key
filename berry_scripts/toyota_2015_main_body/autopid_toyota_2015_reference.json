@@ -1,0 +1,30 @@
+{
+  "_comment": "Reference OBD-II + 2012-2017 Toyota (Camry, Corolla, RAV4, Prius) AutoPID parameter list for WiCAN PRO v6 (6.0.0-beta.19+). Enable Standard PIDs via WiCAN Web UI -> Automate -> Scan PIDs, then test and add Transmission/CVT Fluid Temp under Custom PIDs.",
+  "standard_pids_to_enable": [
+    { "name": "RPM", "pid": "010C", "unit": "rpm", "notes": "Engine RPM" },
+    { "name": "Speed", "pid": "010D", "unit": "km/h", "notes": "Vehicle Speed" },
+    { "name": "CoolantTemp", "pid": "0105", "unit": "C", "notes": "Engine Coolant Temp (ECT)" },
+    { "name": "IntakeAirTemp", "pid": "010F", "unit": "C", "notes": "Intake Air Temp (IAT)" },
+    { "name": "EngineLoad", "pid": "0104", "unit": "%", "notes": "Calculated Engine Load" },
+    { "name": "ThrottlePos", "pid": "0111", "unit": "%", "notes": "Throttle Position" },
+    { "name": "MAF", "pid": "0110", "unit": "g/s", "notes": "Mass Air Flow" },
+    { "name": "STFT_B1", "pid": "0106", "unit": "%", "notes": "Short-Term Fuel Trim Bank 1" },
+    { "name": "LTFT_B1", "pid": "0107", "unit": "%", "notes": "Long-Term Fuel Trim Bank 1" },
+    { "name": "TimingAdvance", "pid": "010E", "unit": "deg", "notes": "Ignition Timing Advance" },
+    { "name": "FuelLevel", "pid": "012F", "unit": "%", "notes": "Fuel Tank Level Input" },
+    { "name": "OilTemp", "pid": "015C", "unit": "C", "notes": "Only populated on trims equipped with an oil temperature thermistor; stays N/A on 2ZR-FE/2AR-FE models without one." }
+  ],
+  "custom_pids_to_test": [
+    {
+      "name": "CVT_Fluid_Temp",
+      "tx_header": "7E0",
+      "rx_header": "7E8",
+      "request": "2182",
+      "expression_celsius": "((((([B2:B3]*7/100)-400)/10)-32)*5/9)",
+      "expression_fahrenheit": "((([B2:B3]*7/100)-400)/10)",
+      "converter_temp_expression_celsius": "((((([B4:B5]*7/100)-400)/10)-32)*5/9)",
+      "unit": "C",
+      "notes": "Toyota 2010+ Mode 21 PID 82 (ATF / CVT Pan Temp). Verify on a cold start that reading matches ambient temperature before saving. Typical Toyota fluid-level check window: 35-45 C (95-113 F)."
+    }
+  ]
+}

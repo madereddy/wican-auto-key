@@ -1,0 +1,196 @@
+# AGENTS.md — WiCAN Auto-Key Coding Agent Guide
+
+This file provides architecture, invariants, safety rules, and workflows for AI coding agents and human contributors working continuously on `wican-auto-key`.
+
+---
+
+## 1. Mission & Core Architecture
+
+**Primary Goal:** Local-only, zero-cloud proximity auto-unlock and vehicle remote for a **2015 Toyota Corolla LE** (designed primarily for safe hands-free dark-parking-lot vehicle access), architected to be **100% reusable across multiple vehicles** (starting with a **2025 Honda Pilot**).
+
+### Two-Layer Separation of Concerns
+1. **On-Device Berry Scripts (`berry_scripts/<vehicle>/`)** live on each car's **MeatPi WiCAN PRO (v6 firmware)**.
+   - All vehicle-specific CAN IDs, extended ISO-TP sub-ECU bytes (`0x40` on Toyota `0x750`), UDS sessions, wake-up double-taps, horn/light timing, and OBD RPM/Speed safety gates live **strictly in Berry scripts**.
+   - Every vehicle MUST implement the **Standard Berry Script Contract** (exact names without `.be`):
+     - `veh_lock` — Lock all doors
+     - `veh_unlock` — Unlock all doors (manual remote tap)
+     - `veh_unlock_safe` — Dark-lot walk-up auto-unlock (OBD RPM/speed gate + welcome lights + driver-door-only unlock when captured)
+     - `veh_trunk` — Pop trunk / power tailgate (OBD RPM/speed gate; requires long-press in UI)
+     - `veh_lights` — Exterior welcome illumination (released cleanly within Berry runtime budget)
+     - `veh_horn` — Momentary 300 ms chirp (atomic ON + OFF on WiCAN PRO)
+     - `veh_panic` — Emergency deterrent (5 atomic horn + headlight cycles, ends OFF)
+     - `veh_health_check` — Read-only OBD Mode 03 / Mode 07 DTC scan
+2. **Cross-Platform Flutter App (`flutter_app/`)** talks to any vehicle's WiCAN PRO over **HTTP-over-BLE** (`POST /api/scripts/run` with `{"name": "veh_*"}`).
+   - **NEVER hardcode vehicle-specific CAN IDs or hex payloads in Flutter/Dart.** Add new vehicles via `VehicleProfile` and new `berry_scripts/<vehicle>/` folders.
+
+---
+
+## 2. Non-Negotiable Safety & Security Invariants
+
+Do **NOT** weaken, bypass, or remove any of these invariants during refactors or feature additions:
+
+1. **Dark-Lot Personal Safety:**
+   - Default doorstep threshold stays tight (`-62 dBm`, ~3–6 ft) so doors never unlock from across a parking lot.
+   - `ProximityEngine` MUST require a full **away-cooldown** (default 90 s at `<= -86 dBm` or unseen) before arming, and **multi-sample confirmation** (3-sample moving average + 3 consecutive hits) to reject RF reflection spikes.
+   - Enabling proximity while standing near the car MUST start in `cooldownWaitingAway` (never fire immediately).
+   - Keep **Tap-to-Confirm Mode** and **Hold-for-Panic (`veh_panic`)** first-class features.
+2. **Defense-in-Depth Moving/Running Interlocks:**
+   - **Phone side:** Check 12V battery voltage via `GET /api/status` and abort auto-unlock if `>= 13.4 V` (alternator charging / engine running).
+   - **WiCAN Berry side:** `veh_unlock_safe.be` and `veh_trunk.be` MUST check OBD-II RPM (`01 0C`) and Speed (`01 0D`) on `0x7E0`/`0x7E8` and abort if `RPM > 0` or `Speed > 0`.
+3. **Berry Runtime Budget Safety:**
+   - WiCAN PRO's default Berry runtime budget is **10 seconds** (configurable up to 120 s). Any script that turns ON an active test (horn, headlights) MUST turn it OFF well inside the configured budget (default `<= 7s` total runtime unless explicitly documented).
+4. **CAN Bus Safety:**
+   - Confine Corolla active-test commands strictly to Main Body ECU `0x750` (sub-ECU `0x40`, Service `0x30`). Never transmit to powertrain/ABS/airbag/steering broadcast IDs (`0x000`–`0x6FF`).
+5. **Security & Secrets Hygiene:**
+   - Never commit WiCAN v6 App Tokens, custom Wi-Fi passwords, private BLE passkeys, keystores, or `.env` files.
+   - Keep the in-app reminder banner active until the user confirms factory BLE PIN (`123456`) and AP password (`@meatpi#`) were replaced.
+   - Always disconnect BLE shortly (~250 ms) after completing a command so WiCAN's shared 2.4 GHz radio returns to Wi-Fi/advertising.
+
+---
+
+## 3. WiCAN PRO v6 Protocol & Platform Rules
+
+### HTTP-over-BLE (Protocol v2 — `lib/protocol/wican_ble_http.dart`)
+- **GATT UUIDs:** Service `0000fff0-...`, Out (notify/indicate) `0000fff3-...`, In (write) `0000fff4-...`.
+- **Binary Framing:** 8-byte little-endian header: `magic=0x57 ('W')`, `ver=0x02`, `type` (`1=REQ, 2=REQ_BODY, 3=RSP, 4=RSP_BODY, 5=ABORT, 6=CREDIT`), `flags` (`bit0=LAST`, `bits4..7=counter mod 16`), `seq (uint16 LE)`, `len (uint16 LE)`.
+- **Android vs. iOS Flow Control (CRITICAL):**
+  - **Android:** Uses ATT-acknowledged indications (`forceIndications: true`) + `createBond()` + `mtu: 517`.
+  - **iOS:** CoreBluetooth automatically selects **notifications** when both notify & indicate are offered. Therefore, iOS **MUST** run with `useNotifications: true` and send `CREDIT` frames (type `6`, `uint32 LE` cumulative bytes) every `4096` bytes during downloads, or WiCAN stalls after 16 KB and closes the stream after 30 s.
+  - **iOS Connect Guards:** NEVER call `device.createBond()` or pass an explicit `mtu:` request on iOS (CoreBluetooth manages MTU and triggers the passkey prompt automatically on first encrypted GATT access).
+- **Dependency Pinning:** Keep `flutter_blue_plus: 1.36.8` pinned (final pure BSD-3-Clause release; `2.0+` changed licensing and API signatures).
+
+### Platform Differences (Android vs. iPhone)
+| Area | Android | iPhone (iOS) |
+| :--- | :--- | :--- |
+| **Background Proximity** | `flutter_foreground_task` (`connectedDevice` FGS) scans every 4 s with live RSSI | CoreBluetooth coalesces duplicate adverts in background (`AllowDuplicates` ignored) & throttles scans. Pure-Dart `flutter_blue_plus` listeners suspend. Needs **native Swift `CBCentralManager` + State Restoration** (`UIBackgroundModes: bluetooth-central`) and pending-connect / `readRSSI()` or **App Intents / Control Center / Action Button** triggers. |
+| **Device ID** | Hardware MAC address | Per-app, per-device random UUID (`CBPeripheral.identifier`) — cannot share paired IDs across phones. |
+| **GATT Cache** | Reconnect after initial `createBond()` if `FFF3`/`FFF4` missing | Aggressively cached by iOS; after WiCAN firmware updates, user must **Forget This Device** in iOS Bluetooth Settings. |
+| **Distribution** | Direct APK / `flutter run` | Free Apple ID expires every **7 days**. Use paid Apple Developer Program + **TestFlight** (90-day OTA builds) for reliable daily spouse use. |
+
+---
+
+## 4. Repository Map
+
+```text
+wican-auto-key/
+├── AGENTS.md                                # You are here
+├── README.md                                # Project overview & quick start
+├── SAFETY_AND_CALIBRATION.md                # Driveway test, OEM alarm check & purse calibration
+├── berry_scripts/
+│   ├── README.md                            # WiCAN PRO v6 settings & Berry install guide
+│   ├── toyota_2015_main_body/                     # 2015 Corolla 0x750 scripts (with OBD RPM/speed interlocks)
+│   └── honda_2025_cgw/                          # 2025 Pilot contract templates & CGW/B-CAN notes
+├── .github/workflows/ci.yml                 # Automated Berry linter + Flutter analyze & test CI
+├── IOS_SETUP.md                             # Xcode, Background Modes, App Intents & TestFlight guide
+├── flutter_app/
+│   ├── pubspec.yaml
+│   ├── android/app/src/main/AndroidManifest.xml
+│   ├── ios/
+│   │   ├── Runner/
+│   │   │   ├── AppDelegate.swift            # MethodChannel + EventChannel + Notification Actions
+│   │   │   ├── WicanBleFrameCodec.swift     # Native Swift Protocol v2 + CREDIT codec
+│   │   │   ├── WicanIosProximityBridge.swift# CoreBluetooth State Restoration + readRSSI() guard
+│   │   │   ├── WicanAppIntents.swift        # Action Button, Lock Screen, Control Center & Siri
+│   │   │   └── Info.plist.snippet.xml       # Required iOS Bluetooth & Background Mode keys
+│   │   └── RunnerTests/
+│   │       └── WicanBleFrameCodecTests.swift# Swift XCTests for Protocol v2 & CREDIT framing
+│   ├── lib/
+│   │   ├── main.dart
+│   │   ├── models/vehicle_profile.dart
+│   │   ├── protocol/wican_ble_http.dart     # Protocol v2 codec + cross-platform BLE client
+│   │   ├── services/
+│   │   │   ├── storage_service.dart
+│   │   │   ├── proximity_engine.dart        # Pure-Dart deterministic safety state machine
+│   │   │   ├── proximity_foreground_service.dart # Android connectedDevice FGS
+│   │   │   ├── ios_proximity_bridge.dart    # Dart MethodChannel/EventChannel wrapper for iOS
+│   │   │   └── proximity_coordinator.dart   # Unified Android + iOS proximity router
+│   │   └── ui/
+│   │       ├── screens/vehicle_dashboard_screen.dart
+│   │       ├── sheets/                      # Vehicle switcher, BLE pairing, Safety/Calibration, Scripts, Diagnostics
+│   │       └── widgets/vehicle_silhouette.dart
+│   └── test/
+│       ├── proximity_engine_test.dart
+│       ├── proximity_coordinator_test.dart
+│       ├── storage_service_test.dart
+│       ├── vehicle_profile_test.dart
+│       ├── vehicle_silhouette_widget_test.dart
+│       └── wican_ble_framing_test.dart
+└── tools/
+    ├── verify_berry_scripts.py              # Static safety & contract linter for Berry scripts
+    ├── ble_ping_test.py                     # Laptop Python Bleak tester for WiCAN HTTP-over-BLE
+    └── init_repo.sh                 # Git init + Flutter scaffold + tests + gh private push
+```
+
+---
+
+## 5. Development & Verification Commands
+
+Run these checks before committing any change:
+
+```bash
+# 1. Berry script safety & contract linter (checks 7-script contract, 10s budget, OBD interlocks)
+python3 tools/verify_berry_scripts.py
+
+# 2. Flutter analyze + full Dart test suite (6 test files covering safety engine, coordinator, storage, framing, widgets)
+cd flutter_app
+flutter pub get
+flutter analyze
+flutter test
+
+# 2. Laptop BLE sanity test (requires: pip install bleak)
+python3 tools/ble_ping_test.py --path /api/info
+python3 tools/ble_ping_test.py --run-script veh_lights
+```
+
+**When generating platform folders (`flutter create .`):**
+- Always preserve `flutter_app/android/app/src/main/AndroidManifest.xml` (contains Android 12+ `neverForLocation` BLE flags and Android 14+ `FOREGROUND_SERVICE_CONNECTED_DEVICE` service declaration).
+- For iOS, merge `flutter_app/ios/Runner/Info.plist.snippet.xml` into `flutter_app/ios/Runner/Info.plist` after running `flutter create . --platforms=ios`.
+
+---
+
+## 6. Current Roadmap / Next Milestones
+
+1. **Corolla Driveway Verification (Hardware):**
+   - Capture exact 2015 Corolla LE `0x750` frames via WiCAN PRO J2534 + Toyota Techstream (especially **Driver-Door-Only Unlock** for `veh_unlock_safe.be`).
+   - Confirm OEM armed alarm stays silent when unlocking over `0x750`, and verify `veh_trunk.be` blocks while engine is idling.
+2. **iOS Device Bring-Up & TestFlight (macOS / Xcode):**
+   - Follow `IOS_SETUP.md` to generate the Xcode workspace, wire our Swift files into `Runner` & `RunnerTests`, run `xcodebuild test`, and push a 90-day TestFlight build to the iPhone.
+3. **2025 Honda Pilot Bring-Up:**
+   - Probe OBD-II UDS access vs. Central Gateway (CGW) filtering on B-CAN; populate `berry_scripts/honda_2025_cgw/veh_*.be`.
+4. **Optional Automated Testing / CI:**
+   - Add a GitHub Actions workflow (`.github/workflows/flutter_test.yml`) to run `flutter analyze` and `flutter test` on every push.
+
+---
+
+## 7. Live Telemetry & Driving Cockpit Architecture (`v0.4.0+`)
+
+- **Data Source:** Polls WiCAN PRO v6 `GET /api/autopid/data` every ~1.2 s while the `Drive` or `Sensors` tab is open (and checks `GET /api/autopid` + `GET /api/status` every 5th cycle for pause reasons and 12V battery fallback).
+- **Zero Hardcoded Vehicle Sensor Assumptions:** `TelemetryParser` normalizes common OBD-II / AutoPID keys into canonical sensors (`coolant_temp_c`, `oil_temp_c`, `cvt_temp_c`, `rpm`, `speed_kmh`, etc.) and automatically exposes any unknown/custom AutoPID keys under `SensorCategory.custom`.
+- **2015 Toyota Corolla `2ZR-FE` Oil Temp Note:** Do NOT synthesize fake oil temperatures on the 2015 Corolla; `oil_temp_c` stays `null` (rendered as `N/A`) unless the car actually publishes PID `01 5C` or a custom oil temp parameter.
+- **BLE Radio Courtesy:** Active telemetry polling automatically pauses before firing Berry scripts (`veh_*`) and stops when leaving the `Drive`/`Sensors` tabs so WiCAN PRO's shared 2.4 GHz radio returns cleanly to Wi-Fi/standby.
+
+---
+
+## 8. Tesla-Authentic UI & Drive Automation (`v0.5.0+`)
+
+- **No Bottom Navigation Bar:** Follow the authentic Tesla mobile app pattern—pure `#000000` single-scroll home screen with swipeable multi-vehicle hero stage (`PageView`), customizable 4-or-5 monochrome Quick Controls (long-press to customize), and clean full-width vertical menu rows. On wide/landscape screens (`>= 720px`), switch to Tesla 4.62's split layout (left menu + right hero stage).
+- **Drive Cockpit (`DriveCockpitTab`):** Automatically enables `ScreenWakelockService` (`wakelock_plus`) while mounted, switches into a zero-scroll 2-column **Landscape Dash** layout when `maxWidth >= 680`, embeds the **`AccelTimer`** (0–60 mph / 0–100 km/h), and chimes/vibrates via `ThermalAlertNotifier` against custom `DriveSettings` ceilings (30 s per-alert cooldown + mute button).
+- **Auto-Switch on Engine Start (`EngineModeDetector`):** Automatically opens `DriveCockpit` after 2 consecutive running readings (`RPM > 400` or `>= 13.5 V`) and returns to the Tesla Home screen after 10 seconds at `0 RPM` / `< 13.0 V`.
+
+---
+
+## 9. Offline Preparation & First-Time Garage Setup Automation Tools (`v0.6.0+`)
+
+- **`tools/provision_wican.py`**: Runs `verify_berry_scripts.py`, backs up WiCAN PRO state into gitignored `secrets/`, uploads all 8 `veh_*.be` scripts using WiCAN v6 Bearer App Token / Basic auth, and verifies installation.
+- **`tools/mock_wican_server.py`**: Zero-dependency local mock of WiCAN PRO `6.0.0-beta.19` HTTP API for offline end-to-end testing without hardware.
+- **`tools/parse_techstream_log.py`**: Parses Toyota Techstream J2534 (`00 00 07 50 ...`) and WiCAN CAN Monitor logs into verified `can_tx(0x750, false, ...)` Berry lines (`--self-test` verified in CI).
+- **`SETUP_RUNBOOK.md`**: Step-by-step 20-minute arrival guide from firmware flash to purse calibration.
+
+---
+
+## 10. Home Assistant Package & Vehicle Appearance (`v0.7.0+`)
+
+- **`home_assistant/packages/wican_auto_key.yaml`**: Drop-in HA package wiring all 8 standardized `veh_*` Berry scripts via `rest_command` (Bearer App Token auth via `!secret`, `"async": true` on multi-second scripts) + low-12V battery and nighttime driveway welcome-lights automations. Pair with `jay-oswald/ha-wican` (> `2.0.0-beta3`) via HACS for local webhook telemetry (zero MQTT required).
+- **`home_assistant/dashboards/wican_vehicles_lovelace.yaml`**: Built-in Lovelace card (no custom frontend plugins required).
+- **Vehicle Editing & Paint Colors**: `showVehicleEditorDialog()` in `vehicle_switcher_sheet.dart` edits name, subtitle, body style, trunk label, and 6 metallic paint finishes while preserving `bleDeviceId`, `proximity`, and `securityHardened` invariants (covered by `vehicle_switcher_widget_test.dart`).
+- **CI Verification**: `tools/verify_ha_yaml.py` validates all HA YAML files on every push in `.github/workflows/ci.yml`.

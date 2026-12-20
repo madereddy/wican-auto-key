@@ -1,0 +1,81 @@
+# =============================================================================
+# WiCAN Auto-Key — Built-In Lovelace Dashboard Card (Zero Custom Cards Needed)
+# Paste into Edit Dashboard -> Add Card -> Manual, then adjust sensor entity IDs
+# to match your discovered `ha-wican` entities.
+# =============================================================================
+
+type: vertical-stack
+cards:
+  - type: entities
+    title: "Primary Vehicle"
+    show_header_toggle: false
+    entities:
+      - entity: sensor.wican_primary_battery_voltage
+        name: 12V Battery
+        icon: mdi:car-battery
+      - entity: sensor.wican_primary_coolanttemp
+        name: Coolant Temp
+        icon: mdi:coolant-temperature
+      - entity: sensor.wican_primary_cvt_fluid_temp
+        name: Trans / CVT Temp
+        icon: mdi:cog-outline
+      - entity: sensor.wican_primary_fuellevel
+        name: Fuel Level
+        icon: mdi:gas-station
+      - entity: input_boolean.wican_primary_driveway_welcome_lights
+
+  - type: grid
+    columns: 4
+    square: false
+    cards:
+      - type: button
+        name: Lock
+        icon: mdi:lock
+        tap_action:
+          action: call-service
+          service: script.vehicle_primary_lock
+      - type: button
+        name: Safe Unlock
+        icon: mdi:lock-open-variant
+        tap_action:
+          action: call-service
+          service: script.vehicle_primary_safe_unlock
+      - type: button
+        name: Lights
+        icon: mdi:car-light-high
+        tap_action:
+          action: call-service
+          service: script.vehicle_primary_welcome_lights
+      - type: button
+        name: Trunk
+        icon: mdi:car-back
+        tap_action:
+          action: call-service
+          service: script.vehicle_primary_trunk
+          confirmation:
+            text: "Pop the trunk / tailgate?"
+
+  - type: grid
+    columns: 3
+    square: false
+    cards:
+      - type: button
+        name: Chirp Horn
+        icon: mdi:bugle
+        tap_action:
+          action: call-service
+          service: script.vehicle_primary_horn
+      - type: button
+        name: Scan DTCs
+        icon: mdi:car-wrench
+        tap_action:
+          action: call-service
+          service: script.vehicle_primary_dtc_scan
+      - type: button
+        name: Panic
+        icon: mdi:alarm-light
+        tap_action:
+          action: call-service
+          service: script.vehicle_primary_panic
+          confirmation:
+            text: "Trigger emergency horn + lights panic?"

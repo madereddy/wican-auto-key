@@ -1,0 +1,214 @@
+# SPDX-License-Identifier: MPL-2.0
+# =============================================================================
+# WiCAN Auto-Key — Home Assistant Package (WiCAN PRO v6.0.0-beta.19+)
+#
+# Provides active Berry script controls (Lock, Unlock, Safe Unlock, Trunk,
+# Welcome Lights, Horn, Panic, DTC Health Check) plus 12V battery watchdog
+# automations for two vehicles (`primary` and `secondary`).
+#
+# Live telemetry sensors (12V battery, Coolant, Trans/CVT temp, Fuel, Drive logs)
+# come automatically from the `jay-oswald/ha-wican` HACS integration (> 2.0.0-beta3).
+# =============================================================================
+
+rest_command:
+  wican_primary_run_script:
+    url: !secret wican_primary_scripts_run_url
+    method: POST
+    timeout: 10
+    headers:
+      Authorization: !secret wican_primary_auth_header
+      Content-Type: "application/json"
+    payload: >
+      {% if async_run | default(false) %}
+        {"name": "{{ script_name }}", "async": true}
+      {% else %}
+        {"name": "{{ script_name }}"}
+      {% endif %}
+
+  wican_secondary_run_script:
+    url: !secret wican_secondary_scripts_run_url
+    method: POST
+    timeout: 10
+    headers:
+      Authorization: !secret wican_secondary_auth_header
+      Content-Type: "application/json"
+    payload: >
+      {% if async_run | default(false) %}
+        {"name": "{{ script_name }}", "async": true}
+      {% else %}
+        {"name": "{{ script_name }}"}
+      {% endif %}
+
+input_boolean:
+  wican_primary_driveway_welcome_lights:
+    name: "Primary Vehicle: Auto Welcome Lights After Sunset"
+    icon: mdi:car-light-high
+    initial: true
+
+script:
+  # ===========================================================================
+  # Primary Vehicle — Standardized Berry Script Contract
+  # ===========================================================================
+  vehicle_primary_lock:
+    alias: "Primary Vehicle: Lock Doors"
+    icon: mdi:car-door-lock
+    mode: single
+    sequence:
+      - service: rest_command.wican_primary_run_script
+        data:
+          script_name: "veh_lock"
+          async_run: false
+
+  vehicle_primary_unlock:
+    alias: "Primary Vehicle: Unlock Doors"
+    icon: mdi:car-door-lock-open
+    mode: single
+    sequence:
+      - service: rest_command.wican_primary_run_script
+        data:
+          script_name: "veh_unlock"
+          async_run: false
+
+  vehicle_primary_safe_unlock:
+    alias: "Primary Vehicle: Safe Unlock + Welcome Lights"
+    icon: mdi:shield-car
+    mode: single
+    sequence:
+      - service: rest_command.wican_primary_run_script
+        data:
+          script_name: "veh_unlock_safe"
+          async_run: true
+
+  vehicle_primary_trunk:
+    alias: "Primary Vehicle: Pop Trunk / Tailgate"
+    icon: mdi:car-back
+    mode: single
+    sequence:
+      - service: rest_command.wican_primary_run_script
+        data:
+          script_name: "veh_trunk"
+          async_run: false
+
+  vehicle_primary_welcome_lights:
+    alias: "Primary Vehicle: Welcome Lights"
+    icon: mdi:car-light-high
+    mode: single
+    sequence:
+      - service: rest_command.wican_primary_run_script
+        data:
+          script_name: "veh_lights"
+          async_run: true
+
+  vehicle_primary_horn:
+    alias: "Primary Vehicle: Horn Chirp"
+    icon: mdi:bugle
+    mode: single
+    sequence:
+      - service: rest_command.wican_primary_run_script
+        data:
+          script_name: "veh_horn"
+          async_run: false
+
+  vehicle_primary_panic:
+    alias: "Primary Vehicle: Emergency Panic"
+    icon: mdi:alarm-light
+    mode: single
+    sequence:
+      - service: rest_command.wican_primary_run_script
+        data:
+          script_name: "veh_panic"
+          async_run: true
+
+  vehicle_primary_dtc_scan:
+    alias: "Primary Vehicle: OBD DTC Health Scan"
+    icon: mdi:car-wrench
+    mode: single
+    sequence:
+      - service: rest_command.wican_primary_run_script
+        data:
+          script_name: "veh_health_check"
+          async_run: false
+
+  # ===========================================================================
+  # Secondary Vehicle — Standardized Berry Script Contract
+  # ===========================================================================
+  vehicle_secondary_lock:
+    alias: "Secondary Vehicle: Lock Doors"
+    icon: mdi:car-door-lock
+    mode: single
+    sequence:
+      - service: rest_command.wican_secondary_run_script
+        data:
+          script_name: "veh_lock"
+          async_run: false
+
+  vehicle_secondary_unlock:
+    alias: "Secondary Vehicle: Unlock Doors"
+    icon: mdi:car-door-lock-open
+    mode: single
+    sequence:
+      - service: rest_command.wican_secondary_run_script
+        data:
+          script_name: "veh_unlock"
+          async_run: false
+
+  vehicle_secondary_trunk:
+    alias: "Secondary Vehicle: Tailgate / Trunk"
+    icon: mdi:car-back
+    mode: single
+    sequence:
+      - service: rest_command.wican_secondary_run_script
+        data:
+          script_name: "veh_trunk"
+          async_run: false
+
+  vehicle_secondary_dtc_scan:
+    alias: "Secondary Vehicle: OBD DTC Health Scan"
+    icon: mdi:car-wrench
+    mode: single
+    sequence:
+      - service: rest_command.wican_secondary_run_script
+        data:
+          script_name: "veh_health_check"
+          async_run: false
+
+automation:
+  - id: wican_primary_low_12v_battery_alert
+    alias: "Primary Vehicle: Low 12V Battery Warning"
+    description: "Notifies when the parked vehicle's 12V battery drops under 12.1 V for 10 minutes."
+    mode: single
+    trigger:
+      - platform: numeric_state
+        entity_id: sensor.wican_primary_battery_voltage
+        below: 12.1
+        for:
+          minutes: 10
+    action:
+      - service: persistent_notification.create
+        data:
+          title: "Vehicle 12V Battery Low"
+          message: >
+            Primary vehicle battery is reading {{ states('sensor.wican_primary_battery_voltage') }} V.
+            WiCAN PRO will automatically enter protective sleep at 11.9 V.
+          notification_id: wican_primary_low_battery
+
+  - id: wican_primary_night_driveway_welcome_lights
+    alias: "Primary Vehicle: Nighttime Driveway Welcome Lights"
+    description: "Optional template — replace the trigger entity with your front/garage door sensor."
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.front_door_contact
+        to: "on"
+    condition:
+      - condition: state
+        entity_id: input_boolean.wican_primary_driveway_welcome_lights
+        state: "on"
+      - condition: state
+        entity_id: sun.sun
+        state: "below_horizon"
+      - condition: numeric_state
+        entity_id: sensor.wican_primary_battery_voltage
+        above: 11.8
+    action:
+      - service: script.vehicle_primary_welcome_lights

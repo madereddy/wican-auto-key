@@ -1,0 +1,46 @@
+# Flutter / Dart / Android
+.dart_tool/
+.packages
+.pub-cache/
+.pub/
+build/
+**/build/
+.flutter-plugins
+.flutter-plugins-dependencies
+**/android/.gradle/
+**/android/local.properties
+**/android/**/GeneratedPluginRegistrant.java
+**/android/app/debug/
+**/android/app/profile/
+**/android/app/release/
+*.jks
+*.keystore
+key.properties
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Node / Optional React Workbench
+node_modules/
+dist/
+.env
+.env.local
+
+# OS / Editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.iml
+
+# Never commit local WiCAN tokens or private configs
+secrets/
+*.token
+wican_backup*.json
+
+# Home Assistant secrets (only commit secrets.yaml.example)
+secrets.yaml
+**/secrets.yaml

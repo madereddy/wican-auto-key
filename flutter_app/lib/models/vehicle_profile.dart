@@ -1,0 +1,482 @@
+// SPDX-License-Identifier: MPL-2.0
+import 'package:flutter/material.dart';
+
+enum VehicleBodyStyle {
+  sedan,
+  suv,
+  truck,
+}
+
+enum VehiclePaintColor {
+  midnightObsidian,
+  classicSilver,
+  superWhite,
+  sonicGray,
+  barcelonaRed,
+  blueprintBlue,
+}
+
+/// Per-vehicle walk-up proximity & personal safety settings.
+class ProximityConfig {
+  final bool enabled;
+
+  /// Tight close-range RSSI (dBm) to unlock ONLY at the door handle (~3-6 ft).
+  final int unlockRssiDbm;
+
+  /// Optional Stage 1 outer approach RSSI (~10-15 ft) to illuminate welcome lights first.
+  final bool stage1WelcomeLights;
+  final int welcomeLightsRssiDbm;
+
+  /// RSSI below which the driver is considered "away" (or device not seen at all).
+  final int awayRssiDbm;
+
+  /// Must stay away for at least this long before auto-unlock re-arms.
+  final int awayCooldownSeconds;
+
+  /// Consecutive moving-average samples above threshold required to reject RF spikes.
+  final int requiredConfirmSamples;
+
+  /// Skip auto-unlock if 12V battery reads above this value (alternator/engine running).
+  final bool enableVoltageInterlock;
+  final double runningVoltageCutoff;
+
+  /// If true, sends a lock-screen notification button instead of silent auto-unlock.
+  final bool requireTapConfirmation;
+
+  /// Berry script executed on close-range approach (`veh_unlock_safe` by default).
+  final String unlockScriptName;
+
+  /// Berry script executed on Stage 1 approach (`veh_lights` by default).
+  final String welcomeLightsScriptName;
+
+  const ProximityConfig({
+    this.enabled = false,
+    this.unlockRssiDbm = -62,
+    this.stage1WelcomeLights = false,
+    this.welcomeLightsRssiDbm = -74,
+    this.awayRssiDbm = -86,
+    this.awayCooldownSeconds = 90,
+    this.requiredConfirmSamples = 3,
+    this.enableVoltageInterlock = true,
+    this.runningVoltageCutoff = 13.4,
+    this.requireTapConfirmation = false,
+    this.unlockScriptName = 'veh_unlock_safe',
+    this.welcomeLightsScriptName = 'veh_lights',
+  });
+
+  ProximityConfig copyWith({
+    bool? enabled,
+    int? unlockRssiDbm,
+    bool? stage1WelcomeLights,
+    int? welcomeLightsRssiDbm,
+    int? awayRssiDbm,
+    int? awayCooldownSeconds,
+    int? requiredConfirmSamples,
+    bool? enableVoltageInterlock,
+    double? runningVoltageCutoff,
+    bool? requireTapConfirmation,
+    String? unlockScriptName,
+    String? welcomeLightsScriptName,
+  }) {
+    return ProximityConfig(
+      enabled: enabled ?? this.enabled,
+      unlockRssiDbm: unlockRssiDbm ?? this.unlockRssiDbm,
+      stage1WelcomeLights: stage1WelcomeLights ?? this.stage1WelcomeLights,
+      welcomeLightsRssiDbm: welcomeLightsRssiDbm ?? this.welcomeLightsRssiDbm,
+      awayRssiDbm: awayRssiDbm ?? this.awayRssiDbm,
+      awayCooldownSeconds: awayCooldownSeconds ?? this.awayCooldownSeconds,
+      requiredConfirmSamples: requiredConfirmSamples ?? this.requiredConfirmSamples,
+      enableVoltageInterlock: enableVoltageInterlock ?? this.enableVoltageInterlock,
+      runningVoltageCutoff: runningVoltageCutoff ?? this.runningVoltageCutoff,
+      requireTapConfirmation: requireTapConfirmation ?? this.requireTapConfirmation,
+      unlockScriptName: unlockScriptName ?? this.unlockScriptName,
+      welcomeLightsScriptName: welcomeLightsScriptName ?? this.welcomeLightsScriptName,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'enabled': enabled,
+        'unlockRssiDbm': unlockRssiDbm,
+        'stage1WelcomeLights': stage1WelcomeLights,
+        'welcomeLightsRssiDbm': welcomeLightsRssiDbm,
+        'awayRssiDbm': awayRssiDbm,
+        'awayCooldownSeconds': awayCooldownSeconds,
+        'requiredConfirmSamples': requiredConfirmSamples,
+        'enableVoltageInterlock': enableVoltageInterlock,
+        'runningVoltageCutoff': runningVoltageCutoff,
+        'requireTapConfirmation': requireTapConfirmation,
+        'unlockScriptName': unlockScriptName,
+        'welcomeLightsScriptName': welcomeLightsScriptName,
+      };
+
+  factory ProximityConfig.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const ProximityConfig();
+    return ProximityConfig(
+      enabled: (json['enabled'] as bool?) ?? false,
+      unlockRssiDbm: (json['unlockRssiDbm'] as num?)?.toInt() ?? -62,
+      stage1WelcomeLights: (json['stage1WelcomeLights'] as bool?) ?? false,
+      welcomeLightsRssiDbm: (json['welcomeLightsRssiDbm'] as num?)?.toInt() ?? -74,
+      awayRssiDbm: (json['awayRssiDbm'] as num?)?.toInt() ?? -86,
+      awayCooldownSeconds: (json['awayCooldownSeconds'] as num?)?.toInt() ?? 90,
+      requiredConfirmSamples: (json['requiredConfirmSamples'] as num?)?.toInt() ?? 3,
+      enableVoltageInterlock: (json['enableVoltageInterlock'] as bool?) ?? true,
+      runningVoltageCutoff: (json['runningVoltageCutoff'] as num?)?.toDouble() ?? 13.4,
+      requireTapConfirmation: (json['requireTapConfirmation'] as bool?) ?? false,
+      unlockScriptName: (json['unlockScriptName'] as String?) ?? 'veh_unlock_safe',
+      welcomeLightsScriptName: (json['welcomeLightsScriptName'] as String?) ?? 'veh_lights',
+    );
+  }
+}
+
+class VehicleQuickAction {
+  final String id;
+  final String label;
+  final IconData icon;
+  final String scriptName;
+  final bool requireLongPress;
+
+  const VehicleQuickAction({
+    required this.id,
+    required this.label,
+    required this.icon,
+    required this.scriptName,
+    this.requireLongPress = false,
+  });
+}
+
+class VehicleTemplate {
+  final String templateId;
+  final String name;
+  final String subtitle;
+  final VehicleBodyStyle bodyStyle;
+  final VehiclePaintColor paintColor;
+  final String trunkLabel;
+  final String berryPack;
+  final bool supportsFactoryOilTemp;
+
+  const VehicleTemplate({
+    required this.templateId,
+    required this.name,
+    required this.subtitle,
+    required this.bodyStyle,
+    required this.paintColor,
+    required this.trunkLabel,
+    required this.berryPack,
+    this.supportsFactoryOilTemp = true,
+  });
+
+  VehicleProfile instantiate({String? customId}) => VehicleProfile(
+        id: customId ?? templateId,
+        name: name,
+        subtitle: subtitle,
+        bodyStyle: bodyStyle,
+        paintColor: paintColor,
+        trunkLabel: trunkLabel,
+        supportsFactoryOilTemp: supportsFactoryOilTemp,
+      );
+}
+
+class VehicleProfile {
+  final String id;
+  final String name;
+  final String subtitle;
+  final VehicleBodyStyle bodyStyle;
+  final VehiclePaintColor paintColor;
+  final String trunkLabel;
+  final bool supportsFactoryOilTemp;
+
+  /// Paired WiCAN PRO BLE adapter for this specific vehicle
+  final String? bleDeviceId;
+  final String? bleDeviceName;
+
+  /// Per-vehicle walk-up proximity & safety configuration
+  final ProximityConfig proximity;
+
+  /// User-confirmed security checklist (changed factory BLE PIN & AP password)
+  final bool securityHardened;
+
+  /// Runtime-only telemetry (not persisted)
+  double? lastVoltage;
+  int? lastRssi;
+
+  VehicleProfile({
+    required this.id,
+    required this.name,
+    required this.subtitle,
+    required this.bodyStyle,
+    this.paintColor = VehiclePaintColor.classicSilver,
+    required this.trunkLabel,
+    this.supportsFactoryOilTemp = true,
+    this.bleDeviceId,
+    this.bleDeviceName,
+    this.proximity = const ProximityConfig(),
+    this.securityHardened = false,
+    this.lastVoltage,
+    this.lastRssi,
+  });
+
+  Map<String, VehicleQuickAction> get quickActionCatalog => {
+        'lock': const VehicleQuickAction(
+          id: 'lock',
+          label: 'Lock',
+          icon: Icons.lock_outline_rounded,
+          scriptName: 'veh_lock',
+        ),
+        'unlock': const VehicleQuickAction(
+          id: 'unlock',
+          label: 'Unlock',
+          icon: Icons.lock_open_rounded,
+          scriptName: 'veh_unlock',
+        ),
+        'trunk': VehicleQuickAction(
+          id: 'trunk',
+          label: trunkLabel,
+          icon: Icons.directions_car_filled_outlined,
+          scriptName: 'veh_trunk',
+          requireLongPress: true,
+        ),
+        'lights': const VehicleQuickAction(
+          id: 'lights',
+          label: 'Lights',
+          icon: Icons.wb_sunny_outlined,
+          scriptName: 'veh_lights',
+        ),
+        'horn': const VehicleQuickAction(
+          id: 'horn',
+          label: 'Horn',
+          icon: Icons.volume_up_outlined,
+          scriptName: 'veh_horn',
+        ),
+        'panic': const VehicleQuickAction(
+          id: 'panic',
+          label: 'Panic',
+          icon: Icons.campaign_outlined,
+          scriptName: 'veh_panic',
+          requireLongPress: true,
+        ),
+      };
+
+  List<VehicleQuickAction> get quickActions =>
+      resolveQuickActions(const ['lock', 'unlock', 'trunk', 'lights']);
+
+  /// Resolves the user's customized Tesla-style quick control bar (3 to 5 slots).
+  List<VehicleQuickAction> resolveQuickActions(List<String> slotIds) {
+    final catalog = quickActionCatalog;
+    final resolved = <VehicleQuickAction>[];
+    for (final id in slotIds) {
+      final action = catalog[id];
+      if (action != null && !resolved.any((a) => a.id == id)) {
+        resolved.add(action);
+      }
+    }
+    return resolved.isEmpty ? quickActions : resolved;
+  }
+
+  VehicleProfile copyWith({
+    String? name,
+    String? subtitle,
+    VehicleBodyStyle? bodyStyle,
+    VehiclePaintColor? paintColor,
+    String? trunkLabel,
+    bool? supportsFactoryOilTemp,
+    String? bleDeviceId,
+    bool clearBleDevice = false,
+    String? bleDeviceName,
+    ProximityConfig? proximity,
+    bool? securityHardened,
+    double? lastVoltage,
+    int? lastRssi,
+  }) {
+    return VehicleProfile(
+      id: id,
+      name: name ?? this.name,
+      subtitle: subtitle ?? this.subtitle,
+      bodyStyle: bodyStyle ?? this.bodyStyle,
+      paintColor: paintColor ?? this.paintColor,
+      trunkLabel: trunkLabel ?? this.trunkLabel,
+      supportsFactoryOilTemp: supportsFactoryOilTemp ?? this.supportsFactoryOilTemp,
+      bleDeviceId: clearBleDevice ? null : (bleDeviceId ?? this.bleDeviceId),
+      bleDeviceName: clearBleDevice ? null : (bleDeviceName ?? this.bleDeviceName),
+      proximity: proximity ?? this.proximity,
+      securityHardened: securityHardened ?? this.securityHardened,
+      lastVoltage: lastVoltage ?? this.lastVoltage,
+      lastRssi: lastRssi ?? this.lastRssi,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'subtitle': subtitle,
+        'bodyStyle': bodyStyle.name,
+        'paintColor': paintColor.name,
+        'trunkLabel': trunkLabel,
+        'supportsFactoryOilTemp': supportsFactoryOilTemp,
+        'bleDeviceId': bleDeviceId,
+        'bleDeviceName': bleDeviceName,
+        'proximity': proximity.toJson(),
+        'securityHardened': securityHardened,
+      };
+
+  factory VehicleProfile.fromJson(Map<String, dynamic> json) {
+    final styleName = (json['bodyStyle'] as String?) ?? 'sedan';
+    final style = VehicleBodyStyle.values.firstWhere(
+      (e) => e.name == styleName,
+      orElse: () => VehicleBodyStyle.sedan,
+    );
+    final paintName = (json['paintColor'] as String?) ?? 'classicSilver';
+    final paint = VehiclePaintColor.values.firstWhere(
+      (e) => e.name == paintName,
+      orElse: () => VehiclePaintColor.classicSilver,
+    );
+    return VehicleProfile(
+      id: (json['id'] as String?) ?? 'veh_${DateTime.now().millisecondsSinceEpoch}',
+      name: (json['name'] as String?) ?? 'Vehicle',
+      subtitle: (json['subtitle'] as String?) ?? 'WiCAN PRO • Berry Scripts',
+      bodyStyle: style,
+      paintColor: paint,
+      trunkLabel:
+          (json['trunkLabel'] as String?) ?? (style == VehicleBodyStyle.sedan ? 'Trunk' : 'Tailgate'),
+      supportsFactoryOilTemp: (json['supportsFactoryOilTemp'] as bool?) ?? true,
+      bleDeviceId: json['bleDeviceId'] as String?,
+      bleDeviceName: json['bleDeviceName'] as String?,
+      proximity: ProximityConfig.fromJson(json['proximity'] as Map<String, dynamic>?),
+      securityHardened: (json['securityHardened'] as bool?) ?? false,
+    );
+  }
+
+  /// Built-in multi-vehicle sample catalog across 2015-era and 2025-era platforms.
+  static const List<VehicleTemplate> templateCatalog = [
+    // 2015-era popular sedans & SUVs
+    VehicleTemplate(
+      templateId: 'toyota_camry_2015',
+      name: '2015 Toyota Camry',
+      subtitle: 'Toyota Main Body 0x750 • 500 kbps',
+      bodyStyle: VehicleBodyStyle.sedan,
+      paintColor: VehiclePaintColor.midnightObsidian,
+      trunkLabel: 'Trunk',
+      berryPack: 'toyota_2015_main_body',
+      supportsFactoryOilTemp: false,
+    ),
+    VehicleTemplate(
+      templateId: 'toyota_corolla_2015',
+      name: '2015 Toyota Corolla',
+      subtitle: 'Toyota Main Body 0x750 • 500 kbps',
+      bodyStyle: VehicleBodyStyle.sedan,
+      paintColor: VehiclePaintColor.classicSilver,
+      trunkLabel: 'Trunk',
+      berryPack: 'toyota_2015_main_body',
+      supportsFactoryOilTemp: false,
+    ),
+    VehicleTemplate(
+      templateId: 'toyota_rav4_2015',
+      name: '2015 Toyota RAV4',
+      subtitle: 'Toyota Main Body 0x750 • 500 kbps',
+      bodyStyle: VehicleBodyStyle.suv,
+      paintColor: VehiclePaintColor.superWhite,
+      trunkLabel: 'Liftgate',
+      berryPack: 'toyota_2015_main_body',
+      supportsFactoryOilTemp: false,
+    ),
+    VehicleTemplate(
+      templateId: 'honda_civic_2015',
+      name: '2015 Honda Civic',
+      subtitle: 'Honda MICU / B-CAN Template',
+      bodyStyle: VehicleBodyStyle.sedan,
+      paintColor: VehiclePaintColor.blueprintBlue,
+      trunkLabel: 'Trunk',
+      berryPack: 'honda_2015_micu',
+      supportsFactoryOilTemp: false,
+    ),
+    VehicleTemplate(
+      templateId: 'honda_accord_2015',
+      name: '2015 Honda Accord',
+      subtitle: 'Honda MICU / B-CAN Template',
+      bodyStyle: VehicleBodyStyle.sedan,
+      paintColor: VehiclePaintColor.barcelonaRed,
+      trunkLabel: 'Trunk',
+      berryPack: 'honda_2015_micu',
+      supportsFactoryOilTemp: false,
+    ),
+
+    // 2025-era modern sedans, SUVs & trucks
+    VehicleTemplate(
+      templateId: 'honda_civic_2025',
+      name: '2025 Honda Civic',
+      subtitle: 'Honda CGW / B-CAN Contract',
+      bodyStyle: VehicleBodyStyle.sedan,
+      paintColor: VehiclePaintColor.sonicGray,
+      trunkLabel: 'Trunk',
+      berryPack: 'honda_2025_cgw',
+      supportsFactoryOilTemp: true,
+    ),
+    VehicleTemplate(
+      templateId: 'honda_accord_2025',
+      name: '2025 Honda Accord',
+      subtitle: 'Honda CGW / B-CAN Contract',
+      bodyStyle: VehicleBodyStyle.sedan,
+      paintColor: VehiclePaintColor.superWhite,
+      trunkLabel: 'Trunk',
+      berryPack: 'honda_2025_cgw',
+      supportsFactoryOilTemp: true,
+    ),
+    VehicleTemplate(
+      templateId: 'honda_crv_2025',
+      name: '2025 Honda CR-V',
+      subtitle: 'Honda CGW / B-CAN Contract',
+      bodyStyle: VehicleBodyStyle.suv,
+      paintColor: VehiclePaintColor.blueprintBlue,
+      trunkLabel: 'Tailgate',
+      berryPack: 'honda_2025_cgw',
+      supportsFactoryOilTemp: true,
+    ),
+    VehicleTemplate(
+      templateId: 'honda_pilot_2025',
+      name: '2025 Honda Pilot',
+      subtitle: 'Honda CGW / B-CAN Contract',
+      bodyStyle: VehicleBodyStyle.suv,
+      paintColor: VehiclePaintColor.sonicGray,
+      trunkLabel: 'Tailgate',
+      berryPack: 'honda_2025_cgw',
+      supportsFactoryOilTemp: true,
+    ),
+    VehicleTemplate(
+      templateId: 'toyota_camry_2025',
+      name: '2025 Toyota Camry',
+      subtitle: 'Toyota TNGA-K Contract',
+      bodyStyle: VehicleBodyStyle.sedan,
+      paintColor: VehiclePaintColor.classicSilver,
+      trunkLabel: 'Trunk',
+      berryPack: 'toyota_2025_tnga',
+      supportsFactoryOilTemp: true,
+    ),
+    VehicleTemplate(
+      templateId: 'toyota_rav4_2025',
+      name: '2025 Toyota RAV4',
+      subtitle: 'Toyota TNGA-K Contract',
+      bodyStyle: VehicleBodyStyle.suv,
+      paintColor: VehiclePaintColor.midnightObsidian,
+      trunkLabel: 'Liftgate',
+      berryPack: 'toyota_2025_tnga',
+      supportsFactoryOilTemp: true,
+    ),
+    VehicleTemplate(
+      templateId: 'toyota_tacoma_2025',
+      name: '2025 Toyota Tacoma',
+      subtitle: 'Toyota TNGA-F Contract',
+      bodyStyle: VehicleBodyStyle.truck,
+      paintColor: VehiclePaintColor.barcelonaRed,
+      trunkLabel: 'Tailgate',
+      berryPack: 'toyota_2025_tnga',
+      supportsFactoryOilTemp: true,
+    ),
+  ];
+
+  /// Neutral starter garage shown on first launch (users can add any of the
+  /// 12 built-in templates or custom vehicles from the Vehicles sheet).
+  static List<VehicleProfile> defaults() => [
+        templateCatalog[0].instantiate(), // 2015 Toyota Camry (Sedan)
+        templateCatalog[7].instantiate(), // 2025 Honda CR-V (SUV)
+        templateCatalog[11].instantiate(), // 2025 Toyota Tacoma (Truck)
+      ];
+}

@@ -1,0 +1,508 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+
+/// WiCAN PRO v6 BLE GATT UUIDs (Bluetooth Base UUID 0000xxxx-0000-1000-8000-00805F9B34FB)
+class WicanBleUuids {
+  static final Guid service = Guid('0000fff0-0000-1000-8000-00805f9b34fb');
+  static final Guid httpOut = Guid('0000fff3-0000-1000-8000-00805f9b34fb'); // notify / indicate
+  static final Guid httpIn = Guid('0000fff4-0000-1000-8000-00805f9b34fb'); // write
+}
+
+/// WiCAN PRO HTTP-over-BLE Protocol v2 frame types
+class WicanFrameType {
+  static const int req = 1; // app -> device (JSON head)
+  static const int reqBody = 2; // app -> device
+  static const int rsp = 3; // device -> app (JSON head)
+  static const int rspBody = 4; // device -> app
+  static const int abort = 5; // app -> device
+  static const int credit = 6; // bidirectional (uint32 LE cumulative bytes)
+}
+
+class WicanBleFrame {
+  final int type;
+  final int flags;
+  final int seq;
+  final Uint8List payload;
+
+  const WicanBleFrame({
+    required this.type,
+    required this.flags,
+    required this.seq,
+    required this.payload,
+  });
+
+  bool get isLast => (flags & 0x01) != 0;
+  int get counter => (flags >> 4) & 0x0F;
+}
+
+/// Pure-Dart binary codec for WiCAN PRO v6 HTTP-over-BLE (Protocol v2).
+/// Kept independent of flutter_blue_plus so framing logic is unit-testable.
+class WicanBleFrameCodec {
+  static const int magic = 0x57; // 'W'
+  static const int version = 0x02;
+  static const int headerLen = 8;
+  static const int maxFramePayload = 4096;
+
+  static Uint8List encodeFrame({
+    required int type,
+    required int flags,
+    required int seq,
+    required Uint8List payload,
+  }) {
+    final frame = Uint8List(headerLen + payload.length);
+    final bd = ByteData.sublistView(frame);
+    bd.setUint8(0, magic);
+    bd.setUint8(1, version);
+    bd.setUint8(2, type);
+    bd.setUint8(3, flags);
+    bd.setUint16(4, seq, Endian.little);
+    bd.setUint16(6, payload.length, Endian.little);
+    if (payload.isNotEmpty) {
+      frame.setRange(headerLen, headerLen + payload.length, payload);
+    }
+    return frame;
+  }
+
+  static Uint8List encodeCreditPayload(int totalAcceptedBytes) {
+    final payload = Uint8List(4);
+    ByteData.sublistView(payload).setUint32(0, totalAcceptedBytes, Endian.little);
+    return payload;
+  }
+
+  /// Stateful stream reassembler (a single BLE PDU may split or coalesce frames).
+  final List<int> _buffer = [];
+
+  void reset() => _buffer.clear();
+
+  List<WicanBleFrame> addChunk(List<int> chunk) {
+    if (chunk.isEmpty) return const [];
+    _buffer.addAll(chunk);
+    final decoded = <WicanBleFrame>[];
+
+    while (_buffer.length >= headerLen) {
+      if (_buffer[0] != magic || _buffer[1] != version) {
+        _buffer.removeAt(0);
+        continue;
+      }
+
+      final headerBytes = Uint8List.fromList(_buffer.sublist(0, headerLen));
+      final bd = ByteData.sublistView(headerBytes);
+      final type = bd.getUint8(2);
+      final flags = bd.getUint8(3);
+      final seq = bd.getUint16(4, Endian.little);
+      final len = bd.getUint16(6, Endian.little);
+
+      if (_buffer.length < headerLen + len) {
+        break; // wait for next BLE PDU
+      }
+
+      final payload = Uint8List.fromList(
+        _buffer.sublist(headerLen, headerLen + len),
+      );
+      _buffer.removeRange(0, headerLen + len);
+      decoded.add(WicanBleFrame(type: type, flags: flags, seq: seq, payload: payload));
+    }
+
+    return decoded;
+  }
+}
+
+class WicanHttpResponse {
+  final int statusCode;
+  final String contentType;
+  final Uint8List bodyBytes;
+  final Duration latency;
+
+  const WicanHttpResponse({
+    required this.statusCode,
+    required this.contentType,
+    required this.bodyBytes,
+    required this.latency,
+  });
+
+  bool get isOk => statusCode >= 200 && statusCode < 300;
+  String get bodyText => utf8.decode(bodyBytes, allowMalformed: true);
+  dynamic get jsonBody => jsonDecode(bodyText);
+}
+
+class WicanBleHttpClient {
+  final void Function(String message)? onLog;
+  final bool useNotifications;
+  final WicanBleFrameCodec _codec = WicanBleFrameCodec();
+
+  BluetoothDevice? _device;
+  BluetoothCharacteristic? _httpOutChar;
+  BluetoothCharacteristic? _httpInChar;
+  StreamSubscription<List<int>>? _rxSub;
+  StreamSubscription<BluetoothConnectionState>? _connSub;
+
+  int _nextSeq = 1;
+  bool _inFlight = false;
+
+  int? _activeSeq;
+  int? _rspStatus;
+  String _rspContentType = '';
+  int _expectedBodyCounter = 0;
+  int _creditedBytes = 0;
+  final BytesBuilder _rspBodyBuilder = BytesBuilder(copy: false);
+  Completer<WicanHttpResponse>? _pendingCompleter;
+  Stopwatch? _pendingStopwatch;
+
+  WicanBleHttpClient({
+    this.onLog,
+    bool? useNotifications,
+  }) : useNotifications = useNotifications ?? Platform.isIOS;
+
+  bool get isConnected =>
+      _device != null && _httpOutChar != null && _httpInChar != null;
+  BluetoothDevice? get connectedDevice => _device;
+
+  void _log(String msg) => onLog?.call(msg);
+
+  Future<void> connect(BluetoothDevice device) async {
+    await disconnect();
+    _device = device;
+    _codec.reset();
+
+    final label =
+        device.platformName.isNotEmpty ? device.platformName : device.remoteId.str;
+    _log('Connecting to $label...');
+
+    // Android accepts explicit MTU=517; iOS CoreBluetooth negotiates MTU automatically.
+    await device.connect(
+      autoConnect: false,
+      mtu: Platform.isAndroid ? 517 : null,
+      timeout: const Duration(seconds: 15),
+    );
+
+    _connSub = device.connectionState.listen((state) {
+      if (state == BluetoothConnectionState.disconnected) {
+        _log('BLE link disconnected.');
+        _failPending(StateError('BLE link disconnected'));
+        _cleanupRefs();
+      }
+    });
+
+    // Android requires explicit createBond(); iOS prompts for passkey automatically
+    // on first encrypted GATT access (FFF3/FFF4).
+    var newlyBonded = false;
+    if (Platform.isAndroid) {
+      final bondState = await device.bondState.first;
+      if (bondState != BluetoothBondState.bonded) {
+        _log('Not bonded — calling createBond()...');
+        await device.createBond();
+        await device.bondState
+            .firstWhere((s) => s == BluetoothBondState.bonded)
+            .timeout(const Duration(seconds: 30));
+        newlyBonded = true;
+        _log('Bonded successfully.');
+      }
+    }
+
+    var found = await _discoverHttpChars(device);
+
+    // Android GATT cache refresh right after initial bond
+    if (!found && Platform.isAndroid && newlyBonded) {
+      _log('Refreshing GATT services after initial bond...');
+      await device.disconnect();
+      await Future.delayed(const Duration(milliseconds: 600));
+      await device.connect(
+        autoConnect: false,
+        mtu: 517,
+        timeout: const Duration(seconds: 15),
+      );
+      found = await _discoverHttpChars(device);
+    }
+
+    if (!found) {
+      await disconnect();
+      throw StateError(
+        'HTTP-over-BLE characteristics (FFF3/FFF4) not found. '
+        'Verify WiCAN PRO is running v6 firmware with BLE enabled.',
+      );
+    }
+
+    _rxSub = _httpOutChar!.onValueReceived.listen(_onRawChunk);
+    await _httpOutChar!.setNotifyValue(
+      true,
+      forceIndications: Platform.isAndroid && !useNotifications,
+    );
+
+    _log('Ready (MTU=${device.mtuNow}, mode=${useNotifications ? "notify+credit" : "indications"}).');
+  }
+
+  Future<bool> _discoverHttpChars(BluetoothDevice device) async {
+    final services = await device.discoverServices();
+    for (final svc in services) {
+      if (svc.uuid == WicanBleUuids.service) {
+        for (final c in svc.characteristics) {
+          if (c.uuid == WicanBleUuids.httpOut) _httpOutChar = c;
+          if (c.uuid == WicanBleUuids.httpIn) _httpInChar = c;
+        }
+      }
+    }
+    return _httpOutChar != null && _httpInChar != null;
+  }
+
+  Future<void> disconnect() async {
+    _failPending(StateError('Disconnected by client'));
+    await _rxSub?.cancel();
+    await _connSub?.cancel();
+    final dev = _device;
+    _cleanupRefs();
+    if (dev != null) {
+      try {
+        await dev.disconnect();
+      } catch (_) {}
+    }
+  }
+
+  void _cleanupRefs() {
+    _rxSub = null;
+    _connSub = null;
+    _httpOutChar = null;
+    _httpInChar = null;
+    _device = null;
+    _codec.reset();
+    _inFlight = false;
+  }
+
+  Future<WicanHttpResponse> request({
+    required String method,
+    required String path,
+    String contentType = '',
+    Uint8List? body,
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    if (!isConnected) {
+      throw StateError('Not connected to WiCAN PRO.');
+    }
+    if (!path.startsWith('/api/')) {
+      throw ArgumentError('WiCAN HTTP-over-BLE paths must start with /api/');
+    }
+    if (_inFlight) {
+      throw StateError('Another HTTP-over-BLE request is already in flight.');
+    }
+
+    _inFlight = true;
+    final seq = _nextSeq;
+    _nextSeq = (_nextSeq % 65535) + 1;
+
+    _activeSeq = seq;
+    _rspStatus = null;
+    _rspContentType = '';
+    _expectedBodyCounter = 0;
+    _creditedBytes = 0;
+    _rspBodyBuilder.clear();
+    _pendingCompleter = Completer<WicanHttpResponse>();
+    _pendingStopwatch = Stopwatch()..start();
+
+    try {
+      final bodyBytes = body ?? Uint8List(0);
+      final reqHead = jsonEncode({
+        'm': method.toUpperCase(),
+        'p': path,
+        if (contentType.isNotEmpty) 'ct': contentType,
+        if (bodyBytes.isNotEmpty) 'len': bodyBytes.length,
+      });
+
+      _log('TX [seq=$seq] $method $path (${bodyBytes.length}B)');
+      await _writeFrame(
+        type: WicanFrameType.req,
+        flags: 0,
+        seq: seq,
+        payload: Uint8List.fromList(utf8.encode(reqHead)),
+      );
+
+      if (bodyBytes.isNotEmpty) {
+        var offset = 0;
+        var counter = 0;
+        while (offset < bodyBytes.length) {
+          final end = min(offset + WicanBleFrameCodec.maxFramePayload, bodyBytes.length);
+          final isLast = end == bodyBytes.length;
+          final flags = ((counter & 0x0F) << 4) | (isLast ? 0x01 : 0x00);
+          await _writeFrame(
+            type: WicanFrameType.reqBody,
+            flags: flags,
+            seq: seq,
+            payload: Uint8List.sublistView(bodyBytes, offset, end),
+          );
+          offset = end;
+          counter = (counter + 1) & 0x0F;
+        }
+      }
+
+      return await _pendingCompleter!.future.timeout(
+        timeout,
+        onTimeout: () async {
+          await _sendAbort(seq);
+          throw TimeoutException('WiCAN BLE request timed out: $method $path');
+        },
+      );
+    } finally {
+      _inFlight = false;
+      _activeSeq = null;
+      _pendingCompleter = null;
+      _pendingStopwatch = null;
+    }
+  }
+
+  Future<WicanHttpResponse> get(String path) => request(method: 'GET', path: path);
+
+  Future<WicanHttpResponse> postJson(String path, Map<String, dynamic> payload) =>
+      request(
+        method: 'POST',
+        path: path,
+        contentType: 'application/json',
+        body: Uint8List.fromList(utf8.encode(jsonEncode(payload))),
+      );
+
+  /// Convenience helper for WiCAN PRO v6 Berry scripts.
+  /// Set [asyncRun] to true on firmware 6.0.0-beta.19+ for multi-second scripts
+  /// (e.g. welcome lights or panic) so HTTP returns immediately while WiCAN executes.
+  Future<WicanHttpResponse> runBerryScript(
+    String scriptName, {
+    bool asyncRun = false,
+  }) =>
+      postJson('/api/scripts/run', {
+        'name': scriptName,
+        if (asyncRun) 'async': true,
+      });
+
+  /// Reads 12V battery voltage from /api/status if available (returns null on error).
+  Future<double?> readBatteryVoltage() async {
+    try {
+      final res = await get('/api/status');
+      if (!res.isOk) return null;
+      return extractVoltageFromJson(jsonDecode(res.bodyText));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static double? extractVoltageFromJson(dynamic json) {
+    if (json is! Map) return null;
+    for (final key in const ['batt_voltage', 'vbatt', 'battery_voltage', 'voltage', 'vbat']) {
+      final val = json[key];
+      if (val is num) return val.toDouble();
+      if (val is String) {
+        final cleaned = val.replaceAll(RegExp(r'[^0-9.]'), '');
+        final parsed = double.tryParse(cleaned);
+        if (parsed != null) return parsed;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _writeFrame({
+    required int type,
+    required int flags,
+    required int seq,
+    required Uint8List payload,
+  }) async {
+    final frame = WicanBleFrameCodec.encodeFrame(
+      type: type,
+      flags: flags,
+      seq: seq,
+      payload: payload,
+    );
+    final mtu = _device?.mtuNow ?? 23;
+    final maxChunk = max(20, min(490, mtu - 3));
+
+    for (var offset = 0; offset < frame.length; offset += maxChunk) {
+      final end = min(offset + maxChunk, frame.length);
+      final chunk = Uint8List.sublistView(frame, offset, end);
+      await _httpInChar!.write(chunk, withoutResponse: false);
+    }
+  }
+
+  Future<void> _sendAbort(int seq) async {
+    if (!isConnected) return;
+    try {
+      await _writeFrame(
+        type: WicanFrameType.abort,
+        flags: 0,
+        seq: seq,
+        payload: Uint8List(0),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _sendCredit(int seq, int totalAcceptedBytes) async {
+    await _writeFrame(
+      type: WicanFrameType.credit,
+      flags: 0,
+      seq: seq,
+      payload: WicanBleFrameCodec.encodeCreditPayload(totalAcceptedBytes),
+    );
+  }
+
+  void _onRawChunk(List<int> chunk) {
+    for (final frame in _codec.addChunk(chunk)) {
+      _handleFrame(frame);
+    }
+  }
+
+  void _handleFrame(WicanBleFrame frame) {
+    if (frame.seq != _activeSeq || _pendingCompleter == null) return;
+
+    if (frame.type == WicanFrameType.rsp) {
+      try {
+        final head = jsonDecode(utf8.decode(frame.payload)) as Map<String, dynamic>;
+        _rspStatus = (head['s'] as num?)?.toInt() ?? 0;
+        _rspContentType = (head['ct'] as String?) ?? '';
+        _log('RX [seq=${frame.seq}] HTTP $_rspStatus');
+      } catch (e) {
+        _failPending(FormatException('Malformed RSP header: $e'));
+      }
+      return;
+    }
+
+    if (frame.type == WicanFrameType.rspBody) {
+      if (frame.counter != _expectedBodyCounter) {
+        _failPending(
+          StateError('Frame counter gap: expected $_expectedBodyCounter, got ${frame.counter}'),
+        );
+        return;
+      }
+      _expectedBodyCounter = (_expectedBodyCounter + 1) & 0x0F;
+
+      if (frame.payload.isNotEmpty) {
+        _rspBodyBuilder.add(frame.payload);
+      }
+
+      if (useNotifications && !frame.isLast) {
+        final total = _rspBodyBuilder.length;
+        if (total - _creditedBytes >= 4096) {
+          _creditedBytes = total;
+          unawaited(_sendCredit(frame.seq, total));
+        }
+      }
+
+      if (frame.isLast) {
+        final elapsed = _pendingStopwatch?.elapsed ?? Duration.zero;
+        final bytes = _rspBodyBuilder.takeBytes();
+        _log('RX [seq=${frame.seq}] DONE (${bytes.length}B in ${elapsed.inMilliseconds} ms)');
+        _pendingCompleter?.complete(
+          WicanHttpResponse(
+            statusCode: _rspStatus ?? 0,
+            contentType: _rspContentType,
+            bodyBytes: bytes,
+            latency: elapsed,
+          ),
+        );
+      }
+    }
+  }
+
+  void _failPending(Object error) {
+    if (_pendingCompleter != null && !_pendingCompleter!.isCompleted) {
+      _pendingCompleter!.completeError(error);
+    }
+  }
+}

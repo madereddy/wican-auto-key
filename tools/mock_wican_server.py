@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""
+Zero-dependency offline mock of a MeatPi WiCAN PRO v6 (6.0.0-beta.19+) HTTP API.
+
+Allows end-to-end testing of `tools/provision_wican.py`, curl scripts, and API
+workflows right from your laptop without the WiCAN PRO or car handy.
+
+Usage:
+    python3 tools/mock_wican_server.py --port 18080 --token test-token
+"""
+import argparse
+import base64
+import json
+import math
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+
+
+class MockWicanState:
+    def __init__(self, token: str = "", basic_user: str = "admin", basic_pass: str = ""):
+        self.token = token
+        self.basic_user = basic_user
+        self.basic_pass = basic_pass
+        self.started_at = time.time()
+        self.scripts: dict[str, str] = {
+            "hello": "log('hello from mock wican pro v6')\n",
+        }
+        self.run_history: list[str] = []
+        self.autopid_config: dict = {
+            "vehicle": "2015 Toyota Sedan (Mock)",
+            "protocol": "ISO15765-4 CAN 11/500",
+            "enabled": True,
+            "pause_voltage": 13.0,
+            "rows": [],
+        }
+
+    def check_auth(self, auth_header: str | None) -> bool:
+        if not self.token and not self.basic_pass:
+            return True
+        if not auth_header:
+            return False
+        if self.token and auth_header == f"Bearer {self.token}":
+            return True
+        if self.basic_pass and auth_header.startswith("Basic "):
+            expected = base64.b64encode(
+                f"{self.basic_user}:{self.basic_pass}".encode("utf-8")
+            ).decode("ascii")
+            return auth_header == f"Basic {expected}"
+        return False
+
+
+def make_handler(state: MockWicanState):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            # Keep quiet unless verbose needed
+            pass
+
+        def _send_json(self, code: int, obj):
+            raw = json.dumps(obj, indent=2).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _require_auth(self) -> bool:
+            if not state.check_auth(self.headers.get("Authorization")):
+                self._send_json(401, {"error": "Unauthorized (v6 beta.19+ requires App Token or Basic auth)"})
+                return False
+            return True
+
+        def _read_body(self) -> bytes:
+            length = int(self.headers.get("Content-Length", "0"))
+            return self.rfile.read(length) if length > 0 else b""
+
+        def do_GET(self):
+            if not self._require_auth():
+                return
+            path = urlparse(self.path).path
+
+            if path == "/api/info":
+                self._send_json(200, {
+                    "device": "WiCAN-PRO",
+                    "firmware": "6.0.0-beta.19-mock",
+                    "ble_http": True,
+                    "scripts_enabled": True,
+                    "uptime_s": int(time.time() - state.started_at),
+                })
+                return
+
+            if path == "/api/status":
+                self._send_json(200, {
+                    "batt_voltage": 12.64,
+                    "wifi_mode": "AP+STA",
+                    "ble_enabled": True,
+                    "sleep_enabled": False,
+                })
+                return
+
+            if path == "/api/scripts":
+                self._send_json(200, {
+                    "scripts": [{"name": k, "size": len(v)} for k, v in sorted(state.scripts.items())]
+                })
+                return
+
+            if path.startswith("/api/scripts/"):
+                name = path.split("/api/scripts/", 1)[1].strip("/")
+                if name in state.scripts:
+                    self._send_json(200, {"name": name, "source": state.scripts[name]})
+                else:
+                    self._send_json(404, {"error": f"Script '{name}' not found"})
+                return
+
+            if path == "/api/autopid":
+                self._send_json(200, {
+                    "enabled": True,
+                    "paused": False,
+                    "state": "running",
+                })
+                return
+
+            if path == "/api/autopid/config":
+                self._send_json(200, state.autopid_config)
+                return
+
+            if path == "/api/autopid/data":
+                t = time.time() - state.started_at
+                self._send_json(200, {
+                    "RPM": round(820.0 + abs(math.sin(t * 0.4)) * 1800.0, 1),
+                    "Speed": round(abs(math.sin(t * 0.25)) * 88.0, 1),
+                    "CoolantTemp": 90.5,
+                    "CVT_Fluid_Temp": 41.2,
+                    "IntakeAirTemp": 28.0,
+                    "EngineLoad": 31.5,
+                    "ThrottlePos": 21.0,
+                    "STFT_B1": 0.8,
+                    "LTFT_B1": 1.6,
+                    "FuelLevel": 72.0,
+                })
+                return
+
+            self._send_json(404, {"error": f"Unknown endpoint {path}"})
+
+        def do_POST(self):
+            if not self._require_auth():
+                return
+            path = urlparse(self.path).path
+            body = self._read_body()
+            try:
+                payload = json.loads(body.decode("utf-8")) if body else {}
+            except json.JSONDecodeError:
+                payload = {"raw": body.decode("utf-8", errors="replace")}
+
+            if path == "/api/scripts/run":
+                name = payload.get("name", "")
+                if name not in state.scripts:
+                    self._send_json(404, {"error": f"Script '{name}' not installed"})
+                    return
+                state.run_history.append(name)
+                self._send_json(200, {"ok": True, "name": name, "output": f"{name}: mock ok"})
+                return
+
+            if path in ("/api/scripts", "/api/scripts/save"):
+                name = payload.get("name", "").strip()
+                source = payload.get("source") or payload.get("code") or payload.get("content") or ""
+                if not name:
+                    self._send_json(400, {"error": "Missing script name"})
+                    return
+                state.scripts[name] = source
+                self._send_json(200, {"ok": True, "name": name, "bytes": len(source)})
+                return
+
+            if path == "/api/autopid/config":
+                state.autopid_config = payload
+                self._send_json(200, {"ok": True})
+                return
+
+            self._send_json(404, {"error": f"Unknown POST endpoint {path}"})
+
+        def do_PUT(self):
+            if not self._require_auth():
+                return
+            path = urlparse(self.path).path
+            body = self._read_body()
+            if path.startswith("/api/scripts/"):
+                name = path.split("/api/scripts/", 1)[1].strip("/")
+                text = body.decode("utf-8", errors="replace")
+                try:
+                    parsed = json.loads(text)
+                    if isinstance(parsed, dict):
+                        text = parsed.get("source") or parsed.get("code") or parsed.get("content") or text
+                except json.JSONDecodeError:
+                    pass
+                state.scripts[name] = text
+                self._send_json(200, {"ok": True, "name": name, "bytes": len(text)})
+                return
+            self._send_json(404, {"error": f"Unknown PUT endpoint {path}"})
+
+    return Handler
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Offline Mock WiCAN PRO v6 HTTP server")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=18080)
+    parser.add_argument("--token", default="", help="Optional Bearer token to require (mimics v6 beta.19+)")
+    args = parser.parse_args()
+
+    state = MockWicanState(token=args.token)
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(state))
+    print(f"Mock WiCAN PRO v6 listening on http://{args.host}:{args.port} (auth={'Bearer' if args.token else 'open'})")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

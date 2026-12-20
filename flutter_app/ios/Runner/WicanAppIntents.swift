@@ -1,0 +1,110 @@
+import Foundation
+
+#if canImport(AppIntents)
+import AppIntents
+
+@available(iOS 16.0, *)
+private func executeNativeScriptIntent(scriptName: String, label: String) async throws -> String {
+  try await withCheckedThrowingContinuation { continuation in
+    WicanIosProximityBridge.shared.runScriptOneShot(
+      scriptName: scriptName,
+      checkVoltage: false
+    ) { result in
+      switch result {
+      case .success(let (status, _)):
+        if (200..<300).contains(status) {
+          continuation.resume(returning: "\(label) sent to car.")
+        } else {
+          continuation.resume(returning: "\(label) returned HTTP \(status).")
+        }
+      case .failure(let err):
+        continuation.resume(throwing: err)
+      }
+    }
+  }
+}
+
+@available(iOS 16.0, *)
+struct UnlockCarSafelyIntent: AppIntent {
+  static var title: LocalizedStringResource = "Unlock Car Safely"
+  static var description = IntentDescription(
+    "Turns on exterior welcome lights and unlocks your car via WiCAN PRO BLE (veh_unlock_safe)."
+  )
+  static var openAppWhenRun: Bool = false
+
+  func perform() async throws -> some IntentResult & ProvidesDialog {
+    let msg = try await executeNativeScriptIntent(scriptName: "veh_unlock_safe", label: "Safe Unlock")
+    return .result(dialog: IntentDialog(stringLiteral: msg))
+  }
+}
+
+@available(iOS 16.0, *)
+struct LockCarIntent: AppIntent {
+  static var title: LocalizedStringResource = "Lock Car"
+  static var description = IntentDescription("Locks all doors via WiCAN PRO BLE (veh_lock).")
+  static var openAppWhenRun: Bool = false
+
+  func perform() async throws -> some IntentResult & ProvidesDialog {
+    let msg = try await executeNativeScriptIntent(scriptName: "veh_lock", label: "Lock")
+    return .result(dialog: IntentDialog(stringLiteral: msg))
+  }
+}
+
+@available(iOS 16.0, *)
+struct WelcomeLightsIntent: AppIntent {
+  static var title: LocalizedStringResource = "Car Welcome Lights"
+  static var description = IntentDescription("Flashes exterior headlights to light up a dark lot (veh_lights).")
+  static var openAppWhenRun: Bool = false
+
+  func perform() async throws -> some IntentResult & ProvidesDialog {
+    let msg = try await executeNativeScriptIntent(scriptName: "veh_lights", label: "Welcome Lights")
+    return .result(dialog: IntentDialog(stringLiteral: msg))
+  }
+}
+
+@available(iOS 16.0, *)
+struct EmergencyPanicIntent: AppIntent {
+  static var title: LocalizedStringResource = "Car Emergency Panic"
+  static var description = IntentDescription("Triggers horn and headlight panic alarm (veh_panic).")
+  static var openAppWhenRun: Bool = false
+
+  func perform() async throws -> some IntentResult & ProvidesDialog {
+    let msg = try await executeNativeScriptIntent(scriptName: "veh_panic", label: "Emergency Panic")
+    return .result(dialog: IntentDialog(stringLiteral: msg))
+  }
+}
+
+/// Exposes one-tap Shortcuts for iPhone Action Button, Lock Screen, Control Center, and Siri.
+@available(iOS 16.0, *)
+struct WicanAppShortcuts: AppShortcutsProvider {
+  static var appShortcuts: [AppShortcut] {
+    AppShortcut(
+      intent: UnlockCarSafelyIntent(),
+      phrases: [
+        "Unlock my car with \(.applicationName)",
+        "Safe unlock with \(.applicationName)",
+      ],
+      shortTitle: "Unlock Car",
+      systemImageName: "lock.open.fill"
+    )
+    AppShortcut(
+      intent: LockCarIntent(),
+      phrases: ["Lock my car with \(.applicationName)"],
+      shortTitle: "Lock Car",
+      systemImageName: "lock.fill"
+    )
+    AppShortcut(
+      intent: WelcomeLightsIntent(),
+      phrases: ["Turn on car lights with \(.applicationName)"],
+      shortTitle: "Welcome Lights",
+      systemImageName: "sun.max.fill"
+    )
+    AppShortcut(
+      intent: EmergencyPanicIntent(),
+      phrases: ["Car panic alarm with \(.applicationName)"],
+      shortTitle: "Car Panic",
+      systemImageName: "exclamationmark.triangle.fill"
+    )
+  }
+}
+#endif

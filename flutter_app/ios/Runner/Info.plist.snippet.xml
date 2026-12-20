@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Merge these keys inside <dict>...</dict> of flutter_app/ios/Runner/Info.plist
+  after generating the iOS platform folder with Flutter (platforms: ios).
+-->
+<plist version="1.0">
+<dict>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>WiCAN Auto-Key uses Bluetooth LE to connect locally to your car's WiCAN PRO adapter for door lock, unlock, welcome lights, and panic controls.</string>
+
+  <key>UIBackgroundModes</key>
+  <array>
+    <string>bluetooth-central</string>
+  </array>
+</dict>
+</plist>
