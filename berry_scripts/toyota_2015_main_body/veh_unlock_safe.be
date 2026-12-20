@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MPL-2.0
 # Toyota Main Body ECU (0x750, Sub-ECU 0x40) — Dark-Lot Safe Walk-Up Unlock
 # 1. Checks Engine ECM (0x7E0/0x7E8) for RPM (01 0C) and Speed (01 0D).
-#    - Parked / Ignition OFF: ECM asleep (nil) -> safe to proceed.
+#    - Parked / Ignition OFF: ECM asleep (no reply) -> safe to proceed.
 #    - Engine Running or Moving (RPM > 0 or Speed > 0) -> ABORT immediately.
+#    - Any reply that cannot be parsed (format, header, NRC) -> ABORT (fail closed).
 # 2. Turns on welcome exterior headlights, unlocks doors (swap UNLOCK_FRAME to
 #    driver-door-only byte once captured via Techstream), and releases lights
 #    cleanly inside WiCAN PRO's default 10-second Berry runtime budget.
@@ -14,35 +15,75 @@ var LIGHTS_ON      = '4005301500400000'
 var LIGHTS_OFF     = '4005301500000000'
 var LIGHTS_HOLD_MS = 4000                # Worst case ~8.35 s incl. 2 OBD timeouts + 5x 350 ms rx (10 s budget)
 
-def is_safe_to_actuate()
-  var r_rpm = uds(0x7E0, 0x7E8, '01 0C')
-  if r_rpm != nil && string.startswith(r_rpm, '41 0C')
-    var p = string.split(r_rpm, ' ')
-    if size(p) >= 4
-      var rpm = ((int('0x' + p[2]) * 256) + int('0x' + p[3])) / 4
-      log('OBD RPM: ' + str(rpm))
-      if rpm > 0
-        log('BLOCKED: engine running (RPM=' + str(rpm) + ')')
-        return false
-      end
+# --- OBD-II interlock helpers (fail CLOSED) ---------------------------------
+# uds() reply format is normalised (spaces/colons/newlines removed, upper-case)
+# so a header, missing spaces or an NRC can never be mistaken for "no reply".
+
+def compact_hex(s)
+  var out = ''
+  var i = 0
+  while i < size(s)
+    var c = s[i]
+    if c != ' ' && c != ':' && c != '\n' && c != '\r'
+      out += c
     end
-  else
+    i += 1
+  end
+  return string.toupper(out)
+end
+
+# Returns nil  -> no reply at all (ECM asleep / ignition OFF)
+#         -1   -> reply present but unreadable / negative  (caller BLOCKS)
+#         >= 0 -> raw PID data bytes as an integer
+def obd_pid_value(request, positive_prefix, nbytes)
+  var raw = uds(0x7E0, 0x7E8, request)
+  if raw == nil
+    return nil
+  end
+  var h = compact_hex(str(raw))
+  if size(h) == 0
+    return nil
+  end
+  var at = string.find(h, positive_prefix)
+  if at < 0 || size(h) < at + size(positive_prefix) + nbytes * 2
+    log('OBD ' + request + ': unreadable reply [' + str(raw) + ']')
+    return -1
+  end
+  var v = 0
+  var k = 0
+  while k < nbytes
+    var b = at + size(positive_prefix) + k * 2
+    v = v * 256 + int('0x' + h[b .. b + 1])
+    k += 1
+  end
+  return v
+end
+
+def is_safe_to_actuate()
+  var rpm_raw = obd_pid_value('01 0C', '410C', 2)
+  if rpm_raw == nil
     log('OBD RPM: no reply (ECM asleep / ignition OFF)')
+  elif rpm_raw < 0
+    log('BLOCKED: RPM reply unreadable — failing closed')
+    return false
+  elif rpm_raw > 0
+    log('BLOCKED: engine running (RPM=' + str(rpm_raw / 4) + ')')
+    return false
+  else
+    log('OBD RPM: 0')
   end
 
-  var r_spd = uds(0x7E0, 0x7E8, '01 0D')
-  if r_spd != nil && string.startswith(r_spd, '41 0D')
-    var p = string.split(r_spd, ' ')
-    if size(p) >= 3
-      var spd = int('0x' + p[2])
-      log('OBD Speed: ' + str(spd) + ' km/h')
-      if spd > 0
-        log('BLOCKED: vehicle moving (' + str(spd) + ' km/h)')
-        return false
-      end
-    end
-  else
+  var spd = obd_pid_value('01 0D', '410D', 1)
+  if spd == nil
     log('OBD Speed: no reply (ECM asleep / ignition OFF)')
+  elif spd < 0
+    log('BLOCKED: speed reply unreadable — failing closed')
+    return false
+  elif spd > 0
+    log('BLOCKED: vehicle moving (' + str(spd) + ' km/h)')
+    return false
+  else
+    log('OBD Speed: 0 km/h')
   end
 
   return true

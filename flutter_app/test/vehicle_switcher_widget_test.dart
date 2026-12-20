@@ -34,7 +34,7 @@ void main() {
     await tester.tap(find.text('Open Editor'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Edit 2015 Toyota Camry'), findsOneWidget);
+    expect(find.text('Edit 2015 Toyota Corolla'), findsOneWidget);
 
     // Change name and select Blueprint Blue swatch
     await tester.enterText(find.byType(TextField).first, 'My 2015 Sedan');

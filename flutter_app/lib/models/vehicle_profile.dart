@@ -475,7 +475,7 @@ class VehicleProfile {
   /// Neutral starter garage shown on first launch (users can add any of the
   /// 12 built-in templates or custom vehicles from the Vehicles sheet).
   static List<VehicleProfile> defaults() => [
-        templateCatalog[0].instantiate(), // 2015 Toyota Camry (Sedan)
+        templateCatalog[1].instantiate(), // 2015 Toyota Corolla (Sedan) — primary target
         templateCatalog[7].instantiate(), // 2025 Honda CR-V (SUV)
         templateCatalog[11].instantiate(), // 2025 Toyota Tacoma (Truck)
       ];
