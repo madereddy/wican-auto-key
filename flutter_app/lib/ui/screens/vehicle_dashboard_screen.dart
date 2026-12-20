@@ -10,11 +10,15 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../../models/drive_settings.dart';
+import '../../models/pack_identity.dart';
 import '../../models/telemetry_models.dart';
+import '../../models/vehicle_capabilities.dart';
 import '../../models/vehicle_profile.dart';
 import '../../protocol/wican_ble_http.dart';
 import '../../services/accel_timer.dart';
 import '../../services/alert_notifier.dart';
+import '../../services/capability_enforcement.dart';
+import '../../services/capability_service.dart';
 import '../../services/engine_mode_detector.dart';
 import '../../services/proximity_coordinator.dart';
 import '../../services/screen_wakelock_service.dart';
@@ -64,6 +68,9 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
   final PageController _vehiclePageController = PageController();
 
   List<VehicleProfile> _vehicles = VehicleProfile.defaults();
+  // Bundled pack manifests. Until loaded (or if loading fails) every vehicle is
+  // telemetry-only, which fails closed.
+  CapabilityCatalog _catalog = const CapabilityCatalog.empty();
   int _selectedIndex = 0;
   _ActiveView _activeView = _ActiveView.home;
   bool _autoDisconnect = true;
@@ -103,6 +110,19 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
   Timer? _lockMeInTimer;
 
   VehicleProfile get _vehicle => _vehicles[_selectedIndex];
+
+  VehicleCapabilities get _caps => _catalog.forPack(_vehicle.berryPack);
+
+  /// The profile handed to the proximity coordinator: walk-up forced off unless
+  /// the pack manifest + identity check + driveway-test confirmation allow it.
+  VehicleProfile _effective(VehicleProfile v) => effectiveProximityProfile(
+        v,
+        _catalog.forPack(v.berryPack),
+        v.packIdentity,
+      );
+
+  Future<bool> _startOrUpdateProximity(VehicleProfile v) =>
+      _coordinator.startOrUpdate(_effective(v));
 
   bool get _isCurrentVehicleConnected =>
       _client.isConnected &&
@@ -184,8 +204,10 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     final idx = await _storage.loadSelectedIndex(loaded.length);
     final autoDisc = await _storage.loadAutoDisconnect();
     final settings = await _storage.loadDriveSettings();
+    final catalog = await CapabilityCatalog.load();
     if (!mounted) return;
     setState(() {
+      _catalog = catalog;
       _vehicles = loaded;
       _selectedIndex = idx;
       _autoDisconnect = autoDisc;
@@ -194,8 +216,10 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     if (_vehiclePageController.hasClients && idx != 0) {
       _vehiclePageController.jumpToPage(idx);
     }
+    // Always hand the coordinator the effective profile (also when walk-up is
+    // paused, so iOS persists `enabled: false` natively).
     if (_vehicle.proximity.enabled && _vehicle.bleDeviceId != null) {
-      await _coordinator.startOrUpdate(_vehicle);
+      await _startOrUpdateProximity(_vehicle);
     }
   }
 
@@ -487,6 +511,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     }
 
     _setToast('Connected to ${_vehicle.name}');
+    await _ensurePackIdentity();
     await _refreshTelemetrySilent();
     _syncTelemetryAndWakelock();
   }
@@ -539,7 +564,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     }
     _telemetry.resetSession();
     await _storage.saveSelectedIndex(index);
-    await _coordinator.startOrUpdate(_vehicle);
+    await _startOrUpdateProximity(_vehicle);
   }
 
   Future<void> _refreshTelemetrySilent() async {
@@ -550,12 +575,48 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     }
   }
 
+  /// Runs `veh_info` (read-only) once per cache window and stores the verdict
+  /// on the vehicle. Inconclusive answers are not cached. Needs a live link.
+  Future<void> _ensurePackIdentity() async {
+    final pack = _vehicle.berryPack;
+    if (pack == null || !_client.isConnected) return;
+    final caps = _caps;
+    if (caps.isFallback) return;
+    if (!_vehicle.packIdentity.needsCheck(DateTime.now())) return;
+    try {
+      final res = await _client.runBerryScript('veh_info');
+      final verdict = PackIdentity.evaluate(
+        statusCode: res.statusCode,
+        body: res.bodyText,
+        expectedPack: pack,
+        expectedContract: caps.contractVersion,
+      );
+      if (verdict.state == PackIdentityState.unknown) {
+        _appendLog('veh_info inconclusive (HTTP ${res.statusCode})');
+        return;
+      }
+      _appendLog('veh_info: ${verdict.state.name} (${verdict.detectedPack ?? 'n/a'})');
+      final updated = _vehicle.copyWith(packIdentity: verdict);
+      _replaceCurrentVehicle(updated);
+      // A mismatch must pause walk-up immediately.
+      await _startOrUpdateProximity(updated);
+    } catch (e) {
+      _appendLog('veh_info check failed: $e');
+    }
+  }
+
   Future<void> _runBerryScript(
     String scriptName, {
     String? actionId,
     String? label,
   }) async {
     if (_busy) return;
+
+    final preGate = gateScript(scriptName, _caps, _vehicle.packIdentity);
+    if (!preGate.allowed) {
+      _setToast(preGate.reason, ok: false);
+      return;
+    }
 
     if (!_isCurrentVehicleConnected) {
       if (_vehicle.bleDeviceId == null) {
@@ -579,6 +640,19 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       if (!_isCurrentVehicleConnected) {
         final device = BluetoothDevice.fromId(_vehicle.bleDeviceId!);
         await _client.connect(device);
+      }
+
+      // First actuation after (re)pairing: prove the WiCAN carries this car's
+      // scripts BEFORE sending anything to it. Cached afterwards.
+      if (!kReadOnlyScripts.contains(scriptName) &&
+          _vehicle.packIdentity.needsCheck(DateTime.now())) {
+        await _ensurePackIdentity();
+      }
+      final gate = gateScript(scriptName, _caps, _vehicle.packIdentity);
+      if (!gate.allowed) {
+        _setToast(gate.reason, ok: false);
+        if (_autoDisconnect) await _client.disconnect();
+        return;
       }
 
       final res = await _client.runBerryScript(scriptName);
@@ -686,7 +760,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         setState(() => _vehicles[index] = updated);
         await _storage.saveVehicles(_vehicles);
         if (index == _selectedIndex) {
-          await _coordinator.startOrUpdate(updated);
+          await _startOrUpdateProximity(updated);
         }
       },
       onImported: _addImportedVehicle,
@@ -700,7 +774,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         });
         await _storage.saveVehicles(_vehicles);
         await _storage.saveSelectedIndex(_selectedIndex);
-        await _coordinator.startOrUpdate(_vehicle);
+        await _startOrUpdateProximity(_vehicle);
       },
     );
   }
@@ -764,6 +838,12 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     showSafetyProximitySheet(
       context: context,
       vehicle: _vehicle,
+      walkUpGate: walkUpGate(_vehicle, _caps, _vehicle.packIdentity),
+      onConfirmDrivewayTest: () {
+        final updated = _vehicle.copyWith(drivewayTestConfirmed: true);
+        _replaceCurrentVehicle(updated);
+        unawaited(_startOrUpdateProximity(updated));
+      },
       onSaveConfig: (newCfg) async {
         if (newCfg.enabled) {
           final ok = await _ensurePermissions(forForegroundService: true);
@@ -771,7 +851,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         }
         final updated = _vehicle.copyWith(proximity: newCfg);
         _replaceCurrentVehicle(updated);
-        await _coordinator.startOrUpdate(updated);
+        await _startOrUpdateProximity(updated);
       },
       onForceArmTest: () {
         unawaited(_coordinator.forceArmForTesting());
@@ -981,7 +1061,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
 
   Widget _buildHeroStage() {
     final connected = _isCurrentVehicleConnected;
-    final proximityOn = _vehicle.proximity.enabled;
+    final proximityOn = _effective(_vehicle).proximity.enabled;
     final glow = connected
         ? AppColors.link
         : proximityOn
@@ -1041,7 +1121,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
                             bodyStyle: v.bodyStyle,
                             paintColor: v.paintColor,
                             connected: isSelected && connected,
-                            proximityArmed: v.proximity.enabled,
+                            proximityArmed: _effective(v).proximity.enabled,
                             flashLights: isSelected && _flashLights,
                             height: 200,
                           ),
@@ -1118,7 +1198,13 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
   }
 
   Widget _buildQuickControls() {
-    final quickActions = _vehicle.resolveQuickActions(_settings.quickControlIds);
+    final plan = planQuickActions(
+      _vehicle.resolveQuickActions(_settings.quickControlIds),
+      _caps,
+      _vehicle.packIdentity,
+    );
+    final quickActions = plan.actions;
+    final blocked = quickActions.where((q) => !q.gate.allowed).toList();
     final canTrigger = _vehicle.bleDeviceId != null && !_busy;
     final size = quickActions.length >= 5 ? 56.0 : 62.0;
 
@@ -1128,13 +1214,14 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: quickActions.map((action) {
+            children: quickActions.map((state) {
+              final action = state.action;
               return HoldActionButton(
                 key: ValueKey('qc_${action.id}'),
                 icon: action.icon,
                 label: action.label,
                 size: size,
-                enabled: canTrigger,
+                enabled: canTrigger && state.gate.allowed,
                 running: _runningActionId == action.id,
                 requireHold: action.requireLongPress,
                 destructive: action.id == 'panic',
@@ -1149,6 +1236,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
             }).toList(),
           ),
         ),
+        ..._buildCapabilityNotes(plan, blocked),
         TextButton(
           onPressed: _openQuickControlsCustomizer,
           style: TextButton.styleFrom(foregroundColor: AppColors.textTertiary),
@@ -1158,9 +1246,103 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     );
   }
 
+  /// One compact line each (never per button): what is unavailable, what is
+  /// unverified, the SOS pointer when panic is missing, the identity warning.
+  List<Widget> _buildCapabilityNotes(QuickActionPlan plan, List<QuickActionState> blocked) {
+    final identity = _vehicle.packIdentity;
+    final notes = <(String, Color)>[];
+    if (identity.isMismatch) {
+      notes.add((identityMismatchMessage(_caps, identity), Colors.redAccent));
+    } else if (blocked.isNotEmpty) {
+      notes.add((
+        'Not available on this car yet: ${blocked.map((q) => q.action.label).join(', ')}',
+        AppColors.textTertiary,
+      ));
+    }
+    if (plan.showPanicSosNote) notes.add((kPanicSosNote, const Color(0xFFFCA5A5)));
+    if (plan.anyUnverified && !identity.isMismatch) {
+      notes.add(('Unverified on this car — test in a safe place first', AppColors.textTertiary));
+    }
+    if (identity.state == PackIdentityState.missing && !_caps.isFallback) {
+      notes.add((
+        'Tip: install veh_info on the WiCAN (provision_wican.py --deploy-scripts) so the app can confirm its scripts match this car',
+        AppColors.textTertiary,
+      ));
+    }
+    final paused = _vehicle.proximity.enabled &&
+        walkUpGate(_vehicle, _caps, identity).needsDrivewayConfirmation;
+    return [
+      for (final n in notes)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 6, 24, 0),
+          child: Text(n.$1,
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 11, color: n.$2)),
+        ),
+      if (paused)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+          child: Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color.fromRGBO(245, 158, 11, 0.10),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color.fromRGBO(245, 158, 11, 0.30)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Walk-up auto-unlock is paused',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFFFDE68A)),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Unlocking at the door has not been verified on this car yet. Once you have done the '
+                  'driveway test in SAFETY_AND_CALIBRATION.md (including the alarm check), confirm it to resume. '
+                  'Manual buttons and Lock Me In are unaffected.',
+                  style: TextStyle(fontSize: 11.5, color: Color(0xFFFDE68A)),
+                ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: _confirmDrivewayTest,
+                    child: const Text('I completed the driveway test'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+    ];
+  }
+
+  Future<void> _confirmDrivewayTest() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Confirm driveway test'),
+        content: Text(
+          'Confirm that for ${_vehicle.name} you have: unlocked and locked it from the app in a '
+          'safe place, checked that the factory alarm stays silent when armed, and calibrated the '
+          'doorstep range so it cannot unlock from across a parking lot.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Not yet')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Yes, resume')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final updated = _vehicle.copyWith(drivewayTestConfirmed: true);
+    _replaceCurrentVehicle(updated);
+    await _startOrUpdateProximity(updated);
+    _setToast('Walk-up auto-unlock resumed');
+  }
+
   Widget _buildStatusRail() {
     final connected = _isCurrentVehicleConnected;
-    final proximity = _vehicle.proximity;
+    final proximity = _effective(_vehicle).proximity;
     final voltage = _vehicle.lastVoltage;
     final rssi = _vehicle.lastRssi;
     final coolant = _snapshot?[CanonicalSensor.coolantTempC];
@@ -1263,7 +1445,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
             unlockedAt: _lockChangedAt!,
             busy: _busy,
             walkAwayRelockOn:
-                _vehicle.proximity.enabled && _vehicle.proximity.walkAwayRelock,
+                _effective(_vehicle).proximity.enabled && _vehicle.proximity.walkAwayRelock,
             onLock: () => _runBerryScript('veh_lock', actionId: 'lock', label: 'Lock'),
             onDismiss: () => setState(() => _lockMeInDismissed = true),
           ),
@@ -1276,7 +1458,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
   }
 
   Widget _buildTeslaMenuList() {
-    final proximityOn = _vehicle.proximity.enabled;
+    final proximityOn = _effective(_vehicle).proximity.enabled;
     final sensorCount = _snapshot?.sensors.length ?? 0;
 
     return Column(

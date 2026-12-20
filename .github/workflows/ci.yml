@@ -28,13 +28,17 @@ jobs:
           python-version: '3.12'
       - name: Verify Berry script contract, runtime budget, and OBD interlocks
         run: python3 tools/verify_berry_scripts.py
+      - name: Linter unit tests & app manifest copies in sync
+        run: |
+          python3 tools/test_verify_berry_scripts.py
+          python3 tools/sync_pack_manifests.py --check
       - name: Install PyYAML & verify Home Assistant YAML package
         run: |
           pip install --quiet pyyaml
           python3 tools/verify_ha_yaml.py
       - name: Check Python tool syntax & self-tests
         run: |
-          python3 -m py_compile tools/ble_ping_test.py tools/verify_berry_scripts.py tools/provision_wican.py tools/mock_wican_server.py tools/parse_techstream_log.py
+          python3 -m py_compile tools/ble_ping_test.py tools/verify_berry_scripts.py tools/provision_wican.py tools/mock_wican_server.py tools/parse_techstream_log.py tools/sync_pack_manifests.py tools/test_verify_berry_scripts.py
           python3 tools/parse_techstream_log.py --self-test
           python3 tools/provision_wican.py --vehicle toyota_2015_main_body --dry-run
       - name: Check bash init script syntax

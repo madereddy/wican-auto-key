@@ -11,6 +11,7 @@ const List<String> kStandardContractScripts = [
   'veh_horn',
   'veh_panic',
   'veh_health_check',
+  'veh_info',
 ];
 
 Future<void> showBerryScriptsSheet({

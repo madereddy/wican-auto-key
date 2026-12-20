@@ -13,6 +13,7 @@ workflows right from your laptop without the WiCAN PRO or car handy.
 Usage:
     python3 tools/mock_wican_server.py --port 18080 --token test-token
 """
+import re
 import argparse
 import base64
 import json
@@ -200,7 +201,12 @@ def make_handler(state: MockWicanState):
                     self._send_json(404, {"error": f"Script '{name}' not installed"})
                     return
                 state.run_history.append(name)
-                self._send_json(200, {"ok": True, "name": name, "output": f"{name}: mock ok"})
+                output = f"{name}: mock ok"
+                if name == "veh_info":
+                    # Realistic: the run output is the script's log() lines, one per line.
+                    lines = re.findall(r"^\s*log\('((?:[^'\\]|\\.)*)'\)", state.scripts[name], re.M)
+                    output = "\n".join(lines) or output
+                self._send_json(200, {"ok": True, "name": name, "output": output})
                 return
 
             if path in ("/api/scripts", "/api/scripts/save"):

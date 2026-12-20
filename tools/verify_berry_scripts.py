@@ -2,36 +2,70 @@
 """
 Static safety & contract verifier for WiCAN PRO v6 Berry scripts.
 
-Enforces AGENTS.md invariants:
-1. Every vehicle folder implements all 7 required contract scripts.
-2. Balanced Berry blocks (def/if/while/for matched with end).
-3. Estimated WORST-CASE runtime of each script stays safely under WiCAN PRO's
+Enforces AGENTS.md invariants for EVERY pack under berry_scripts/:
+1. Each pack has a valid `vehicle.json` manifest (schema 1; pack == folder name;
+   one capability entry per contract script and no others).
+2. Every pack implements all contract scripts (incl. read-only `veh_info`).
+3. Balanced Berry blocks (def/if/while/for matched with end).
+4. Estimated WORST-CASE runtime of each script stays safely under WiCAN PRO's
    default 10,000 ms runtime budget (<= 8,500 ms). The estimate counts
    sleep_ms(), receive timeouts (obd_isotp_rx / can_rx / obd_rx), uds()
    requests at UDS_TIMEOUT_MS each (the ECM is normally asleep when parked,
    so every OBD query times out), simple `while i < N` loop multipliers, and
    the cost of calls to helper functions defined in the same script.
-4. Toyota 0x750 safety-critical scripts (veh_unlock_safe, veh_trunk) enforce
-   OBD RPM (01 0C) and Speed (01 0D) interlocks before actuating.
-5. Toyota scripts never transmit to non-diagnostic CAN IDs (only 0x750 / 0x7E0).
+5. CAN transmit allowlist comes from the manifest (`allowed_can_tx_ids`), but a
+   manifest can NEVER allow an id below 0x700 (AGENTS.md: never transmit to
+   0x000-0x6FF powertrain/ABS/airbag/steering ids) and every `can_tx(` must use
+   a literal id from that list.
+   NOTE: a future pack that taps B-CAN directly (ids below 0x700) needs a
+   reviewed change to this linter, not just a manifest edit.
+6. Interlocks: `veh_unlock_safe` and `veh_trunk` ALWAYS need the OBD RPM (01 0C) /
+   Speed (01 0D) gate + is_safe_to_actuate(), whatever the manifest says. The
+   only exemption is a script whose status is `placeholder`/`unsupported` AND
+   which contains no can_tx( / uds( at all. Scripts listed in the manifest's
+   `interlocked_scripts` get the same checks, and any extra script (e.g. a probe)
+   that calls can_tx( must be listed there.
+7. `placeholder`/`unsupported` scripts never contain can_tx(.
+8. `veh_info` is read-only (no can_tx(, no uds() and embeds this pack's id and
+   contract_version.
+9. `veh_probe_body.be`, when present, ships with ARMED = false.
+10. If flutter_app/assets/packs exists, it must be an exact copy of the
+    manifests (run tools/sync_pack_manifests.py).
 """
+import json
 import re
 import sys
 from pathlib import Path
 
-REQUIRED_CONTRACT = [
-    "veh_lock.be",
-    "veh_unlock.be",
-    "veh_unlock_safe.be",
-    "veh_trunk.be",
-    "veh_lights.be",
-    "veh_horn.be",
-    "veh_panic.be",
-    "veh_health_check.be",
+CONTRACT_SCRIPTS = [
+    "veh_lock",
+    "veh_unlock",
+    "veh_unlock_safe",
+    "veh_trunk",
+    "veh_lights",
+    "veh_horn",
+    "veh_panic",
+    "veh_health_check",
+    "veh_info",
 ]
+REQUIRED_CONTRACT = [f"{n}.be" for n in CONTRACT_SCRIPTS]
+
+# Scripts that physically actuate the car (everything in the contract except the
+# two read-only ones).
+ACTUATION_SCRIPTS = [
+    n for n in CONTRACT_SCRIPTS if n not in ("veh_health_check", "veh_info")
+]
+# Always interlocked, regardless of what the manifest says.
+ALWAYS_INTERLOCKED = ("veh_unlock_safe", "veh_trunk")
+
+SCHEMA_VERSION = 1
+SUPPORT_TIERS = ("full", "partial", "telemetry_only")
+STATUSES = ("verified", "unverified", "placeholder", "unsupported")
+INACTIVE_STATUSES = ("placeholder", "unsupported")
+MIN_CAN_TX_ID = 0x700  # never transmit to 0x000-0x6FF
+MAX_CAN_TX_ID = 0x7FF
 
 MAX_SLEEP_BUDGET_MS = 8500  # Leaves safe headroom under default 10,000 ms Berry budget
-ALLOWED_TOYOTA_DIAG_CAN_IDS = {0x750, 0x758, 0x7E0, 0x7E8}
 
 
 def check_balanced_blocks(src: str) -> list[str]:
@@ -154,66 +188,249 @@ def estimate_runtime_ms(src: str) -> int:
     return _block_cost(top, vars_int, func_costs)
 
 
+def _parse_can_id(text) -> int | None:
+    if isinstance(text, str) and re.fullmatch(r"0x[0-9A-Fa-f]{1,3}", text):
+        return int(text, 16)
+    return None
+
+
+def validate_manifest(pack: str, vdir: Path) -> tuple[dict | None, list[str]]:
+    """Loads and validates `<pack>/vehicle.json`. Returns (manifest|None, errors)."""
+    errors: list[str] = []
+    path = vdir / "vehicle.json"
+    if not path.exists():
+        return None, [f"{pack}: missing vehicle.json capability manifest"]
+    try:
+        m = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        return None, [f"{pack}/vehicle.json: invalid JSON ({e})"]
+    if not isinstance(m, dict):
+        return None, [f"{pack}/vehicle.json: top level must be an object"]
+
+    if m.get("schema") != SCHEMA_VERSION:
+        errors.append(f"{pack}/vehicle.json: schema must be {SCHEMA_VERSION}")
+    if m.get("pack") != pack:
+        errors.append(f"{pack}/vehicle.json: pack {m.get('pack')!r} != folder name {pack!r}")
+    cv = m.get("contract_version")
+    if not isinstance(cv, int) or isinstance(cv, bool) or cv < 1:
+        errors.append(f"{pack}/vehicle.json: contract_version must be an integer >= 1")
+    if not isinstance(m.get("display_name"), str) or not m.get("display_name"):
+        errors.append(f"{pack}/vehicle.json: display_name must be a non-empty string")
+    vehicles = m.get("vehicles")
+    if not isinstance(vehicles, list) or not vehicles or not all(
+        isinstance(v, dict) and isinstance(v.get("make"), str) and isinstance(v.get("model"), str)
+        for v in vehicles
+    ):
+        errors.append(f"{pack}/vehicle.json: vehicles must be a non-empty list of {{make, model, years}}")
+    tier = m.get("support_tier")
+    if tier not in SUPPORT_TIERS:
+        errors.append(f"{pack}/vehicle.json: support_tier must be one of {SUPPORT_TIERS}")
+
+    ids = m.get("allowed_can_tx_ids")
+    if not isinstance(ids, list):
+        errors.append(f"{pack}/vehicle.json: allowed_can_tx_ids must be a list")
+    else:
+        for raw in ids:
+            val = _parse_can_id(raw)
+            if val is None:
+                errors.append(f"{pack}/vehicle.json: bad CAN id {raw!r} (use '0x7E0' style)")
+            elif not (MIN_CAN_TX_ID <= val <= MAX_CAN_TX_ID):
+                errors.append(
+                    f"{pack}/vehicle.json: CAN id {raw} not allowed "
+                    f"(only {hex(MIN_CAN_TX_ID)}-{hex(MAX_CAN_TX_ID)} diagnostic ids; never 0x000-0x6FF)"
+                )
+
+    inter = m.get("interlocked_scripts")
+    if not isinstance(inter, list) or not all(isinstance(x, str) for x in inter):
+        errors.append(f"{pack}/vehicle.json: interlocked_scripts must be a list of script names")
+        inter = []
+
+    caps = m.get("capabilities")
+    if not isinstance(caps, dict):
+        errors.append(f"{pack}/vehicle.json: capabilities must be an object")
+    else:
+        for name in CONTRACT_SCRIPTS:
+            if name not in caps:
+                errors.append(f"{pack}/vehicle.json: missing capability entry for {name}")
+        for name in caps:
+            if name not in CONTRACT_SCRIPTS:
+                errors.append(f"{pack}/vehicle.json: capability {name!r} is not a contract script")
+        for name, entry in caps.items():
+            if not isinstance(entry, dict) or entry.get("status") not in STATUSES:
+                errors.append(f"{pack}/vehicle.json: {name}.status must be one of {STATUSES}")
+                continue
+            if entry["status"] == "verified" and not (entry.get("verified_by") and entry.get("verified_on")):
+                errors.append(f"{pack}/vehicle.json: {name} is 'verified' but has no verified_by/verified_on")
+            if not isinstance(entry.get("notes", ""), str):
+                errors.append(f"{pack}/vehicle.json: {name}.notes must be a string")
+        # Tier must be honest about what the scripts can do.
+        if tier in SUPPORT_TIERS and not errors:
+            active = [
+                n for n in ACTUATION_SCRIPTS if caps[n]["status"] in ("verified", "unverified")
+            ]
+            if tier == "telemetry_only" and active:
+                errors.append(
+                    f"{pack}/vehicle.json: telemetry_only pack has active actuation scripts: {active}"
+                )
+            if tier == "full" and len(active) != len(ACTUATION_SCRIPTS):
+                errors.append(
+                    f"{pack}/vehicle.json: tier 'full' needs every actuation script available; "
+                    f"inactive: {[n for n in ACTUATION_SCRIPTS if n not in active]}"
+                )
+            if tier == "partial" and not active:
+                errors.append(f"{pack}/vehicle.json: tier 'partial' has no available actuation script")
+    return m, errors
+
+
+def verify_pack(pack: str, vdir: Path, manifest: dict) -> tuple[list[str], list[str]]:
+    """Checks every script of one pack against its manifest. Returns (failures, report lines)."""
+    failures: list[str] = []
+    report: list[str] = []
+    caps = manifest.get("capabilities") if isinstance(manifest.get("capabilities"), dict) else {}
+    allowed_ids = {
+        v for v in (_parse_can_id(x) for x in manifest.get("allowed_can_tx_ids") or [])
+        if v is not None and MIN_CAN_TX_ID <= v <= MAX_CAN_TX_ID
+    }
+    interlocked = set(manifest.get("interlocked_scripts") or [])
+    extras = sorted(p.name for p in vdir.glob("veh_*.be") if p.name not in REQUIRED_CONTRACT)
+
+    for req in REQUIRED_CONTRACT + extras:
+        name = req[:-3]
+        script_path = vdir / req
+        if not script_path.exists():
+            failures.append(f"{pack}: missing required contract script {req}")
+            continue
+        src = script_path.read_text(encoding="utf-8")
+        code = "\n".join(_strip_comment(l) for l in src.splitlines())
+        where = f"{pack}/{req}"
+
+        for err in check_balanced_blocks(src):
+            failures.append(f"{where}: {err}")
+
+        runtime_ms = estimate_runtime_ms(src)
+        if runtime_ms > MAX_SLEEP_BUDGET_MS:
+            failures.append(
+                f"{where}: estimated worst-case runtime {runtime_ms}ms "
+                f"exceeds safe default budget ({MAX_SLEEP_BUDGET_MS}ms)"
+            )
+
+        has_can_tx = "can_tx(" in code
+        has_uds = bool(re.search(r"\buds(?:_ext)?\(", code))
+
+        # --- CAN transmit allowlist (from the manifest, floor enforced here) ---
+        for m_call in re.finditer(r"can_tx\(\s*([^,)]*)", code):
+            arg = m_call.group(1).strip()
+            can_id = _parse_can_id(arg)
+            if can_id is None:
+                failures.append(f"{where}: can_tx() must use a literal CAN id, found {arg!r}")
+            elif can_id < MIN_CAN_TX_ID:
+                failures.append(
+                    f"{where}: CAN id {hex(can_id)} is below 0x700 "
+                    "(never transmit to powertrain/ABS/airbag/steering ids)"
+                )
+            elif can_id not in allowed_ids:
+                failures.append(
+                    f"{where}: CAN id {hex(can_id)} not in manifest allowed_can_tx_ids "
+                    f"{sorted(hex(i) for i in allowed_ids)}"
+                )
+
+        status = (caps.get(name) or {}).get("status") if isinstance(caps.get(name), dict) else None
+
+        # --- placeholder / unsupported never transmit ---
+        if status in INACTIVE_STATUSES and has_can_tx:
+            failures.append(f"{where}: status '{status}' but script contains can_tx(")
+
+        # --- read-only identity script ---
+        if name == "veh_info":
+            if has_can_tx or has_uds:
+                failures.append(f"{where}: veh_info must be read-only (no can_tx( / uds())")
+            m_pack = re.search(r'"wican_auto_key_pack"\s*:\s*"([^"]*)"', src)
+            m_con = re.search(r'"contract"\s*:\s*(\d+)', src)
+            if not m_pack or m_pack.group(1) != pack:
+                failures.append(f"{where}: must embed \"wican_auto_key_pack\":\"{pack}\"")
+            if not m_con or int(m_con.group(1)) != manifest.get("contract_version"):
+                failures.append(
+                    f"{where}: must embed \"contract\":{manifest.get('contract_version')} "
+                    "(same as manifest contract_version)"
+                )
+
+        # --- interlocks ---
+        needs_interlock = name in interlocked or name in ALWAYS_INTERLOCKED
+        if name in ALWAYS_INTERLOCKED and name not in interlocked:
+            failures.append(f"{pack}/vehicle.json: {name} must be listed in interlocked_scripts")
+        if name not in CONTRACT_SCRIPTS and has_can_tx and name not in interlocked:
+            failures.append(
+                f"{where}: extra script transmits CAN frames, so it must be in interlocked_scripts"
+            )
+            needs_interlock = True
+        if needs_interlock:
+            exempt = status in INACTIVE_STATUSES and not has_can_tx and not has_uds
+            if status in INACTIVE_STATUSES and (has_can_tx or has_uds):
+                failures.append(
+                    f"{where}: status '{status}' scripts that skip the interlock must contain "
+                    "no can_tx( / uds( at all"
+                )
+            elif not exempt:
+                if "01 0C" not in src or "01 0D" not in src:
+                    failures.append(
+                        f"{where}: missing OBD RPM (01 0C) or Speed (01 0D) safety interlock"
+                    )
+                if "is_safe_to_actuate" not in src:
+                    failures.append(f"{where}: missing is_safe_to_actuate() gate")
+
+        if req == "veh_probe_body.be":
+            if not re.search(r"^var\s+ARMED\s*=\s*false\b", src, re.M):
+                failures.append(f"{where}: bit probe must ship with ARMED = false")
+
+        report.append(f"  OK {req:<20} (est worst-case runtime={runtime_ms}ms)")
+    return failures, report
+
+
+def check_assets_in_sync(berry_dir: Path, assets_dir: Path) -> list[str]:
+    """The Flutter app bundles copies of the manifests; they must match exactly."""
+    failures: list[str] = []
+    for pack in sorted(p.parent.name for p in berry_dir.glob("*/vehicle.json")):
+        copy = assets_dir / f"{pack}.json"
+        src = berry_dir / pack / "vehicle.json"
+        if not copy.exists():
+            failures.append(f"{assets_dir.name}/{pack}.json missing - run tools/sync_pack_manifests.py")
+        elif copy.read_bytes() != src.read_bytes():
+            failures.append(f"{assets_dir.name}/{pack}.json is stale - run tools/sync_pack_manifests.py")
+    packs = {p.parent.name for p in berry_dir.glob("*/vehicle.json")}
+    for f in sorted(assets_dir.glob("*.json")):
+        if f.stem not in packs:
+            failures.append(f"{assets_dir.name}/{f.name} has no matching pack - run tools/sync_pack_manifests.py")
+    return failures
+
+
+def verify_repo(berry_dir: Path, assets_dir: Path | None = None, verbose: bool = True) -> list[str]:
+    failures: list[str] = []
+    vehicle_dirs = sorted(p for p in berry_dir.iterdir() if p.is_dir())
+    if not vehicle_dirs:
+        return ["No vehicle directories found under berry_scripts/"]
+    for vdir in vehicle_dirs:
+        if verbose:
+            print(f"Checking vehicle contract: {vdir.name}")
+        manifest, errs = validate_manifest(vdir.name, vdir)
+        failures.extend(errs)
+        if manifest is None:
+            continue
+        pack_failures, report = verify_pack(vdir.name, vdir, manifest)
+        failures.extend(pack_failures)
+        if verbose:
+            print("\n".join(report))
+    if assets_dir is not None and assets_dir.exists():
+        failures.extend(check_assets_in_sync(berry_dir, assets_dir))
+    return failures
+
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
     berry_dir = repo_root / "berry_scripts"
     if not berry_dir.exists():
         print("ERROR: berry_scripts directory not found", file=sys.stderr)
         return 1
-
-    failures = []
-    vehicle_dirs = sorted([p for p in berry_dir.iterdir() if p.is_dir()])
-    assert vehicle_dirs, "No vehicle directories found under berry_scripts/"
-
-    for vdir in vehicle_dirs:
-        print(f"Checking vehicle contract: {vdir.name}")
-        extras = sorted(
-            p.name for p in vdir.glob("veh_*.be") if p.name not in REQUIRED_CONTRACT
-        )
-        for req in list(REQUIRED_CONTRACT) + extras:
-            script_path = vdir / req
-            if not script_path.exists():
-                failures.append(f"{vdir.name}: missing required contract script {req}")
-                continue
-
-            src = script_path.read_text(encoding="utf-8")
-
-            for err in check_balanced_blocks(src):
-                failures.append(f"{vdir.name}/{req}: {err}")
-
-            runtime_ms = estimate_runtime_ms(src)
-            if runtime_ms > MAX_SLEEP_BUDGET_MS:
-                failures.append(
-                    f"{vdir.name}/{req}: estimated worst-case runtime {runtime_ms}ms "
-                    f"exceeds safe default budget ({MAX_SLEEP_BUDGET_MS}ms)"
-                )
-
-            if vdir.name == "toyota_2015_main_body":
-                for m_id in re.finditer(r"can_tx\(\s*(0x[0-9A-Fa-f]+)", src):
-                    can_id = int(m_id.group(1), 16)
-                    if can_id not in ALLOWED_TOYOTA_DIAG_CAN_IDS:
-                        failures.append(
-                            f"{vdir.name}/{req}: disallowed CAN ID {hex(can_id)} "
-                            "(only diagnostic IDs 0x750/0x7E0 allowed)"
-                        )
-
-                if req == "veh_probe_body.be":
-                    if not re.search(r"^var\s+ARMED\s*=\s*false\b", src, re.M):
-                        failures.append(
-                            f"{vdir.name}/{req}: bit probe must ship with ARMED = false"
-                        )
-                if req in ("veh_unlock_safe.be", "veh_trunk.be", "veh_probe_body.be"):
-                    if "01 0C" not in src or "01 0D" not in src:
-                        failures.append(
-                            f"{vdir.name}/{req}: missing OBD RPM (01 0C) or Speed (01 0D) safety interlock"
-                        )
-                    if "is_safe_to_actuate" not in src:
-                        failures.append(
-                            f"{vdir.name}/{req}: missing is_safe_to_actuate() gate"
-                        )
-
-            print(f"  OK {req:<20} (est worst-case runtime={runtime_ms}ms)")
-
+    failures = verify_repo(berry_dir, repo_root / "flutter_app" / "assets" / "packs")
     if failures:
         print("\nBERRY VERIFICATION FAILED:", file=sys.stderr)
         for f in failures:

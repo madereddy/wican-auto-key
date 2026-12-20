@@ -30,3 +30,5 @@ flutter:
   assets:
     # Optional licensed real-vehicle .glb models; see assets/models/README.md.
     - assets/models/
+    # Per-pack capability manifests (synced by tools/sync_pack_manifests.py).
+    - assets/packs/

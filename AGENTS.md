@@ -20,6 +20,8 @@ This file provides architecture, invariants, safety rules, and workflows for AI 
      - `veh_horn` — Momentary 300 ms chirp (atomic ON + OFF on WiCAN PRO)
      - `veh_panic` — Emergency deterrent (5 atomic horn + headlight cycles, ends OFF)
      - `veh_health_check` — Read-only OBD Mode 03 / Mode 07 DTC scan
+     - `veh_info` — Read-only identity: logs `{"wican_auto_key_pack":"<pack>","contract":1}` (no `can_tx`/`uds(`)
+   - Every pack also ships a **`vehicle.json` capability manifest** (schema 1): `support_tier` (`full`/`partial`/`telemetry_only`), `allowed_can_tx_ids`, `interlocked_scripts`, and a per-script status `verified` (proven on a real car) / `unverified` (real frames, not yet confirmed) / `placeholder` (does nothing) / `unsupported`. Never mark a script `verified` without `verified_by`/`verified_on`. `tools/sync_pack_manifests.py` copies manifests into `flutter_app/assets/packs/` (CI fails if stale).
 2. **Cross-Platform Flutter App (`flutter_app/`)** talks to any vehicle's WiCAN PRO over **HTTP-over-BLE** (`POST /api/scripts/run` with `{"name": "veh_*"}`).
    - **NEVER hardcode vehicle-specific CAN IDs or hex payloads in Flutter/Dart.** Add new vehicles via `VehicleProfile` and new `berry_scripts/<vehicle>/` folders.
 
@@ -35,25 +37,27 @@ Do **NOT** weaken, bypass, or remove any of these invariants during refactors or
    - Enabling proximity while standing near the car MUST start in `cooldownWaitingAway` (never fire immediately).
    - Keep **Tap-to-Confirm Mode** and **Hold-for-Panic (`veh_panic`)** first-class features.
    - Keep **Lock Me In** (one-tap lock offered after every unlock: home `LockMeInCard`, Android notification button, iOS `WICAN_LOCK_ME_IN` notification) and **Walk-Away Relock** first-class. `WalkAwayRelockGuard` (Dart) and the relock watch in `WicanIosProximityBridge.swift` must stay in step: arm only after an unlock actually succeeded, watch at most `walkAwayRelockWindowSeconds` (180 s), fire on the same 3-sample average + `requiredConfirmSamples` consecutive hits at a fade threshold clamped >= 8 dB below `unlockRssiDbm` (default -78 dBm, still inside BLE range so the lock can be delivered), fire once per unlock, cancel on any lock, never voltage-gate a lock, and warn ("may still be UNLOCKED") when the lock could not be delivered.
-2. **Defense-in-Depth Moving/Running Interlocks:**
+2. **Capability manifests can never opt out of safety** (`tools/verify_berry_scripts.py`, applied to EVERY pack): `veh_unlock_safe` and `veh_trunk` always need the RPM/Speed interlock + `is_safe_to_actuate` (only an inert `placeholder`/`unsupported` script with no `can_tx(`/`uds(` is exempt); `placeholder`/`unsupported` scripts never contain `can_tx(`; `allowed_can_tx_ids` may only list `0x700`–`0x7FF` (a future B-CAN-tap pack needs a reviewed linter change, not just a manifest edit); `veh_info` is read-only and must match the manifest's pack id/contract.
+   - **App enforcement** (`lib/services/capability_enforcement.dart`, pure + tested): `placeholder`/`unsupported` scripts are never offered or run; walk-up auto-unlock is allowed only when `veh_unlock_safe` is `verified`, or `unverified` AND the user confirmed the driveway test for that car (`VehicleProfile.drivewayTestConfirmed`); never on telemetry-only/unknown packs or after a `veh_info` identity mismatch. The dashboard MUST pass `effectiveProximityProfile(...)` (not the raw profile) to `ProximityCoordinator.startOrUpdate`. If `veh_panic` is unavailable, show the Emergency SOS note instead of a dead panic button.
+3. **Defense-in-Depth Moving/Running Interlocks:**
    - **Phone side:** Check 12V battery voltage via `GET /api/battery` (`{"voltage": 12.6}`; `/api/status` has no voltage) and abort auto-unlock if `>= 13.4 V` (alternator charging / engine running).
    - **WiCAN Berry side:** `veh_unlock_safe.be` and `veh_trunk.be` MUST check OBD-II RPM (`01 0C`) and Speed (`01 0D`) on `0x7E0`/`0x7E8` and abort if `RPM > 0` or `Speed > 0`.
-3. **Berry Runtime Budget Safety:**
+4. **Berry Runtime Budget Safety:**
    - WiCAN PRO's default Berry runtime budget is **10 seconds** (configurable up to 120 s). Any script that turns ON an active test (horn, headlights) MUST turn it OFF well inside the configured budget. `tools/verify_berry_scripts.py` enforces an estimated **worst-case** runtime of `<= 8.5 s` per script, counting `sleep_ms`, receive timeouts (`obd_isotp_rx`/`can_rx`/`obd_rx`), each `uds()` call as a 1 s timeout (the ECM is asleep when parked), loops, and helper-function calls.
-4. **CAN Bus Safety:**
+5. **CAN Bus Safety:**
    - Confine Corolla active-test commands strictly to Main Body ECU `0x750` (sub-ECU `0x40`, Service `0x30`). Never transmit to powertrain/ABS/airbag/steering broadcast IDs (`0x000`–`0x6FF`).
    - `veh_probe_body.be` (body-ECU bit probe for finding frames without Techstream) MUST ship with `ARMED = false` and keep the RPM/speed gate; the linter enforces both.
-5. **Security & Secrets Hygiene:**
+6. **Security & Secrets Hygiene:**
    - Never commit WiCAN v6 App Tokens, custom Wi-Fi passwords, private BLE passkeys, keystores, or `.env` files.
    - Keep the in-app reminder banner active until the user confirms factory BLE PIN (`123456`) and AP password (`@meatpi#`) were replaced.
    - Always disconnect BLE shortly (~250 ms) after completing a command so WiCAN's shared 2.4 GHz radio returns to Wi-Fi/advertising.
      - **iOS walk-up exception:** while proximity is *enabled* on iPhone, `WicanIosProximityBridge` deliberately keeps an idle link (or a pending `connect`) to the WiCAN — it is the only background wake source iOS offers and the only way to prove the user left range. With proximity *disabled*, iOS releases the link ~250 ms after each command like everywhere else.
-6. **iOS Away Proof (`WicanIosProximityBridge.swift`):**
+7. **iOS Away Proof (`WicanIosProximityBridge.swift`):**
    - The guard arms ONLY when a pending connect completes `>= awayCooldownSeconds` after the last disconnect (phone was genuinely out of BLE range). Never arm from a timer, and never let a self-initiated disconnect count as "away" (they are always followed by an immediate re-connect).
    - Enabling proximity, changing the paired WiCAN, a normal (non-restoration) launch and a Bluetooth power cycle MUST restart the away clock.
    - Disabling proximity MUST be persisted natively (`ProximityCoordinator` sends `enabled: false` via `configureProximity`) so CoreBluetooth State Restoration cannot silently re-arm it.
    - `UnlockCarSafelyIntent` MUST require device authentication (`authenticationPolicy = .requiresAuthentication` on iOS 17+, `isProtectedDataAvailable` guard on iOS 16).
-7. **Android Scan Budget (`proximity_foreground_service.dart`):** Android 7+ silently drops scans from apps that call `startScan` more than 5 times per 30 s. Keep ONE long-running FFF0-filtered scan (`continuousUpdates: true`) sampled every 2 s, restart it at most once per 8 s, and never feed the engine samples while our own GATT link is open (WiCAN stops advertising while connected).
+8. **Android Scan Budget (`proximity_foreground_service.dart`):** Android 7+ silently drops scans from apps that call `startScan` more than 5 times per 30 s. Keep ONE long-running FFF0-filtered scan (`continuousUpdates: true`) sampled every 2 s, restart it at most once per 8 s, and never feed the engine samples while our own GATT link is open (WiCAN stops advertising while connected).
 
 ---
 
@@ -87,6 +91,7 @@ wican-auto-key/
 ├── SAFETY_AND_CALIBRATION.md                # Driveway test, OEM alarm check & purse calibration
 ├── berry_scripts/
 │   ├── README.md                            # WiCAN PRO v6 settings & Berry install guide
+│   ├── <pack>/vehicle.json                  # Capability manifest + veh_info.be in every pack
 │   ├── toyota_2015_main_body/                     # 2015 Corolla 0x750 scripts (with OBD RPM/speed interlocks)
 │   └── honda_2025_cgw/                          # 2025 Pilot contract templates & CGW/B-CAN notes
 ├── .github/workflows/ci.yml                 # Automated Berry linter + Flutter analyze & test CI
@@ -109,6 +114,8 @@ wican-auto-key/
 │   │   ├── protocol/wican_ble_http.dart     # Protocol v2 codec + cross-platform BLE client
 │   │   ├── services/
 │   │   │   ├── storage_service.dart
+│   │   │   ├── capability_enforcement.dart  # Pure gates: script/walk-up/quick-control/panic rules
+│   │   │   ├── capability_service.dart      # Loads bundled assets/packs manifests
 │   │   │   ├── proximity_engine.dart        # Pure-Dart deterministic safety state machine
 │   │   │   ├── walk_away_relock.dart        # Pure-Dart relock-after-unlock watcher
 │   │   │   ├── proximity_foreground_service.dart # Android connectedDevice FGS
@@ -126,6 +133,8 @@ wican-auto-key/
 │       ├── vehicle_silhouette_widget_test.dart
 │       └── wican_ble_framing_test.dart
 └── tools/
+    ├── sync_pack_manifests.py               # Copies berry_scripts/*/vehicle.json -> flutter_app/assets/packs/
+    ├── test_verify_berry_scripts.py         # Linter unit tests (fixture packs that must fail)
     ├── verify_berry_scripts.py              # Static safety & contract linter for Berry scripts
     ├── ble_ping_test.py                     # Laptop Python Bleak tester for WiCAN HTTP-over-BLE
     └── init_repo.sh                 # Git init + Flutter scaffold + tests + gh private push
@@ -138,7 +147,7 @@ wican-auto-key/
 Run these checks before committing any change:
 
 ```bash
-# 1. Berry script safety & contract linter (checks 7-script contract, 10s budget, OBD interlocks)
+# 1. Berry script safety & contract linter (checks per-pack vehicle.json manifests, 9-script contract incl. veh_info, 10s budget, OBD interlocks)
 python3 tools/verify_berry_scripts.py
 
 # 2. Flutter analyze + full Dart test suite (6 test files covering safety engine, coordinator, storage, framing, widgets)
@@ -191,7 +200,7 @@ python3 tools/ble_ping_test.py --run-script veh_lights
 
 ## 9. Offline Preparation & First-Time Garage Setup Automation Tools (`v0.6.0+`)
 
-- **`tools/provision_wican.py`**: Runs `verify_berry_scripts.py`, backs up WiCAN PRO state into gitignored `secrets/`, uploads all 8 `veh_*.be` scripts using WiCAN v6 Bearer App Token / Basic auth, and verifies installation.
+- **`tools/provision_wican.py`**: Runs `verify_berry_scripts.py`, backs up WiCAN PRO state into gitignored `secrets/`, uploads all `veh_*.be` scripts using WiCAN v6 Bearer App Token / Basic auth, and verifies installation.
 - **`tools/mock_wican_server.py`**: Zero-dependency local mock of WiCAN PRO `6.0.0-beta.19` HTTP API for offline end-to-end testing without hardware.
 - **`tools/parse_techstream_log.py`**: Parses Toyota Techstream J2534 (`00 00 07 50 ...`) and WiCAN CAN Monitor logs into verified `can_tx(0x750, false, ...)` Berry lines (`--self-test` verified in CI).
 - **`SETUP_RUNBOOK.md`**: Step-by-step 20-minute arrival guide from firmware flash to purse calibration.

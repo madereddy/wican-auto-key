@@ -56,3 +56,7 @@ Out of the box several of these are off, and the scripts then silently do nothin
 ## Runtime budget
 
 `tools/verify_berry_scripts.py` estimates worst-case runtime, assuming each `uds()` query times out after 1 s (the normal parked case). `veh_unlock_safe` is about 8.35 s against the 8.5 s limit, so `LIGHTS_HOLD_MS` is 4000. Once step 1 shows the real `uds()` timeout, `UDS_TIMEOUT_MS` in the linter can be tightened and the lights hold lengthened.
+
+## Capability manifest
+
+`vehicle.json` lists every script as `unverified` until a driveway test on a real car sets it to `verified` (with `verified_by`/`verified_on`). The app only allows walk-up unlock for `unverified` scripts after the owner confirms the driveway test. Run `python3 tools/sync_pack_manifests.py` after editing it.

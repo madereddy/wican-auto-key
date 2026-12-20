@@ -7,11 +7,14 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
 import '../../models/vehicle_profile.dart';
 import '../../protocol/wican_ble_http.dart';
+import '../../services/capability_enforcement.dart';
 
 /// Dedicated Walk-Up Safety & Purse RSSI Calibration sheet (Android + iOS).
 Future<void> showSafetyProximitySheet({
   required BuildContext context,
   required VehicleProfile vehicle,
+  required WalkUpGate walkUpGate,
+  required VoidCallback onConfirmDrivewayTest,
   required ValueChanged<ProximityConfig> onSaveConfig,
   required VoidCallback onForceArmTest,
 }) {
@@ -20,6 +23,8 @@ Future<void> showSafetyProximitySheet({
     isScrollControlled: true,
     builder: (ctx) => _SafetyProximityContent(
       vehicle: vehicle,
+      walkUpGate: walkUpGate,
+      onConfirmDrivewayTest: onConfirmDrivewayTest,
       onSaveConfig: onSaveConfig,
       onForceArmTest: onForceArmTest,
     ),
@@ -28,11 +33,15 @@ Future<void> showSafetyProximitySheet({
 
 class _SafetyProximityContent extends StatefulWidget {
   final VehicleProfile vehicle;
+  final WalkUpGate walkUpGate;
+  final VoidCallback onConfirmDrivewayTest;
   final ValueChanged<ProximityConfig> onSaveConfig;
   final VoidCallback onForceArmTest;
 
   const _SafetyProximityContent({
     required this.vehicle,
+    required this.walkUpGate,
+    required this.onConfirmDrivewayTest,
     required this.onSaveConfig,
     required this.onForceArmTest,
   });
@@ -47,11 +56,13 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
   bool _calibrating = false;
   int? _liveRssi;
   bool _ignoringBatteryOpt = true;
+  late WalkUpGate _gate;
 
   @override
   void initState() {
     super.initState();
     _cfg = widget.vehicle.proximity;
+    _gate = widget.walkUpGate;
     if (Platform.isAndroid) {
       _checkBatteryOpt();
     }
@@ -167,20 +178,58 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
               ),
             ),
 
+          if (!_gate.allowed)
+            Container(
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color.fromRGBO(245, 158, 11, 0.14),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color.fromRGBO(245, 158, 11, 0.4)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _gate.reason,
+                    style: const TextStyle(fontSize: 12, color: Color(0xFFFCD34D)),
+                  ),
+                  if (_gate.needsDrivewayConfirmation)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: () {
+                          widget.onConfirmDrivewayTest();
+                          setState(() => _gate = const WalkUpGate(WalkUpDecision.allowed));
+                        },
+                        child: const Text('I completed the driveway test'),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Enable Walk-Up Auto-Unlock',
                 style: TextStyle(fontWeight: FontWeight.w600)),
             subtitle: Text(
-              _cfg.enabled
+              !_gate.allowed
+                  ? (_cfg.enabled ? 'Paused — see above' : 'Unavailable — see above')
+                  : _cfg.enabled
                   ? (Platform.isIOS
                       ? 'iOS CoreBluetooth State Restoration active (${_cfg.unlockScriptName})'
                       : 'Android Foreground BLE guard active (${_cfg.unlockScriptName})')
                   : 'Off — manual remote buttons only',
               style: const TextStyle(fontSize: 12, color: Colors.white54),
             ),
-            value: _cfg.enabled,
-            onChanged: paired ? (v) => _update(_cfg.copyWith(enabled: v)) : null,
+            value: _cfg.enabled && _gate.allowed,
+            // When blocked the switch can only be turned OFF (clears a paused intent).
+            onChanged: !paired
+                ? null
+                : _gate.allowed
+                    ? (v) => _update(_cfg.copyWith(enabled: v))
+                    : (_cfg.enabled ? (v) => _update(_cfg.copyWith(enabled: false)) : null),
           ),
 
           if (Platform.isAndroid && !_ignoringBatteryOpt) ...[
@@ -389,7 +438,7 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
             ),
 
           const SizedBox(height: 14),
-          if (_cfg.enabled)
+          if (_cfg.enabled && _gate.allowed)
             OutlinedButton.icon(
               onPressed: () {
                 widget.onForceArmTest();

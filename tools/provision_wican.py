@@ -2,7 +2,7 @@
 """
 One-command WiCAN PRO v6 provisioning, backup, and Berry script deployer.
 
-Saves you from manually copy-pasting all 8 Berry scripts when you get home:
+Saves you from manually copy-pasting all Berry scripts when you get home:
 - Runs the Berry static safety linter before touching the device.
 - Backs up existing WiCAN PRO info, AutoPID config, and scripts into `secrets/`.
 - Compiles (POST /api/scripts/check) and uploads all `veh_*.be` scripts for the chosen vehicle (`toyota_2015_main_body`, `honda_2015_micu`, `honda_2025_cgw`, or `toyota_2025_tnga`).

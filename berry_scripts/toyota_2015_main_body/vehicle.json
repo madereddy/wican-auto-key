@@ -1,0 +1,97 @@
+{
+  "schema": 1,
+  "pack": "toyota_2015_main_body",
+  "contract_version": 1,
+  "display_name": "Toyota Main Body ECU 0x750 (2012-2017)",
+  "vehicles": [
+    {
+      "make": "Toyota",
+      "model": "Corolla",
+      "years": "2014-2016"
+    },
+    {
+      "make": "Toyota",
+      "model": "Camry",
+      "years": "2012-2017"
+    },
+    {
+      "make": "Toyota",
+      "model": "RAV4",
+      "years": "2013-2018"
+    }
+  ],
+  "support_tier": "full",
+  "allowed_can_tx_ids": [
+    "0x750"
+  ],
+  "interlocked_scripts": [
+    "veh_unlock_safe",
+    "veh_trunk",
+    "veh_probe_body"
+  ],
+  "capabilities": {
+    "veh_lock": {
+      "status": "unverified",
+      "notes": "Frame 30 11 00 80 is community-known for this platform; not yet confirmed on the car.",
+      "verified_by": null,
+      "verified_on": null,
+      "firmware": null
+    },
+    "veh_unlock": {
+      "status": "unverified",
+      "notes": "Frame 30 11 00 40 is community-known for this platform; not yet confirmed on the car. Car-asleep wake-up behaviour unknown.",
+      "verified_by": null,
+      "verified_on": null,
+      "firmware": null
+    },
+    "veh_unlock_safe": {
+      "status": "unverified",
+      "notes": "Unlocks ALL doors until the driver-door-only frame is captured (veh_probe_body, README step 8). OBD RPM/speed interlock fails closed. OEM alarm behaviour when unlocking over 0x750 while armed is unknown (SAFETY_AND_CALIBRATION.md Phase 2).",
+      "verified_by": null,
+      "verified_on": null,
+      "firmware": null
+    },
+    "veh_trunk": {
+      "status": "unverified",
+      "notes": "Trunk frame (30 11 00 00 80) is an unverified guess; interlocked on RPM/speed.",
+      "verified_by": null,
+      "verified_on": null,
+      "firmware": null
+    },
+    "veh_lights": {
+      "status": "unverified",
+      "notes": "Headlight active-test frames (30 15 ...) are unverified guesses; how long the ECU holds them is unknown.",
+      "verified_by": null,
+      "verified_on": null,
+      "firmware": null
+    },
+    "veh_horn": {
+      "status": "unverified",
+      "notes": "Horn active-test frames (30 06 ...) are unverified guesses.",
+      "verified_by": null,
+      "verified_on": null,
+      "firmware": null
+    },
+    "veh_panic": {
+      "status": "unverified",
+      "notes": "Horn + headlight cycles use unverified frames; ends with everything OFF within the runtime budget.",
+      "verified_by": null,
+      "verified_on": null,
+      "firmware": null
+    },
+    "veh_health_check": {
+      "status": "unverified",
+      "notes": "Read-only standard OBD-II Mode 03/07 over 0x7E0/0x7E8; not yet run on the car.",
+      "verified_by": null,
+      "verified_on": null,
+      "firmware": null
+    },
+    "veh_info": {
+      "status": "unverified",
+      "notes": "Read-only identity script; not yet run on a real WiCAN.",
+      "verified_by": null,
+      "verified_on": null,
+      "firmware": null
+    }
+  }
+}
