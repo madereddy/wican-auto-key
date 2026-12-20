@@ -151,6 +151,7 @@ wican-auto-key/
     ├── new_pack.py                          # Creates a pack from _template/ (+ test_new_pack.py)
     ├── sync_pack_manifests.py               # Copies berry_scripts/*/vehicle.json -> flutter_app/assets/packs/
     ├── parse_hds_log.py                     # Honda 29-bit i-HDS / CAN Monitor capture parser (+ --self-test)
+    ├── gen_bringup_fixtures.py              # Real probe output -> flutter_app/test/fixtures (--check in CI)
     ├── test_verify_berry_scripts.py         # Linter unit tests (fixture packs that must fail)
     ├── verify_berry_scripts.py              # Static safety & contract linter for Berry scripts
     ├── ble_ping_test.py                     # Laptop Python Bleak tester for WiCAN HTTP-over-BLE
@@ -252,3 +253,12 @@ python3 tools/ble_ping_test.py --run-script veh_lights
 
 - `wak1:` + base64url(gzip(JSON)) payload, also as `wicanautokey://import?p=…` deep link (Android intent-filter; iOS `CFBundleURLTypes` in `Info.plist.snippet.xml`; handled via `app_links` in the dashboard).
 - MUST NEVER include `bleDeviceId`, `bleDeviceName`, `lastRssi`, `lastVoltage`, `securityHardened` or any secret. Import ALWAYS forces `proximity.enabled = false`, clamps thresholds (>= 3 confirm samples, >= 60 s cooldown), validates script names as `veh_*`, and always goes through the preview/confirm dialog (never auto-import). No camera-scanning plugin (ML Kit is proprietary) — rely on the system camera + deep link. Covered by `test/vehicle_share_test.dart`.
+
+## 13. Bring-Up Wizard (`lib/services/bringup/`, `lib/ui/screens/bringup_wizard_screen.dart`)
+
+- Home → Adapter → **Bring-Up Checklist**: the pack README's first-time-at-the-car steps, in order, per car. `bringupPlanFor(pack)` (pure Dart) holds the steps and the rules that read each probe's output; `BringupSession` (saved per vehicle id via `StorageService`) holds results, observations and notes; `buildBringupReport` makes the markdown report (copy / share). Keep plans in step with `berry_scripts/<pack>/README.md`.
+- **Safety:** a step's condition (e.g. "Engine idling in Park") must be confirmed before EVERY run and is never remembered; once a `stopOnFail` step fails (interlock check, alarm, idling RPM/12 V), every later `actuates` step is locked. A yes/no "No" always fails a step, and never upgrades a failed rule. A step that runs an actuation contract script MUST be `actuates: true` with a condition (tested against the repo's scripts).
+- **Gating:** wizard runs go through `gateBringupScript`: read-only probes named by the plan (`readOnlyProbe: true`, e.g. `veh_probe_obd`) may run on a telemetry-only pack ONLY after `veh_info` matched; everything else gets the normal `gateScript`. The identity step refreshes the cached `PackIdentity` like the automatic check; lock/unlock steps record the lock state like any other run. BLE link released ~250 ms after each run.
+- **Report privacy:** the report never includes `bleDeviceId`, `bleDeviceName`, RSSI or secrets.
+- **Fixtures:** `test/fixtures/bringup_probe_outputs.json` is the REAL output of the pack scripts in the Berry simulator (`tools/gen_bringup_fixtures.py`; CI `--check`). When a probe's log text changes, regenerate it and fix the rule, never hand-edit the fixture.
+

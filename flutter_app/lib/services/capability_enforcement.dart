@@ -40,6 +40,30 @@ String identityMismatchMessage(VehicleCapabilities caps, PackIdentity id) =>
 /// * `unverified` -> allowed with an "unverified on this car" hint
 /// * scripts outside the contract (probe scripts) are allowed only on a known,
 ///   non-telemetry-only pack with a matching identity.
+/// Like [gateScript], for the bring-up wizard. A read-only probe that the
+/// pack's bring-up plan names ([readOnlyProbes], e.g. `veh_probe_obd`) may also
+/// run on a telemetry-only pack, but only once `veh_info` has confirmed this
+/// WiCAN carries this pack: the probe name alone proves nothing about what a
+/// different pack's script of the same name would do.
+ScriptGate gateBringupScript(
+  String script,
+  VehicleCapabilities caps,
+  PackIdentity identity, {
+  Set<String> readOnlyProbes = const {},
+}) {
+  if (readOnlyProbes.contains(script) && !caps.isContractScript(script)) {
+    if (caps.isFallback) return gateScript(script, caps, identity);
+    if (identity.state != PackIdentityState.match) {
+      return const ScriptGate(
+        ScriptAccess.blocked,
+        'Run the identity check (veh_info) first: probes only run once this WiCAN is confirmed to carry this car\'s scripts.',
+      );
+    }
+    return const ScriptGate(ScriptAccess.available);
+  }
+  return gateScript(script, caps, identity);
+}
+
 ScriptGate gateScript(String script, VehicleCapabilities caps, PackIdentity identity) {
   final readOnly = kReadOnlyScripts.contains(script);
   if (identity.isMismatch && !readOnly) {

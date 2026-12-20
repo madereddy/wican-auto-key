@@ -17,6 +17,7 @@ import '../../models/vehicle_profile.dart';
 import '../../protocol/wican_ble_http.dart';
 import '../../services/accel_timer.dart';
 import '../../services/alert_notifier.dart';
+import '../../services/bringup/bringup_plan.dart';
 import '../../services/capability_enforcement.dart';
 import '../../services/capability_service.dart';
 import '../../services/engine_mode_detector.dart';
@@ -34,6 +35,7 @@ import '../sheets/safety_proximity_sheet.dart';
 import '../sheets/vehicle_share_sheet.dart';
 import '../sheets/vehicle_switcher_sheet.dart';
 import '../tabs/drive_cockpit_tab.dart';
+import 'bringup_wizard_screen.dart';
 import '../tabs/sensors_matrix_tab.dart';
 import '../theme/app_theme.dart';
 import '../widgets/ambient_backdrop.dart';
@@ -889,6 +891,99 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     );
   }
 
+  // ------------------------------------------------------------ bring-up --
+
+  Future<void> _openBringupWizard() async {
+    final vehicle = _vehicle;
+    final plan = bringupPlanFor(vehicle.berryPack);
+    final session = await _storage.loadBringupSession(vehicle.id, plan.packId);
+    if (!mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => BringupWizardScreen(
+        vehicleName: vehicle.name,
+        plan: plan,
+        initialSession: session,
+        runScript: (name, {required readOnlyProbe}) =>
+            _runScriptForBringup(name, readOnlyProbe ? plan.readOnlyProbeScripts : const {}),
+        readBattery: _readBatteryForBringup,
+        onSessionChanged: (s) => unawaited(_storage.saveBringupSession(s)),
+      ),
+    ));
+  }
+
+  /// Opens the BLE link for one bring-up action, runs [body], and releases the
+  /// link and the telemetry poll the same way [_runBerryScript] does.
+  Future<T> _withBringupLink<T>(Future<T> Function() body, T Function(String reason) notRun) async {
+    if (_busy) return notRun('Another command is running. Try again in a moment.');
+    if (_vehicle.bleDeviceId == null) {
+      return notRun('Pair the WiCAN PRO first (WiCAN Adapter & Diagnostics).');
+    }
+    if (!_isCurrentVehicleConnected && !await _ensurePermissions()) {
+      return notRun('Bluetooth permission is needed.');
+    }
+    final wasPolling = _telemetry.isPolling && !_telemetry.isSimulating;
+    if (wasPolling) _telemetry.stop();
+    setState(() => _busy = true);
+    try {
+      if (!_isCurrentVehicleConnected) {
+        await _client.connect(BluetoothDevice.fromId(_vehicle.bleDeviceId!));
+      }
+      return await body();
+    } finally {
+      if (_autoDisconnect && _client.isConnected) {
+        await Future.delayed(const Duration(milliseconds: 250));
+        await _client.disconnect();
+      }
+      if (mounted) setState(() => _busy = false);
+      if (wasPolling && _isCurrentVehicleConnected) _syncTelemetryAndWakelock();
+    }
+  }
+
+  Future<BringupRunOutcome> _runScriptForBringup(String name, Set<String> readOnlyProbes) {
+    return _withBringupLink<BringupRunOutcome>(() async {
+      if (name != 'veh_info' && _vehicle.packIdentity.needsCheck(DateTime.now())) {
+        await _ensurePackIdentity();
+      }
+      final gate = gateBringupScript(name, _caps, _vehicle.packIdentity, readOnlyProbes: readOnlyProbes);
+      if (!gate.allowed) return BringupRunOutcome(notRunReason: gate.reason);
+
+      final res = await _client.runBerryScript(name);
+      _appendLog('Bring-up: $name HTTP ${res.statusCode} (${res.latency.inMilliseconds} ms)');
+      final pack = _vehicle.berryPack;
+      if (name == 'veh_info' && pack != null && !_caps.isFallback) {
+        // The identity step also refreshes the cached identity (and pauses
+        // walk-up on a mismatch), exactly like the automatic check.
+        final verdict = PackIdentity.evaluate(
+          statusCode: res.statusCode,
+          body: res.bodyText,
+          expectedPack: pack,
+          expectedContract: _caps.contractVersion,
+        );
+        if (verdict.state != PackIdentityState.unknown) {
+          _replaceCurrentVehicle(_vehicle.copyWith(packIdentity: verdict));
+          await _syncProximity();
+        }
+      }
+      if (res.isOk) {
+        final locked = _lockedStateAfter(name);
+        if (locked != null) {
+          _recordLockCommand(locked);
+          unawaited(_coordinator.notifyLockCommanded(locked: locked, vehicleId: _vehicle.id));
+        }
+      }
+      return BringupRunOutcome(httpStatus: res.statusCode, output: scriptOutputOf(res.bodyText));
+    }, (reason) => BringupRunOutcome(notRunReason: reason));
+  }
+
+  Future<({double? volts, String? notRunReason})> _readBatteryForBringup() {
+    return _withBringupLink<({double? volts, String? notRunReason})>(() async {
+      final v = await _client.readBatteryVoltage();
+      if (v != null && mounted) setState(() => _vehicle.lastVoltage = v);
+      return (volts: v, notRunReason: null);
+    }, (reason) => (volts: null, notRunReason: reason));
+  }
+
+
   Future<void> _openScriptsSheet() async {
     if (_isCurrentVehicleConnected) await _fetchScripts();
     if (!mounted) return;
@@ -1552,6 +1647,12 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
                 onPressed: _openDiagnosticsSheet,
                 icon: const Icon(Icons.terminal_rounded, size: 18, color: Colors.white38),
               ),
+            ),
+            MenuRow(
+              icon: Icons.checklist_rounded,
+              title: 'Bring-Up Checklist',
+              subtitle: 'First time at the car: run each probe in order, then share one report',
+              onTap: _openBringupWizard,
             ),
             MenuRow(
               icon: Icons.tune_rounded,
