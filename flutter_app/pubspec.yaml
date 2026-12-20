@@ -24,3 +24,6 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    # Optional licensed real-vehicle .glb models; see assets/models/README.md.
+    - assets/models/

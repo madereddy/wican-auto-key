@@ -202,3 +202,14 @@ python3 tools/ble_ping_test.py --run-script veh_lights
 - **`home_assistant/dashboards/wican_vehicles_lovelace.yaml`**: Built-in Lovelace card (no custom frontend plugins required).
 - **Vehicle Editing & Paint Colors**: `showVehicleEditorDialog()` in `vehicle_switcher_sheet.dart` edits name, subtitle, body style, trunk label, and 6 metallic paint finishes while preserving `bleDeviceId`, `proximity`, and `securityHardened` invariants (covered by `vehicle_switcher_widget_test.dart`).
 - **CI Verification**: `tools/verify_ha_yaml.py` validates all HA YAML files on every push in `.github/workflows/ci.yml`.
+
+---
+
+## 11. Tesla / Rivian Visual System & 3D Vehicles (`v0.8.0+`)
+
+- **Design tokens:** `lib/ui/theme/app_theme.dart` (`AppColors`, `AppRadii`, `glassCardDecoration`, `buildAppTheme()`). Sheets inherit their surface/shape from the theme — don't hard-code sheet colours again.
+- **Home:** `AmbientBackdrop` (time-of-day sky, status-tinted horizon glow), parallax multi-vehicle `PageView`, Rivian-style status rail (`StatusCard`: Doors / 12V / Walk-Up / Signal / Engine), grouped `MenuGroup` rows, floating `StatusToastPill` (auto-hides after 4 s).
+- **Lock state is "last command sent", never a sensor:** `_lockedState` only changes after a successful `veh_lock` / `veh_unlock` / `veh_unlock_safe`. Don't present it as door feedback.
+- **Hold-to-confirm:** `HoldActionButton` fires `requireLongPress` actions (trunk, panic) only when the ring completes (~0.9 s); an early release sends nothing. Don't wrap quick controls in an ancestor `onLongPress` (it would win the gesture arena and cancel the hold).
+- **3D vehicles (`lib/ui/widgets/car3d/`):** dependency-free software renderer (`Canvas.drawVertices`, depth-sorted, Gouraud-shaded). `CarShape.catalog` holds one procedurally lofted shape per built-in template, built from published exterior dimensions (simplified studio models, not OEM CAD); `CarShape.forVehicle()` falls back by name, then body style. Each shape also carries styling cues (`GrilleStyle`, Honda `chromeWing`, `roofRails`, `archCladding`) plus mirrors and a plate recess. `CarShowroomScreen` provides orbit/pinch/turntable, light preview and paint apply. Covered by `test/car3d_test.dart`.
+- **Real licensed models (optional):** drop a `.glb` into `flutter_app/assets/models/` and register it in `models.json` (see that folder's README). `gltf_loader.dart` (pure Dart, glTF 2.0 binary; no textures/Draco) orients, grounds, scales to the template's real length, maps material names to paint/glass/tire/chrome/lights, and decimates to `maxTriangles`. `CarModelRepository` + `VehicleCar3D` fall back to the procedural model when a file is missing or broken. Always fill `attribution`/`license` (shown in the showroom) and never commit a model whose license forbids redistribution. Covered by `test/gltf_loader_test.dart`.

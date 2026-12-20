@@ -48,11 +48,7 @@ Future<void> showVehicleSwitcherSheet({
 }) {
   return showModalBottomSheet<void>(
     context: context,
-    backgroundColor: const Color(0xFF141518),
     isScrollControlled: true,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-    ),
     builder: (ctx) => SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
@@ -254,7 +250,6 @@ Future<void> showVehicleEditorDialog({
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setDialogState) => AlertDialog(
-        backgroundColor: const Color(0xFF141518),
         title: Text(isEdit ? 'Edit ${existing.name}' : 'Add Vehicle'),
         content: SingleChildScrollView(
           child: Column(
@@ -410,11 +405,7 @@ Future<void> showVehicleTemplatePickerSheet({
 }) {
   return showModalBottomSheet<void>(
     context: context,
-    backgroundColor: const Color(0xFF141518),
     isScrollControlled: true,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-    ),
     builder: (ctx) => DraggableScrollableSheet(
       expand: false,
       initialChildSize: 0.72,

@@ -6,6 +6,7 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
 import 'services/proximity_foreground_service.dart';
 import 'ui/screens/vehicle_dashboard_screen.dart';
+import 'ui/theme/app_theme.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -28,15 +29,7 @@ class WicanAutoKeyApp extends StatelessWidget {
     return MaterialApp(
       title: 'WiCAN Auto-Key',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData.dark(useMaterial3: true).copyWith(
-        scaffoldBackgroundColor: const Color(0xFF000000),
-        colorScheme: const ColorScheme.dark(
-          primary: Colors.white,
-          secondary: Color(0xFF38BDF8),
-          surface: Color(0xFF141518),
-        ),
-        dividerColor: const Color(0xFF23252A),
-      ),
+      theme: buildAppTheme(),
       home: const VehicleDashboardScreen(),
     );
   }
