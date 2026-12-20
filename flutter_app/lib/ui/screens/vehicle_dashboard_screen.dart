@@ -121,9 +121,6 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         v.packIdentity,
       );
 
-  Future<bool> _startOrUpdateProximity(VehicleProfile v) =>
-      _coordinator.startOrUpdate(_effective(v));
-
   bool get _isCurrentVehicleConnected =>
       _client.isConnected &&
       (_vehicle.bleDeviceId == null ||
@@ -190,6 +187,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     setState(() => _vehicles.add(v));
     await _storage.saveVehicles(_vehicles);
     await _switchVehicle(_vehicles.length - 1);
+    await _syncProximity();
     _promptPairAfterImport(v);
   }
 
@@ -216,12 +214,20 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     if (_vehiclePageController.hasClients && idx != 0) {
       _vehiclePageController.jumpToPage(idx);
     }
-    // Always hand the coordinator the effective profile (also when walk-up is
-    // paused, so iOS persists `enabled: false` natively).
-    if (_vehicle.proximity.enabled && _vehicle.bleDeviceId != null) {
-      await _startOrUpdateProximity(_vehicle);
+    if (_vehicles.any((v) => v.proximity.enabled && v.bleDeviceId != null)) {
+      await _syncProximity();
     }
   }
+
+  /// Single entry point to the background walk-up guard: it watches EVERY
+  /// paired car, so always hand it the whole list. Each car goes through
+  /// [_effective] with its OWN pack capabilities + identity, so a car whose
+  /// gate is closed is sent with `enabled: false` (iOS still receives it so
+  /// the disable persists) while other cars keep being watched.
+  Future<bool> _syncProximity() => _coordinator.syncVehicles(
+        _vehicles.map(_effective).toList(),
+        selectedVehicleId: _vehicle.id,
+      );
 
   @override
   void dispose() {
@@ -309,17 +315,39 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
   void _onProximityEvent(Map<String, dynamic> data) {
     if (!mounted) return;
     final type = data['type'];
+    // Background events carry the car they are about; events without an id
+    // (e.g. "Bluetooth is OFF") apply to the selected car.
+    final vehicleId = data['vehicleId'] as String?;
+    final forSelected = vehicleId == null || vehicleId == _vehicle.id;
+    final eventIndex =
+        vehicleId == null ? -1 : _vehicles.indexWhere((v) => v.id == vehicleId);
+    final eventCarName = eventIndex >= 0 ? _vehicles[eventIndex].name : null;
+
     if (type == 'proximity_status') {
       final msg = data['message'] as String?;
       final rssi = data['rssi'] as int?;
       setState(() {
-        _proximityBanner = msg;
-        if (rssi != null) _vehicle.lastRssi = rssi;
+        if (forSelected) _proximityBanner = msg;
+        if (rssi != null) {
+          if (forSelected) {
+            _vehicle.lastRssi = rssi;
+          } else if (eventIndex >= 0) {
+            _vehicles[eventIndex].lastRssi = rssi;
+          }
+        }
       });
     } else if (type == 'script_triggered') {
       final summary = (data['summary'] as String?) ?? 'Auto-unlock executed';
       final ok = (data['ok'] as bool?) ?? true;
       final script = data['script'] as String?;
+      if (!forSelected) {
+        // Another paired car (not the one on screen) was handled in the
+        // background: name it, but leave the selected car's lock state alone.
+        final label = eventCarName ?? (data['vehicleName'] as String?) ?? 'Other car';
+        _appendLog('BG [$label]: $summary');
+        _setToast('$label: $summary', ok: ok);
+        return;
+      }
       _appendLog('BG: $summary');
       _setToast(summary, ok: ok);
       if (ok) {
@@ -506,6 +534,8 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         lastRssi: rssi,
       );
       _replaceCurrentVehicle(updated);
+      // A new WiCAN restarts that car's walk-up guard in away-cooldown.
+      await _syncProximity();
     } else if (rssi != null) {
       setState(() => _vehicle.lastRssi = rssi);
     }
@@ -564,7 +594,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     }
     _telemetry.resetSession();
     await _storage.saveSelectedIndex(index);
-    await _startOrUpdateProximity(_vehicle);
+    await _syncProximity();
   }
 
   Future<void> _refreshTelemetrySilent() async {
@@ -599,7 +629,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       final updated = _vehicle.copyWith(packIdentity: verdict);
       _replaceCurrentVehicle(updated);
       // A mismatch must pause walk-up immediately.
-      await _startOrUpdateProximity(updated);
+      await _syncProximity();
     } catch (e) {
       _appendLog('veh_info check failed: $e');
     }
@@ -678,7 +708,8 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         if (locked != null) {
           _recordLockCommand(locked);
           // Arms / cancels walk-away relock in the background guard.
-          unawaited(_coordinator.notifyLockCommanded(locked: locked));
+          unawaited(_coordinator.notifyLockCommanded(
+              locked: locked, vehicleId: _vehicle.id));
         }
         _triggerLightFlash();
         final keepAlive =
@@ -759,9 +790,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       onEditVehicle: (index, updated) async {
         setState(() => _vehicles[index] = updated);
         await _storage.saveVehicles(_vehicles);
-        if (index == _selectedIndex) {
-          await _startOrUpdateProximity(updated);
-        }
+        await _syncProximity();
       },
       onImported: _addImportedVehicle,
       onDeleteVehicle: (index) async {
@@ -774,7 +803,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         });
         await _storage.saveVehicles(_vehicles);
         await _storage.saveSelectedIndex(_selectedIndex);
-        await _startOrUpdateProximity(_vehicle);
+        await _syncProximity();
       },
     );
   }
@@ -829,7 +858,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
             proximity: _vehicle.proximity.copyWith(enabled: false),
           ),
         );
-        await _coordinator.stop();
+        await _syncProximity();
       },
     );
   }
@@ -842,7 +871,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       onConfirmDrivewayTest: () {
         final updated = _vehicle.copyWith(drivewayTestConfirmed: true);
         _replaceCurrentVehicle(updated);
-        unawaited(_startOrUpdateProximity(updated));
+        unawaited(_syncProximity());
       },
       onSaveConfig: (newCfg) async {
         if (newCfg.enabled) {
@@ -851,10 +880,10 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         }
         final updated = _vehicle.copyWith(proximity: newCfg);
         _replaceCurrentVehicle(updated);
-        await _startOrUpdateProximity(updated);
+        await _syncProximity();
       },
       onForceArmTest: () {
-        unawaited(_coordinator.forceArmForTesting());
+        unawaited(_coordinator.forceArmForTesting(vehicleId: _vehicle.id));
         _setToast('Walk-up guard armed for driveway test');
       },
     );
@@ -1336,7 +1365,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     if (ok != true || !mounted) return;
     final updated = _vehicle.copyWith(drivewayTestConfirmed: true);
     _replaceCurrentVehicle(updated);
-    await _startOrUpdateProximity(updated);
+    await _syncProximity();
     _setToast('Walk-up auto-unlock resumed');
   }
 

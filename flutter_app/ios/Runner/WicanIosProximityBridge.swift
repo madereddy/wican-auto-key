@@ -37,24 +37,36 @@ struct WicanNativeProximityConfig: Codable {
   var relockFadeDbm: Int { min(walkAwayLockRssiDbm ?? -78, unlockRssiDbm - 8) }
 }
 
-/// Native iOS CoreBluetooth walk-up guard with State Preservation & Restoration.
+fileprivate func wicanError(_ code: Int, _ message: String) -> NSError {
+  NSError(domain: "WicanAutoKey", code: code, userInfo: [NSLocalizedDescriptionKey: message])
+}
+
+/// Native iOS CoreBluetooth walk-up guard with State Preservation & Restoration,
+/// watching EVERY paired car that has proximity enabled.
 ///
 /// Why native Swift instead of pure-Dart scanning on iPhone: iOS suspends Dart
 /// isolates when locked, coalesces duplicate adverts in background scans, and
 /// does not run timers while the app is suspended. The only reliable background
 /// wake source is a CoreBluetooth event, so this bridge is built around one
-/// rule: **while proximity is enabled there is ALWAYS either a live link or a
-/// pending `connect(_:)` to the paired WiCAN PRO.** (Pending connects never time
-/// out on iOS and survive app termination via State Restoration.)
+/// rule: **while proximity is enabled for a car there is ALWAYS either a live
+/// link or a pending `connect(_:)` to that car's paired WiCAN PRO.** (Pending
+/// connects never time out on iOS and survive app termination via State
+/// Restoration; CoreBluetooth restores every outstanding peripheral.)
 ///
-/// Safety model (mirrors `ProximityEngine` in Dart):
+/// Structure: this class owns the single `CBCentralManager`, persistence, the
+/// shared UIKit background-task window (ref-counted) and notifications. All
+/// per-car state (link, HTTP queue, away proof, approach, relock watch) lives
+/// in one `WicanVehicleLink` per vehicle id, so cars never share an away clock,
+/// armed flag, RSSI window or relock watch. Everything runs on `queue`.
+///
+/// Safety model per car (mirrors `ProximityEngine` in Dart):
 /// - **Away proof:** A pending connect completes as soon as the WiCAN is in
 ///   range. So if a connect completes `awayCooldownSeconds` or more after the
 ///   last disconnect, the phone was genuinely out of BLE range for that long.
 ///   Only that arms the guard. Disconnects we cause ourselves are followed by an
 ///   immediate re-connect, so they can never fake an "away" period. Enabling
 ///   proximity, changing the paired WiCAN, a fresh (non-restoration) app launch
-///   and a Bluetooth power cycle all restart the away clock.
+///   and a Bluetooth power cycle all restart the away clock (per car).
 /// - **Near the car while not armed:** the link is held idle (no traffic) so the
 ///   phone notices when the user walks out of range (supervision timeout).
 /// - **Armed approach:** the link stays up and `readRSSI()` is sampled every
@@ -76,20 +88,34 @@ struct WicanNativeProximityConfig: Codable {
 ///   any source ends the watch. If the link drops first, a notification warns
 ///   that the car may still be unlocked.
 /// - **Lock me in:** after an unlock a notification offers a one-tap
-///   "Lock Me In" action (no device auth needed: locking is always safe).
+///   "Lock Me In" action (no device auth needed: locking is always safe). The
+///   notification's `userInfo["vehicleId"]` names the car the action targets.
+///
+/// Which car does an action without an explicit vehicle id target (App
+/// Intents / Action Button / Siri)? `resolveTargetLink`: the car with the
+/// freshest, strongest RSSI reading; else the only car with a live link; else
+/// (several live links) the selected car if live, else the most recently
+/// connected; else the selected car.
 final class WicanIosProximityBridge: NSObject {
   static let shared = WicanIosProximityBridge()
 
   static let restoreIdentifier = "com.local.wican.central.restore.v1"
+  /// Legacy single-vehicle keys (migrated once into the v2 keys below).
   static let defaultsConfigKey = "wican_native_active_vehicle_v1"
   static let defaultsArmedKey = "wican_native_armed_v1"
   static let defaultsLastDisconnectKey = "wican_native_last_disconnect_v1"
+  /// Multi-vehicle keys: JSON array of configs, selected id, and per-vehicle
+  /// away-proof state keyed by vehicle id.
+  static let defaultsVehiclesKey = "wican_native_vehicles_v2"
+  static let defaultsSelectedKey = "wican_native_selected_vehicle_v2"
+  static let defaultsArmedMapKey = "wican_native_armed_v2"
+  static let defaultsLastDisconnectMapKey = "wican_native_last_disconnect_v2"
   static let notifCategoryId = "WICAN_AUTO_KEY_ACTIONS"
   static let notifActionUnlock = "WICAN_ACTION_UNLOCK"
   static let notifActionPanic = "WICAN_ACTION_PANIC"
   static let notifCategoryLockMeIn = "WICAN_LOCK_ME_IN"
   static let notifActionLockMeIn = "WICAN_ACTION_LOCK_ME_IN"
-  static let lockMeInNotificationId = "wican_lock_me_in"
+  static let lockMeInNotificationPrefix = "wican_lock_me_in_"
   static let relockSessionSeconds: TimeInterval = 20
 
   // Tunables
@@ -100,35 +126,672 @@ final class WicanIosProximityBridge: NSObject {
   static let httpTimeoutSeconds: TimeInterval = 15
   static let idleReleaseDelay: TimeInterval = 0.25
   static let maxConsecutiveConnectFailures = 5
+  /// An RSSI reading older than this no longer counts as "strongest in range".
+  static let freshRssiSeconds: TimeInterval = 20
 
   var onEvent: (([String: Any]) -> Void)?
 
-  private var central: CBCentralManager!
-  private let queue = DispatchQueue(label: "com.local.wican.ble.queue")
-  private let codec = WicanBleFrameCodec()
-  private let defaults = UserDefaults.standard
+  var central: CBCentralManager!
+  let queue = DispatchQueue(label: "com.local.wican.ble.queue")
+  let defaults = UserDefaults.standard
 
-  private var activeConfig: WicanNativeVehicleConfig?
-  private var targetPeripheral: CBPeripheral?
-  private var httpOutChar: CBCharacteristic?
-  private var httpInChar: CBCharacteristic?
-  private var linkReady = false
-  private var scanningForTarget = false
-  private var consecutiveConnectFailures = 0
+  /// One link per paired vehicle id (queue only).
+  var links: [String: WicanVehicleLink] = [:]
+  var selectedVehicleId: String?
+  private var scanningForTargets = false
 
-  // Launch / radio bookkeeping for the away clock
+  // Launch / radio bookkeeping for the away clocks
   private var restoredThisLaunch = false
   private var sawFirstPowerOn = false
   private var radioWasInterrupted = false
 
+  // Shared UIKit background window, ref-counted across cars (queue only).
+  private var windowHolders = Set<String>()
+  private var backgroundTask: UIBackgroundTaskIdentifier = .invalid // main thread only
+
+  private override init() {
+    super.init()
+    loadPersistedConfig()
+    registerNotificationCategories()
+    central = CBCentralManager(
+      delegate: self,
+      queue: queue,
+      options: [
+        CBCentralManagerOptionRestoreIdentifierKey: Self.restoreIdentifier,
+        CBCentralManagerOptionShowPowerAlertKey: true,
+      ]
+    )
+  }
+
+  // MARK: - Persisted state
+
+  func isArmed(_ vehicleId: String) -> Bool {
+    let map = defaults.dictionary(forKey: Self.defaultsArmedMapKey) as? [String: Bool]
+    return map?[vehicleId] ?? false
+  }
+
+  func setArmed(_ vehicleId: String, _ value: Bool) {
+    var map = (defaults.dictionary(forKey: Self.defaultsArmedMapKey) as? [String: Bool]) ?? [:]
+    map[vehicleId] = value
+    defaults.set(map, forKey: Self.defaultsArmedMapKey)
+  }
+
+  func lastDisconnect(_ vehicleId: String) -> Date? {
+    let map = defaults.dictionary(forKey: Self.defaultsLastDisconnectMapKey) as? [String: Double]
+    if let t = map?[vehicleId], t > 0 {
+      return Date(timeIntervalSince1970: t)
+    }
+    return nil
+  }
+
+  func setLastDisconnect(_ vehicleId: String, _ date: Date?) {
+    var map = (defaults.dictionary(forKey: Self.defaultsLastDisconnectMapKey) as? [String: Double]) ?? [:]
+    if let d = date {
+      map[vehicleId] = d.timeIntervalSince1970
+    } else {
+      map.removeValue(forKey: vehicleId)
+    }
+    defaults.set(map, forKey: Self.defaultsLastDisconnectMapKey)
+  }
+
+  private func clearVehicleState(_ vehicleId: String) {
+    var armedMap = (defaults.dictionary(forKey: Self.defaultsArmedMapKey) as? [String: Bool]) ?? [:]
+    armedMap.removeValue(forKey: vehicleId)
+    defaults.set(armedMap, forKey: Self.defaultsArmedMapKey)
+    setLastDisconnect(vehicleId, nil)
+  }
+
+  private func loadPersistedConfig() {
+    var configs: [WicanNativeVehicleConfig] = []
+    var migrated = false
+    let decoder = JSONDecoder()
+
+    if let raw = defaults.string(forKey: Self.defaultsVehiclesKey),
+       let data = raw.data(using: .utf8),
+       let list = try? decoder.decode([WicanNativeVehicleConfig].self, from: data) {
+      configs = list
+    } else if let raw = defaults.string(forKey: Self.defaultsConfigKey),
+              let data = raw.data(using: .utf8),
+              let cfg = try? decoder.decode(WicanNativeVehicleConfig.self, from: data) {
+      // One-time migration of the single-vehicle build: carry the away-proof
+      // state across so an armed car stays armed and the clock is not lost.
+      configs = [cfg]
+      setArmed(cfg.id, defaults.bool(forKey: Self.defaultsArmedKey))
+      let legacyDisconnect = defaults.double(forKey: Self.defaultsLastDisconnectKey)
+      if legacyDisconnect > 0 {
+        setLastDisconnect(cfg.id, Date(timeIntervalSince1970: legacyDisconnect))
+      }
+      migrated = true
+    }
+
+    selectedVehicleId = defaults.string(forKey: Self.defaultsSelectedKey) ?? configs.first?.id
+    for cfg in configs {
+      links[cfg.id] = WicanVehicleLink(owner: self, config: cfg)
+    }
+
+    if migrated {
+      persistConfig()
+      defaults.removeObject(forKey: Self.defaultsConfigKey)
+      defaults.removeObject(forKey: Self.defaultsArmedKey)
+      defaults.removeObject(forKey: Self.defaultsLastDisconnectKey)
+    }
+  }
+
+  /// Persists every paired car's config (including `enabled: false`, so a
+  /// disable survives relaunch and state restoration) plus the selected id.
+  func persistConfig() {
+    // Stable order: keeps persisted JSON deterministic.
+    let configs = links.values.map { $0.config }.sorted { $0.id < $1.id }
+    if let data = try? JSONEncoder().encode(configs),
+       let raw = String(data: data, encoding: .utf8) {
+      defaults.set(raw, forKey: Self.defaultsVehiclesKey)
+    }
+    if let sel = selectedVehicleId {
+      defaults.set(sel, forKey: Self.defaultsSelectedKey)
+    } else {
+      defaults.removeObject(forKey: Self.defaultsSelectedKey)
+    }
+  }
+
+  // MARK: - Public API (AppDelegate MethodChannel, App Intents, notifications)
+
+  /// Configures every paired car. `vehiclesJson` is a JSON array; the legacy
+  /// single `vehicleJson` object is still accepted (it replaces the whole set).
+  func configure(vehiclesJson: String?, vehicleJson: String?, selectedVehicleId: String?) -> Bool {
+    let decoder = JSONDecoder()
+    let configs: [WicanNativeVehicleConfig]
+    if let raw = vehiclesJson,
+       let data = raw.data(using: .utf8),
+       let list = try? decoder.decode([WicanNativeVehicleConfig].self, from: data) {
+      configs = list
+    } else if let raw = vehicleJson,
+              let data = raw.data(using: .utf8),
+              let cfg = try? decoder.decode(WicanNativeVehicleConfig.self, from: data) {
+      configs = [cfg]
+    } else {
+      return false
+    }
+    queue.async {
+      self.applyConfigs(configs, selected: selectedVehicleId)
+    }
+    return true
+  }
+
+  private func applyConfigs(_ configs: [WicanNativeVehicleConfig], selected: String?) {
+    let incomingIds = Set(configs.map { $0.id })
+
+    // Cars that are no longer paired / listed.
+    for id in Array(links.keys) where !incomingIds.contains(id) {
+      removeLink(id)
+    }
+
+    if let sel = selected, incomingIds.contains(sel) {
+      selectedVehicleId = sel
+    } else if let current = selectedVehicleId, incomingIds.contains(current) {
+      // keep
+    } else {
+      selectedVehicleId = configs.first?.id
+    }
+
+    for cfg in configs {
+      if let link = links[cfg.id] {
+        link.apply(cfg, isNew: false)
+      } else {
+        let link = WicanVehicleLink(owner: self, config: cfg)
+        links[cfg.id] = link
+        link.apply(cfg, isNew: true)
+      }
+    }
+    persistConfig()
+    refreshDiscoveryScan()
+  }
+
+  private func removeLink(_ vehicleId: String) {
+    guard let link = links[vehicleId] else { return }
+    link.teardown()
+    links.removeValue(forKey: vehicleId)
+    clearVehicleState(vehicleId)
+    UNUserNotificationCenter.current().removeDeliveredNotifications(
+      withIdentifiers: [Self.lockMeInNotificationPrefix + vehicleId]
+    )
+  }
+
+  /// Disables walk-up proximity for every car and persists that, so it stays
+  /// off across relaunches and CoreBluetooth state restoration.
+  func stop() {
+    queue.async {
+      for link in Array(self.links.values) {
+        link.disableAndRelease()
+      }
+      self.persistConfig()
+      self.refreshDiscoveryScan()
+    }
+  }
+
+  /// Arms one car for driveway testing (default: the selected car).
+  func forceArmForTesting(vehicleId: String? = nil) {
+    queue.async {
+      let id = vehicleId ?? self.selectedVehicleId
+      guard let id = id, let link = self.links[id] else { return }
+      link.forceArm()
+    }
+  }
+
+  func currentStatus() -> [String: Any] {
+    return queue.sync {
+      var vehicles: [[String: Any]] = []
+      for link in links.values.sorted(by: { $0.vehicleId < $1.vehicleId }) {
+        vehicles.append([
+          "vehicleId": link.vehicleId,
+          "vehicleName": link.config.name,
+          "enabled": link.config.proximity.enabled,
+          "bleDeviceId": link.config.bleDeviceId ?? "",
+          "armedAway": link.isArmedNow,
+          "approaching": link.approachActive,
+          "linkReady": link.linkReady,
+        ])
+      }
+      var result: [String: Any] = [
+        "platform": "ios",
+        "armedAway": links.values.contains { $0.isArmedNow },
+        "approaching": links.values.contains { $0.approachActive },
+        "linkReady": links.values.contains { $0.linkReady },
+        "bluetoothState": central?.state.rawValue ?? 0,
+        "vehicles": vehicles,
+      ]
+      if let sel = selectedVehicleId {
+        result["selectedVehicleId"] = sel
+        if let cfg = links[sel]?.config {
+          result["vehicleName"] = cfg.name
+          result["enabled"] = cfg.proximity.enabled
+          result["bleDeviceId"] = cfg.bleDeviceId ?? ""
+        }
+      }
+      return result
+    }
+  }
+
+  /// Picks the car an action without an explicit vehicle id should target.
+  /// See the class docs for the order. Runs on `queue`.
+  func resolveTargetLink() -> WicanVehicleLink? {
+    let candidates = links.values.filter { $0.config.bleDeviceId != nil }
+    let now = Date()
+
+    // 1. Freshest strongest RSSI (an approach / relock read in the last 20 s).
+    var best: WicanVehicleLink?
+    var bestRssi = Int.min
+    for l in candidates where l.linkReady {
+      if let t = l.lastRssiAt, let r = l.lastRssi,
+         now.timeIntervalSince(t) < Self.freshRssiSeconds, r > bestRssi {
+        best = l
+        bestRssi = r
+      }
+    }
+    if let b = best { return b }
+
+    // 2. Live links only.
+    let ready = candidates.filter { $0.linkReady }
+    if ready.count == 1 { return ready[0] }
+    if ready.count > 1 {
+      if let sel = selectedVehicleId, let l = ready.first(where: { $0.vehicleId == sel }) {
+        return l
+      }
+      return ready.max { a, b in
+        (a.lastConnectedAt ?? Date.distantPast) < (b.lastConnectedAt ?? Date.distantPast)
+      }
+    }
+
+    // 3. Selected car, else any paired car.
+    if let sel = selectedVehicleId, let l = links[sel], l.config.bleDeviceId != nil { return l }
+    return candidates.first
+  }
+
+  /// One-shot native Berry script execution (App Intents, Lock Screen,
+  /// notification actions). `vehicleId` nil = best guess (`resolveTargetLink`).
+  /// Always completes: success, HTTP error, interlock block, or a connect /
+  /// request timeout.
+  func runScriptOneShot(
+    scriptName: String,
+    checkVoltage: Bool = false,
+    vehicleId: String? = nil,
+    completion: @escaping (Result<(Int, String), Error>) -> Void
+  ) {
+    queue.async {
+      let target: WicanVehicleLink?
+      if let id = vehicleId {
+        // An explicit car that is no longer paired must never fall back to another car.
+        target = self.links[id]
+      } else {
+        target = self.resolveTargetLink()
+      }
+      guard let link = target, link.config.bleDeviceId != nil else {
+        completion(.failure(wicanError(1, "No paired WiCAN PRO found. Open WiCAN Auto-Key to pair your car first.")))
+        return
+      }
+      switch self.central.state {
+      case .poweredOff:
+        completion(.failure(wicanError(5, "Bluetooth is off.")))
+        return
+      case .unauthorized:
+        completion(.failure(wicanError(6, "Bluetooth permission denied for WiCAN Auto-Key.")))
+        return
+      case .unsupported:
+        completion(.failure(wicanError(7, "Bluetooth LE is not supported on this device.")))
+        return
+      default:
+        break
+      }
+      link.enqueueOneShot(scriptName: scriptName, checkVoltage: checkVoltage, completion: completion)
+    }
+  }
+
+  /// `userInfo["vehicleId"]` (set on every notification we post) names the car.
+  func handleNotificationAction(actionIdentifier: String, userInfo: [AnyHashable: Any] = [:]) {
+    let explicitId = userInfo["vehicleId"] as? String
+    queue.async {
+      let target: WicanVehicleLink?
+      if let id = explicitId {
+        target = self.links[id]
+      } else {
+        target = self.resolveTargetLink()
+      }
+      guard let link = target else { return }
+      let id = link.vehicleId
+      if actionIdentifier == Self.notifActionUnlock {
+        self.runScriptOneShot(
+          scriptName: link.config.proximity.unlockScriptName,
+          checkVoltage: false,
+          vehicleId: id
+        ) { _ in }
+      } else if actionIdentifier == Self.notifActionPanic {
+        self.runScriptOneShot(scriptName: "veh_panic", checkVoltage: false, vehicleId: id) { _ in }
+      } else if actionIdentifier == Self.notifActionLockMeIn {
+        self.runScriptOneShot(scriptName: "veh_lock", checkVoltage: false, vehicleId: id) { _ in }
+      }
+    }
+  }
+
+  /// The Flutter UI sent a lock / unlock over its own BLE client and it
+  /// succeeded: keep walk-away relock and the Lock Me In prompt in step.
+  func noteLockCommand(locked: Bool, vehicleId: String?) {
+    queue.async {
+      let target: WicanVehicleLink?
+      if let id = vehicleId {
+        target = self.links[id]
+      } else {
+        target = self.resolveTargetLink()
+      }
+      target?.handleLockStateCommanded(locked: locked)
+    }
+  }
+
+  // MARK: - Routing helpers
+
+  func vehicleLink(for peripheral: CBPeripheral) -> WicanVehicleLink? {
+    let uuid = peripheral.identifier.uuidString
+    return links.values.first(where: { (l: WicanVehicleLink) -> Bool in
+      guard let id = l.config.bleDeviceId else { return false }
+      return id.caseInsensitiveCompare(uuid) == .orderedSame
+    })
+  }
+
+  /// One discovery scan (FFF0 filter) covers every car whose peripheral is not
+  /// yet known to this CoreBluetooth stack.
+  func refreshDiscoveryScan() {
+    guard let central = central, central.state == .poweredOn else { return }
+    let need = links.values.contains { $0.needsDiscovery() }
+    if need && !scanningForTargets {
+      scanningForTargets = true
+      central.scanForPeripherals(withServices: [CBUUID(string: WicanBleUUID.service)], options: nil)
+    } else if !need && scanningForTargets {
+      central.stopScan()
+      scanningForTargets = false
+    }
+  }
+
+  // MARK: - Shared background window (ref-counted)
+
+  func holdBackgroundWindow(_ key: String) {
+    windowHolders.insert(key)
+    DispatchQueue.main.async {
+      guard self.backgroundTask == .invalid else { return }
+      self.backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "WiCANWalkUp") { [weak self] in
+        guard let self = self, self.backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(self.backgroundTask)
+        self.backgroundTask = .invalid
+      }
+    }
+  }
+
+  func releaseBackgroundWindow(_ key: String) {
+    guard windowHolders.remove(key) != nil, windowHolders.isEmpty else { return }
+    DispatchQueue.main.async {
+      guard self.backgroundTask != .invalid else { return }
+      UIApplication.shared.endBackgroundTask(self.backgroundTask)
+      self.backgroundTask = .invalid
+    }
+  }
+
+  // MARK: - Notifications (Tap-to-Confirm, Lock Me In & Emergency Panic)
+
+  private func registerNotificationCategories() {
+    let unlockAction = UNNotificationAction(
+      identifier: Self.notifActionUnlock,
+      title: "Unlock Now",
+      options: [.authenticationRequired]
+    )
+    let panicAction = UNNotificationAction(
+      identifier: Self.notifActionPanic,
+      title: "Emergency Panic",
+      options: [.destructive]
+    )
+    let category = UNNotificationCategory(
+      identifier: Self.notifCategoryId,
+      actions: [unlockAction, panicAction],
+      intentIdentifiers: [],
+      options: []
+    )
+    let lockAction = UNNotificationAction(
+      identifier: Self.notifActionLockMeIn,
+      title: "Lock Me In",
+      options: []
+    )
+    let lockCategory = UNNotificationCategory(
+      identifier: Self.notifCategoryLockMeIn,
+      actions: [lockAction, panicAction],
+      intentIdentifiers: [],
+      options: []
+    )
+    UNUserNotificationCenter.current().setNotificationCategories([category, lockCategory])
+  }
+
+  func postLockMeInNotification(vehicleId: String, vehicleName: String, relockOn: Bool) {
+    let content = UNMutableNotificationContent()
+    content.title = "\(vehicleName) unlocked"
+    content.body = relockOn
+      ? "Get in, then tap Lock Me In. If you walk away instead, it relocks."
+      : "Get in, then tap Lock Me In."
+    content.categoryIdentifier = Self.notifCategoryLockMeIn
+    content.userInfo = ["vehicleId": vehicleId]
+    // Fixed id per car: a newer unlock replaces the old prompt; a lock removes it.
+    let req = UNNotificationRequest(
+      identifier: Self.lockMeInNotificationPrefix + vehicleId,
+      content: content,
+      trigger: nil
+    )
+    UNUserNotificationCenter.current().add(req)
+  }
+
+  func postMayBeUnlockedNotification(vehicleId: String, vehicleName: String) {
+    let content = UNMutableNotificationContent()
+    content.title = "\(vehicleName) may still be UNLOCKED"
+    content.body = "Walk-away lock could not reach the car. Lock it when you are back in range."
+    content.sound = .default
+    content.categoryIdentifier = Self.notifCategoryLockMeIn
+    content.userInfo = ["vehicleId": vehicleId]
+    let req = UNNotificationRequest(
+      identifier: Self.lockMeInNotificationPrefix + vehicleId,
+      content: content,
+      trigger: nil
+    )
+    UNUserNotificationCenter.current().add(req)
+  }
+
+  func postSimpleNotification(vehicleId: String, id: String, title: String, body: String) {
+    let content = UNMutableNotificationContent()
+    content.title = title
+    content.body = body
+    content.userInfo = ["vehicleId": vehicleId]
+    UNUserNotificationCenter.current().removeDeliveredNotifications(
+      withIdentifiers: [Self.lockMeInNotificationPrefix + vehicleId]
+    )
+    UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+  }
+
+  func removeLockMeInNotification(vehicleId: String) {
+    UNUserNotificationCenter.current().removeDeliveredNotifications(
+      withIdentifiers: [Self.lockMeInNotificationPrefix + vehicleId]
+    )
+  }
+
+  func requestNotificationAuthorizationIfNeeded() {
+    let center = UNUserNotificationCenter.current()
+    center.getNotificationSettings { settings in
+      guard settings.authorizationStatus == .notDetermined else { return }
+      center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+        if !granted {
+          self.emitStatus(
+            vehicleId: nil,
+            state: "cooldownWaitingAway",
+            message: "Notifications are off — Tap-to-Confirm alerts will not appear",
+            rssi: nil
+          )
+        }
+      }
+    }
+  }
+
+  func postTapToConfirmNotification(vehicleId: String, vehicleName: String, rssi: Int) {
+    let content = UNMutableNotificationContent()
+    content.title = "At \(vehicleName) — Tap to Unlock"
+    content.body = "Doorstep signal confirmed (\(rssi) dBm). Tap Unlock Now or Panic."
+    content.sound = .default
+    content.categoryIdentifier = Self.notifCategoryId
+    content.userInfo = ["vehicleId": vehicleId]
+
+    let req = UNNotificationRequest(
+      identifier: "wican_tap_confirm_\(UUID().uuidString)",
+      content: content,
+      trigger: nil
+    )
+    UNUserNotificationCenter.current().add(req)
+  }
+
+  // MARK: - Status events to Flutter (every event carries `vehicleId`)
+
+  func emitStatus(vehicleId: String?, state: String, message: String, rssi: Int?) {
+    var payload: [String: Any] = [
+      "type": "proximity_status",
+      "state": state,
+      "message": message,
+    ]
+    if let id = vehicleId { payload["vehicleId"] = id }
+    if let r = rssi { payload["rssi"] = r }
+    DispatchQueue.main.async { self.onEvent?(payload) }
+  }
+
+  func emitScriptResult(vehicleId: String, script: String, ok: Bool, summary: String) {
+    let payload: [String: Any] = [
+      "type": "script_triggered",
+      "vehicleId": vehicleId,
+      "script": script,
+      "ok": ok,
+      "summary": summary,
+    ]
+    DispatchQueue.main.async { self.onEvent?(payload) }
+  }
+}
+
+// MARK: - CBCentralManagerDelegate
+
+extension WicanIosProximityBridge: CBCentralManagerDelegate {
+  func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
+    restoredThisLaunch = true
+    // Configs were already loaded in init(); re-attach every restored peripheral
+    // to the car it belongs to.
+    if let peripherals = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral] {
+      for p in peripherals {
+        if let link = vehicleLink(for: p) {
+          link.cbPeripheral = p
+          p.delegate = link
+        }
+      }
+    }
+  }
+
+  func centralManagerDidUpdateState(_ central: CBCentralManager) {
+    switch central.state {
+    case .poweredOn:
+      let firstPowerOn = !sawFirstPowerOn
+      sawFirstPowerOn = true
+      let interrupted = radioWasInterrupted
+      radioWasInterrupted = false
+      for link in links.values {
+        link.consecutiveConnectFailures = 0
+        if firstPowerOn {
+          // A normal launch (not a CoreBluetooth restoration wake) tells us nothing
+          // about where the user has been: restart every car's away clock.
+          if !restoredThisLaunch && link.proximityEnabled && !link.isArmedNow {
+            link.markDisconnectedNow()
+          }
+        } else if interrupted && link.proximityEnabled && !link.isArmedNow {
+          // Bluetooth was off: we could not observe range, so restart the clock.
+          link.markDisconnectedNow()
+        }
+        if link.wantsConnection {
+          link.connectTarget()
+        }
+      }
+      refreshDiscoveryScan()
+
+    case .poweredOff, .resetting:
+      radioWasInterrupted = true
+      scanningForTargets = false
+      for link in links.values {
+        link.handleRadioOff()
+      }
+
+    case .unauthorized, .unsupported:
+      for link in links.values {
+        link.failOneShots(wicanError(6, "Bluetooth unavailable for WiCAN Auto-Key."))
+      }
+
+    default:
+      break
+    }
+  }
+
+  func centralManager(
+    _ central: CBCentralManager,
+    didDiscover peripheral: CBPeripheral,
+    advertisementData: [String: Any],
+    rssi RSSI: NSNumber
+  ) {
+    guard let link = vehicleLink(for: peripheral) else { return }
+    link.cbPeripheral = peripheral
+    peripheral.delegate = link
+    central.connect(peripheral, options: nil)
+    // Stops the scan once no car is still waiting to be discovered.
+    refreshDiscoveryScan()
+  }
+
+  func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+    guard let link = vehicleLink(for: peripheral) else {
+      // Not (or no longer) one of our cars: do not hold the link.
+      central.cancelPeripheralConnection(peripheral)
+      return
+    }
+    link.handleDidConnect(peripheral)
+  }
+
+  func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+    vehicleLink(for: peripheral)?.handleDidFailToConnect(peripheral, error: error)
+  }
+
+  func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+    vehicleLink(for: peripheral)?.handleDidDisconnect(peripheral)
+  }
+}
+
+// MARK: - Per-vehicle link, guard and HTTP-over-BLE state
+
+/// Everything that belongs to ONE paired car: its peripheral and GATT link,
+/// away-proof state (persisted per vehicle id by the owner), approach session,
+/// walk-away relock watch, one-shot commands and the HTTP-over-BLE queue.
+/// All methods run on `owner.queue`.
+final class WicanVehicleLink: NSObject {
+  unowned let owner: WicanIosProximityBridge
+  var config: WicanNativeVehicleConfig
+  private let codec = WicanBleFrameCodec()
+
+  var cbPeripheral: CBPeripheral?
+  private var httpOutChar: CBCharacteristic?
+  private var httpInChar: CBCharacteristic?
+  private(set) var linkReady = false
+  var consecutiveConnectFailures = 0
+
+  // Last RSSI reading + connect time (used to pick a target for intents).
+  private(set) var lastRssi: Int?
+  private(set) var lastRssiAt: Date?
+  private(set) var lastConnectedAt: Date?
+
   // Walk-up approach state
-  private var approachActive = false
+  private(set) var approachActive = false
   private var approachGeneration = 0
   private var approachSessionsWithoutUnlock = 0
   private var rssiWindow: [Int] = []
   private var doorstepHits = 0
   private var welcomeFiredThisApproach = false
-  private var backgroundTask: UIBackgroundTaskIdentifier = .invalid // main thread only
 
   // Walk-away relock watch (after an unlock)
   private var relockDeadline: Date?
@@ -165,243 +828,150 @@ final class WicanIosProximityBridge: NSObject {
   private var activeHttpHandler: ((Result<(Int, Data), Error>) -> Void)?
   private var httpTimeout: DispatchWorkItem?
 
-  private override init() {
+  init(owner: WicanIosProximityBridge, config: WicanNativeVehicleConfig) {
+    self.owner = owner
+    self.config = config
     super.init()
-    loadPersistedConfig()
-    registerNotificationCategories()
-    central = CBCentralManager(
-      delegate: self,
-      queue: queue,
-      options: [
-        CBCentralManagerOptionRestoreIdentifierKey: Self.restoreIdentifier,
-        CBCentralManagerOptionShowPowerAlertKey: true,
-      ]
-    )
   }
 
-  // MARK: - Persisted state
+  private var queue: DispatchQueue { owner.queue }
+  private var central: CBCentralManager { owner.central }
+  var vehicleId: String { config.id }
 
+  var proximityEnabled: Bool {
+    config.proximity.enabled && config.bleDeviceId != nil
+  }
+
+  /// Guard wants a link / pending connect: proximity on, or a command waiting.
+  var wantsConnection: Bool {
+    proximityEnabled || !pendingOneShots.isEmpty
+  }
+
+  // Persisted per vehicle id (see owner).
   private var armed: Bool {
-    get { defaults.bool(forKey: Self.defaultsArmedKey) }
-    set { defaults.set(newValue, forKey: Self.defaultsArmedKey) }
+    get { owner.isArmed(vehicleId) }
+    set { owner.setArmed(vehicleId, newValue) }
   }
 
   private var lastDisconnectAt: Date? {
-    get {
-      let t = defaults.double(forKey: Self.defaultsLastDisconnectKey)
-      return t > 0 ? Date(timeIntervalSince1970: t) : nil
-    }
-    set {
-      if let d = newValue {
-        defaults.set(d.timeIntervalSince1970, forKey: Self.defaultsLastDisconnectKey)
-      } else {
-        defaults.removeObject(forKey: Self.defaultsLastDisconnectKey)
-      }
-    }
+    get { owner.lastDisconnect(vehicleId) }
+    set { owner.setLastDisconnect(vehicleId, newValue) }
   }
 
-  private var proximityEnabled: Bool {
-    activeConfig?.proximity.enabled == true && activeConfig?.bleDeviceId != nil
-  }
+  var isArmedNow: Bool { armed }
 
-  private func loadPersistedConfig() {
-    guard let raw = defaults.string(forKey: Self.defaultsConfigKey),
-          let data = raw.data(using: .utf8),
-          let cfg = try? JSONDecoder().decode(WicanNativeVehicleConfig.self, from: data) else {
-      return
-    }
-    activeConfig = cfg
-  }
-
-  private func persistConfig() {
-    guard let cfg = activeConfig,
-          let data = try? JSONEncoder().encode(cfg),
-          let raw = String(data: data, encoding: .utf8) else {
-      return
-    }
-    defaults.set(raw, forKey: Self.defaultsConfigKey)
+  /// Restart the away clock without touching anything else.
+  func markDisconnectedNow() {
+    lastDisconnectAt = Date()
   }
 
   /// Restart the away clock: the user must now be out of BLE range for a full
-  /// `awayCooldownSeconds` before the guard can arm.
+  /// `awayCooldownSeconds` before this car's guard can arm.
   private func restartAwayClock() {
     armed = false
     lastDisconnectAt = Date()
     approachSessionsWithoutUnlock = 0
   }
 
-  // MARK: - Public API (AppDelegate MethodChannel, App Intents, notifications)
+  private var relockWindowKey: String { "\(vehicleId).relock" }
+  private var approachWindowKey: String { "\(vehicleId).approach" }
 
-  func configure(vehicleJson: String) -> Bool {
-    guard let data = vehicleJson.data(using: .utf8),
-          let cfg = try? JSONDecoder().decode(WicanNativeVehicleConfig.self, from: data) else {
-      return false
-    }
-    queue.async {
-      let previous = self.activeConfig
-      let deviceChanged =
-        previous?.bleDeviceId?.lowercased() != cfg.bleDeviceId?.lowercased()
-      let wasEnabled = previous?.proximity.enabled == true && previous?.bleDeviceId != nil
-
-      self.activeConfig = cfg
-      self.persistConfig()
-
-      if deviceChanged {
-        self.endApproach()
-        self.dropLink()
-        self.targetPeripheral = nil
-      }
-
-      if self.proximityEnabled {
-        // Tap-to-Confirm, "Unlock Now" and "Emergency Panic" are delivered as
-        // local notifications. Ask natively: permission_handler's iOS
-        // notification permission is compiled out unless the Podfile defines
-        // PERMISSION_NOTIFICATIONS=1, so its request never shows a prompt.
-        self.requestNotificationAuthorizationIfNeeded()
-        if !wasEnabled || deviceChanged {
-          // Safety invariant: enabling while standing next to the car starts in
-          // away-cooldown and never fires immediately.
-          self.endApproach()
-          self.restartAwayClock()
-          self.emitStatus(
-            state: "cooldownWaitingAway",
-            message: "iOS guard active — walk out of Bluetooth range for \(cfg.proximity.awayCooldownSeconds)s to arm",
-            rssi: nil
-          )
-        }
-        self.connectTarget()
-      } else {
-        self.disarmAndRelease(message: "Proximity auto-unlock disabled")
-      }
-    }
-    return true
+  private func emitStatus(state: String, message: String, rssi: Int?) {
+    owner.emitStatus(vehicleId: vehicleId, state: state, message: message, rssi: rssi)
   }
 
-  /// Disables walk-up proximity and persists that, so it stays off across
-  /// relaunches and CoreBluetooth state restoration.
-  func stop() {
-    queue.async {
-      if var cfg = self.activeConfig {
-        cfg.proximity.enabled = false
-        self.activeConfig = cfg
-        self.persistConfig()
+  private func emitScriptResult(script: String, ok: Bool, summary: String) {
+    owner.emitScriptResult(vehicleId: vehicleId, script: script, ok: ok, summary: summary)
+  }
+
+  // MARK: Configuration
+
+  func apply(_ cfg: WicanNativeVehicleConfig, isNew: Bool) {
+    let previous: WicanNativeVehicleConfig? = isNew ? nil : config
+    let deviceChanged =
+      previous?.bleDeviceId?.lowercased() != cfg.bleDeviceId?.lowercased()
+    let wasEnabled = previous?.proximity.enabled == true && previous?.bleDeviceId != nil
+
+    config = cfg
+
+    if deviceChanged {
+      endApproach()
+      cancelRelockWatch()
+      dropLink()
+      cbPeripheral = nil
+    }
+
+    if proximityEnabled {
+      // Tap-to-Confirm, "Unlock Now" and "Emergency Panic" are delivered as
+      // local notifications. Ask natively: permission_handler's iOS
+      // notification permission is compiled out unless the Podfile defines
+      // PERMISSION_NOTIFICATIONS=1, so its request never shows a prompt.
+      owner.requestNotificationAuthorizationIfNeeded()
+      if !wasEnabled || deviceChanged {
+        // Safety invariant: enabling while standing next to the car starts in
+        // away-cooldown and never fires immediately.
+        endApproach()
+        restartAwayClock()
+        emitStatus(
+          state: "cooldownWaitingAway",
+          message: "iOS guard active — walk out of Bluetooth range for \(cfg.proximity.awayCooldownSeconds)s to arm",
+          rssi: nil
+        )
       }
-      self.disarmAndRelease(message: "Stopped iOS proximity guard")
+      connectTarget()
+    } else {
+      disarmAndRelease(message: "Proximity auto-unlock disabled")
     }
   }
 
-  func forceArmForTesting() {
-    queue.async {
-      guard self.proximityEnabled else { return }
-      self.armed = true
-      self.approachSessionsWithoutUnlock = 0
-      self.welcomeFiredThisApproach = false
-      self.emitStatus(state: "armedAway", message: "Armed manually for driveway test", rssi: nil)
-      if self.linkReady, let p = self.targetPeripheral {
-        if !self.approachActive { self.startApproach(p) }
-      } else {
-        self.connectTarget()
-      }
+  /// Persisted-config disable (stop): keeps the config so intents still work.
+  func disableAndRelease() {
+    config.proximity.enabled = false
+    disarmAndRelease(message: "Stopped iOS proximity guard")
+  }
+
+  /// This car is no longer paired / listed: release everything.
+  func teardown() {
+    endApproach()
+    cancelRelockWatch()
+    failOneShots(wicanError(8, "BLE link released"))
+    dropLink()
+    cbPeripheral = nil
+  }
+
+  func forceArm() {
+    guard proximityEnabled else { return }
+    armed = true
+    approachSessionsWithoutUnlock = 0
+    welcomeFiredThisApproach = false
+    emitStatus(state: "armedAway", message: "Armed manually for driveway test", rssi: nil)
+    if linkReady, let p = cbPeripheral {
+      if !approachActive { startApproach(p) }
+    } else {
+      connectTarget()
     }
   }
 
-  func currentStatus() -> [String: Any] {
-    return queue.sync {
-      var result: [String: Any] = [
-        "platform": "ios",
-        "armedAway": armed,
-        "approaching": approachActive,
-        "linkReady": linkReady,
-        "bluetoothState": central?.state.rawValue ?? 0,
-      ]
-      if let cfg = activeConfig {
-        result["vehicleName"] = cfg.name
-        result["enabled"] = cfg.proximity.enabled
-        result["bleDeviceId"] = cfg.bleDeviceId ?? ""
-      }
-      return result
-    }
-  }
-
-  /// One-shot native Berry script execution (App Intents, Lock Screen,
-  /// notification actions). Always completes: success, HTTP error, interlock
-  /// block, or a connect / request timeout.
-  func runScriptOneShot(
-    scriptName: String,
-    checkVoltage: Bool = false,
-    completion: @escaping (Result<(Int, String), Error>) -> Void
-  ) {
-    queue.async {
-      guard self.activeConfig?.bleDeviceId != nil else {
-        completion(.failure(Self.error(1, "No paired WiCAN PRO found. Open WiCAN Auto-Key to pair your car first.")))
-        return
-      }
-      switch self.central.state {
-      case .poweredOff:
-        completion(.failure(Self.error(5, "Bluetooth is off.")))
-        return
-      case .unauthorized:
-        completion(.failure(Self.error(6, "Bluetooth permission denied for WiCAN Auto-Key.")))
-        return
-      case .unsupported:
-        completion(.failure(Self.error(7, "Bluetooth LE is not supported on this device.")))
-        return
-      default:
-        break
-      }
-
-      self.pendingOneShots.append(
-        PendingOneShot(scriptName: scriptName, checkVoltage: checkVoltage, completion: completion)
-      )
-      if self.linkReady {
-        self.flushOneShots()
-      } else {
-        self.scheduleOneShotTimeout()
-        // When .unknown/.resetting at cold launch, didUpdateState(.poweredOn) connects.
-        if self.central.state == .poweredOn {
-          self.connectTarget()
-        }
-      }
-    }
-  }
-
-  func handleNotificationAction(actionIdentifier: String) {
-    queue.async {
-      guard let cfg = self.activeConfig else { return }
-      if actionIdentifier == Self.notifActionUnlock {
-        self.runScriptOneShot(scriptName: cfg.proximity.unlockScriptName, checkVoltage: false) { _ in }
-      } else if actionIdentifier == Self.notifActionPanic {
-        self.runScriptOneShot(scriptName: "veh_panic", checkVoltage: false) { _ in }
-      } else if actionIdentifier == Self.notifActionLockMeIn {
-        self.runScriptOneShot(scriptName: "veh_lock", checkVoltage: false) { _ in }
-      }
-    }
-  }
-
-  /// The Flutter UI sent a lock / unlock over its own BLE client and it
-  /// succeeded: keep walk-away relock and the Lock Me In prompt in step.
-  func noteLockCommand(locked: Bool) {
-    queue.async {
-      self.handleLockStateCommanded(locked: locked)
-    }
-  }
-
-  // MARK: - Lock Me In & walk-away relock
+  // MARK: Lock Me In & walk-away relock
 
   private func isUnlockScript(_ name: String) -> Bool {
-    name == "veh_unlock" || name == "veh_unlock_safe" || name == activeConfig?.proximity.unlockScriptName
+    name == "veh_unlock" || name == "veh_unlock_safe" || name == config.proximity.unlockScriptName
   }
 
   /// Runs on `queue` after any lock / unlock reached the car.
-  private func handleLockStateCommanded(locked: Bool) {
+  func handleLockStateCommanded(locked: Bool) {
     if locked {
       cancelRelockWatch()
-      UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.lockMeInNotificationId])
+      owner.removeLockMeInNotification(vehicleId: vehicleId)
       return
     }
-    guard let cfg = activeConfig else { return }
+    let cfg = config
     if cfg.proximity.lockMeInEnabled {
-      postLockMeInNotification(vehicleName: cfg.name, relockOn: proximityEnabled && cfg.proximity.relockEnabled)
+      owner.postLockMeInNotification(
+        vehicleId: vehicleId,
+        vehicleName: cfg.name,
+        relockOn: proximityEnabled && cfg.proximity.relockEnabled
+      )
     }
     // A manual unlock next to the car must not leave the guard armed for an
     // instant auto-unlock; it re-arms only after a real away period.
@@ -414,11 +984,11 @@ final class WicanIosProximityBridge: NSObject {
   }
 
   private func startRelockWatch() {
-    guard proximityEnabled, let cfg = activeConfig, cfg.proximity.relockEnabled else { return }
-    relockDeadline = Date().addingTimeInterval(cfg.proximity.relockWindow)
+    guard proximityEnabled, config.proximity.relockEnabled else { return }
+    relockDeadline = Date().addingTimeInterval(config.proximity.relockWindow)
     relockFadeHits = 0
     relockWindowRssi.removeAll()
-    if linkReady, let p = targetPeripheral, !approachActive {
+    if linkReady, let p = cbPeripheral, !approachActive {
       startRelockSession(p)
     }
     // Otherwise didUpdateNotificationState starts it once the link is ready.
@@ -434,9 +1004,9 @@ final class WicanIosProximityBridge: NSObject {
     relockSessionActive = true
     relockGeneration &+= 1
     let generation = relockGeneration
-    beginBackgroundWindow()
+    owner.holdBackgroundWindow(relockWindowKey)
     peripheral.readRSSI()
-    queue.asyncAfter(deadline: .now() + Self.relockSessionSeconds) { [weak self] in
+    queue.asyncAfter(deadline: .now() + WicanIosProximityBridge.relockSessionSeconds) { [weak self] in
       guard let self = self, self.relockSessionActive, self.relockGeneration == generation else { return }
       self.relockSessionTimedOut()
     }
@@ -446,7 +1016,7 @@ final class WicanIosProximityBridge: NSObject {
     guard relockSessionActive else { return }
     relockSessionActive = false
     relockGeneration &+= 1
-    if !approachActive { endBackgroundWindow() }
+    owner.releaseBackgroundWindow(relockWindowKey)
   }
 
   private func cancelRelockWatch() {
@@ -467,14 +1037,14 @@ final class WicanIosProximityBridge: NSObject {
     // re-connect wake us with a fresh background window. Flag it so the
     // self-initiated disconnect is not reported as "out of range".
     relockCyclingLink = true
-    if let p = targetPeripheral {
+    if let p = cbPeripheral {
       central.cancelPeripheralConnection(p)
     }
   }
 
   private func scheduleNextRelockRead(_ peripheral: CBPeripheral) {
     let generation = relockGeneration
-    queue.asyncAfter(deadline: .now() + Self.rssiSampleInterval) { [weak self] in
+    queue.asyncAfter(deadline: .now() + WicanIosProximityBridge.rssiSampleInterval) { [weak self] in
       guard let self = self, self.relockSessionActive, self.relockGeneration == generation,
             peripheral.state == .connected else { return }
       peripheral.readRSSI()
@@ -482,7 +1052,6 @@ final class WicanIosProximityBridge: NSObject {
   }
 
   private func handleRelockRssi(_ peripheral: CBPeripheral, value: Int?) {
-    guard let cfg = activeConfig else { return }
     guard relockWatchPending else {
       cancelRelockWatch()
       return
@@ -491,6 +1060,7 @@ final class WicanIosProximityBridge: NSObject {
       scheduleNextRelockRead(peripheral)
       return
     }
+    let cfg = config
     relockWindowRssi.append(val)
     if relockWindowRssi.count > 3 { relockWindowRssi.removeFirst() }
     let avg = relockWindowRssi.reduce(0, +) / relockWindowRssi.count
@@ -502,19 +1072,21 @@ final class WicanIosProximityBridge: NSObject {
     }
 
     if relockFadeHits >= max(1, cfg.proximity.requiredConfirmSamples) {
-      cancelRelockWatch()
+      cancelRelockWatch() // one shot per unlock
       emitStatus(state: "cooldownWaitingAway", message: "Walked away from unlocked car (\(avg) dBm) — locking", rssi: val)
+      let vid = vehicleId
       executeScript(scriptName: "veh_lock", checkVoltage: false) { [weak self] res in
         guard let self = self else { return }
         switch res {
         case .success(let (status, _)) where (200..<300).contains(status):
-          self.postSimpleNotification(
-            id: "wican_walk_away_locked",
+          self.owner.postSimpleNotification(
+            vehicleId: vid,
+            id: "wican_walk_away_locked_\(vid)",
             title: "\(cfg.name) locked",
             body: "You walked away, so the doors were locked again."
           )
         default:
-          self.postMayBeUnlockedNotification(vehicleName: cfg.name)
+          self.owner.postMayBeUnlockedNotification(vehicleId: vid, vehicleName: cfg.name)
         }
       }
       return
@@ -522,126 +1094,38 @@ final class WicanIosProximityBridge: NSObject {
     scheduleNextRelockRead(peripheral)
   }
 
-  // MARK: - Notifications (Tap-to-Confirm & Emergency Panic)
+  // MARK: Connection management
 
-  private func registerNotificationCategories() {
-    let unlockAction = UNNotificationAction(
-      identifier: Self.notifActionUnlock,
-      title: "Unlock Now",
-      options: [.authenticationRequired]
-    )
-    let panicAction = UNNotificationAction(
-      identifier: Self.notifActionPanic,
-      title: "Emergency Panic",
-      options: [.destructive]
-    )
-    let category = UNNotificationCategory(
-      identifier: Self.notifCategoryId,
-      actions: [unlockAction, panicAction],
-      intentIdentifiers: [],
-      options: []
-    )
-    let lockAction = UNNotificationAction(
-      identifier: Self.notifActionLockMeIn,
-      title: "Lock Me In",
-      options: []
-    )
-    let lockCategory = UNNotificationCategory(
-      identifier: Self.notifCategoryLockMeIn,
-      actions: [lockAction, panicAction],
-      intentIdentifiers: [],
-      options: []
-    )
-    UNUserNotificationCenter.current().setNotificationCategories([category, lockCategory])
-  }
-
-  private func postLockMeInNotification(vehicleName: String, relockOn: Bool) {
-    let content = UNMutableNotificationContent()
-    content.title = "\(vehicleName) unlocked"
-    content.body = relockOn
-      ? "Get in, then tap Lock Me In. If you walk away instead, it relocks."
-      : "Get in, then tap Lock Me In."
-    content.categoryIdentifier = Self.notifCategoryLockMeIn
-    // Fixed id: a newer unlock replaces the old prompt; a lock removes it.
-    let req = UNNotificationRequest(identifier: Self.lockMeInNotificationId, content: content, trigger: nil)
-    UNUserNotificationCenter.current().add(req)
-  }
-
-  private func postMayBeUnlockedNotification(vehicleName: String) {
-    let content = UNMutableNotificationContent()
-    content.title = "\(vehicleName) may still be UNLOCKED"
-    content.body = "Walk-away lock could not reach the car. Lock it when you are back in range."
-    content.sound = .default
-    content.categoryIdentifier = Self.notifCategoryLockMeIn
-    let req = UNNotificationRequest(identifier: Self.lockMeInNotificationId, content: content, trigger: nil)
-    UNUserNotificationCenter.current().add(req)
-  }
-
-  private func postSimpleNotification(id: String, title: String, body: String) {
-    let content = UNMutableNotificationContent()
-    content.title = title
-    content.body = body
-    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.lockMeInNotificationId])
-    UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
-  }
-
-  private func requestNotificationAuthorizationIfNeeded() {
-    let center = UNUserNotificationCenter.current()
-    center.getNotificationSettings { settings in
-      guard settings.authorizationStatus == .notDetermined else { return }
-      center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
-        if !granted {
-          self.emitStatus(
-            state: "cooldownWaitingAway",
-            message: "Notifications are off — Tap-to-Confirm alerts will not appear",
-            rssi: nil
-          )
-        }
-      }
-    }
-  }
-
-  private func postTapToConfirmNotification(vehicleName: String, rssi: Int) {
-    let content = UNMutableNotificationContent()
-    content.title = "At \(vehicleName) — Tap to Unlock"
-    content.body = "Doorstep signal confirmed (\(rssi) dBm). Tap Unlock Now or Panic."
-    content.sound = .default
-    content.categoryIdentifier = Self.notifCategoryId
-
-    let req = UNNotificationRequest(
-      identifier: "wican_tap_confirm_\(UUID().uuidString)",
-      content: content,
-      trigger: nil
-    )
-    UNUserNotificationCenter.current().add(req)
-  }
-
-  // MARK: - Connection management
-
-  private func resolvePeripheral() -> CBPeripheral? {
-    if let p = targetPeripheral { return p }
+  func resolvePeripheral() -> CBPeripheral? {
+    if let p = cbPeripheral { return p }
     guard central.state == .poweredOn,
-          let idStr = activeConfig?.bleDeviceId,
+          let idStr = config.bleDeviceId,
           let uuid = UUID(uuidString: idStr) else {
       return nil
     }
     if let p = central.retrievePeripherals(withIdentifiers: [uuid]).first {
       p.delegate = self
-      targetPeripheral = p
+      cbPeripheral = p
       return p
     }
     return nil
   }
 
+  /// True when this car wants a link but its peripheral is not yet known to
+  /// CoreBluetooth (a discovery scan is needed).
+  func needsDiscovery() -> Bool {
+    guard wantsConnection, let idStr = config.bleDeviceId, UUID(uuidString: idStr) != nil else {
+      return false
+    }
+    return resolvePeripheral() == nil
+  }
+
   /// Ensures a live link or a pending connect exists (idempotent).
-  private func connectTarget() {
+  func connectTarget() {
     guard central.state == .poweredOn else { return }
     guard let p = resolvePeripheral() else {
       // Not yet known to this CoreBluetooth stack: find it by service UUID.
-      if !scanningForTarget {
-        scanningForTarget = true
-        central.scanForPeripherals(withServices: [CBUUID(string: WicanBleUUID.service)], options: nil)
-      }
+      owner.refreshDiscoveryScan()
       return
     }
     p.delegate = self
@@ -659,14 +1143,11 @@ final class WicanIosProximityBridge: NSObject {
 
   /// Tears down our link AND any pending connect.
   private func dropLink() {
-    if scanningForTarget {
-      central.stopScan()
-      scanningForTarget = false
-    }
-    if let p = targetPeripheral {
+    if let p = cbPeripheral {
       central.cancelPeripheralConnection(p)
     }
-    resetLinkState(error: Self.error(8, "BLE link released"))
+    resetLinkState(error: wicanError(8, "BLE link released"))
+    owner.refreshDiscoveryScan()
   }
 
   private func resetLinkState(error: Error) {
@@ -691,7 +1172,8 @@ final class WicanIosProximityBridge: NSObject {
   /// command so WiCAN's shared 2.4 GHz radio returns to Wi-Fi/advertising.
   /// (When proximity is ON the idle link IS the away detector; see class docs.)
   private func releaseIfIdleSoon() {
-    queue.asyncAfter(deadline: .now() + Self.idleReleaseDelay) {
+    queue.asyncAfter(deadline: .now() + WicanIosProximityBridge.idleReleaseDelay) { [weak self] in
+      guard let self = self else { return }
       guard !self.proximityEnabled,
             self.pendingOneShots.isEmpty,
             !self.httpBusy,
@@ -702,22 +1184,139 @@ final class WicanIosProximityBridge: NSObject {
     }
   }
 
-  // MARK: - One-shot commands
+  // MARK: Central callbacks routed here by the owner
+
+  func handleRadioOff() {
+    endApproach()
+    if relockDeadline != nil {
+      owner.postMayBeUnlockedNotification(vehicleId: vehicleId, vehicleName: config.name)
+    }
+    cancelRelockWatch()
+    resetLinkState(error: wicanError(5, "Bluetooth is off."))
+    failOneShots(wicanError(5, "Bluetooth is off."))
+    if proximityEnabled {
+      emitStatus(state: armed ? "armedAway" : "cooldownWaitingAway", message: "Bluetooth is OFF", rssi: nil)
+    }
+  }
+
+  func handleDidConnect(_ connected: CBPeripheral) {
+    consecutiveConnectFailures = 0
+    cbPeripheral = connected
+    connected.delegate = self
+
+    // Away proof: a pending connect completes as soon as the WiCAN is back in
+    // range, so a long gap since the last disconnect means the phone really
+    // was out of range for that long.
+    if proximityEnabled, !armed, let last = lastDisconnectAt {
+      let gap = Date().timeIntervalSince(last)
+      if gap >= TimeInterval(config.proximity.awayCooldownSeconds) {
+        armed = true
+        approachSessionsWithoutUnlock = 0
+        welcomeFiredThisApproach = false
+        emitStatus(
+          state: "armedAway",
+          message: "Back in range after \(Int(gap))s away — armed for walk-up",
+          rssi: nil
+        )
+      }
+    }
+
+    linkReady = false
+    httpOutChar = nil
+    httpInChar = nil
+    codec.reset()
+    connected.discoverServices([CBUUID(string: WicanBleUUID.service)])
+  }
+
+  func handleDidFailToConnect(_ failed: CBPeripheral, error: Error?) {
+    if let cbErr = error as? CBError, cbErr.code == .peerRemovedPairingInformation {
+      failOneShots(wicanError(13, "WiCAN pairing changed. Forget the device in iOS Bluetooth Settings and re-pair."))
+      emitStatus(
+        state: "disarmed",
+        message: "WiCAN pairing changed — Forget This Device in iOS Settings, then re-pair",
+        rssi: nil
+      )
+      return
+    }
+    consecutiveConnectFailures += 1
+    if consecutiveConnectFailures >= WicanIosProximityBridge.maxConsecutiveConnectFailures {
+      failOneShots(wicanError(15, "Could not connect to WiCAN PRO: \(error?.localizedDescription ?? "unknown error")"))
+      emitStatus(
+        state: "disarmed",
+        message: "Repeated WiCAN connect failures — reopen the app or re-pair to retry",
+        rssi: nil
+      )
+      return
+    }
+    if wantsConnection {
+      central.connect(failed, options: nil)
+    }
+  }
+
+  func handleDidDisconnect(_ gone: CBPeripheral) {
+    endApproach()
+    endRelockSession()
+    if relockCyclingLink {
+      relockCyclingLink = false // our own session refresh; re-connect follows
+    } else if relockWatchPending {
+      // Range was lost before the fade was confirmed (ran / drove the phone
+      // away fast): we can no longer lock, so say so.
+      cancelRelockWatch()
+      owner.postMayBeUnlockedNotification(vehicleId: vehicleId, vehicleName: config.name)
+    }
+    resetLinkState(error: wicanError(14, "BLE link lost"))
+    lastDisconnectAt = Date()
+
+    if proximityEnabled {
+      emitStatus(
+        state: armed ? "armedAway" : "cooldownWaitingAway",
+        message: armed
+          ? "Armed — waiting for car signal"
+          : "Out of range — arms after \(config.proximity.awayCooldownSeconds)s away",
+        rssi: nil
+      )
+      // Always keep a pending connect outstanding: it is our only wake source.
+      central.connect(gone, options: nil)
+    } else if !pendingOneShots.isEmpty {
+      central.connect(gone, options: nil)
+    }
+  }
+
+  // MARK: One-shot commands
+
+  func enqueueOneShot(
+    scriptName: String,
+    checkVoltage: Bool,
+    completion: @escaping (Result<(Int, String), Error>) -> Void
+  ) {
+    pendingOneShots.append(
+      PendingOneShot(scriptName: scriptName, checkVoltage: checkVoltage, completion: completion)
+    )
+    if linkReady {
+      flushOneShots()
+    } else {
+      scheduleOneShotTimeout()
+      // When .unknown/.resetting at cold launch, didUpdateState(.poweredOn) connects.
+      if central.state == .poweredOn {
+        connectTarget()
+      }
+    }
+  }
 
   private func scheduleOneShotTimeout() {
     oneShotTimeout?.cancel()
     let work = DispatchWorkItem { [weak self] in
       guard let self = self, !self.linkReady, !self.pendingOneShots.isEmpty else { return }
-      self.failOneShots(Self.error(9, "Car not reachable over Bluetooth. Move closer and try again."))
+      self.failOneShots(wicanError(9, "Car not reachable over Bluetooth. Move closer and try again."))
       if !self.proximityEnabled {
         self.dropLink() // cancel the pending connect we created
       }
     }
     oneShotTimeout = work
-    queue.asyncAfter(deadline: .now() + Self.connectTimeoutSeconds, execute: work)
+    queue.asyncAfter(deadline: .now() + WicanIosProximityBridge.connectTimeoutSeconds, execute: work)
   }
 
-  private func failOneShots(_ error: Error) {
+  func failOneShots(_ error: Error) {
     let pending = pendingOneShots
     pendingOneShots.removeAll()
     pending.forEach { $0.completion(.failure(error)) }
@@ -733,7 +1332,7 @@ final class WicanIosProximityBridge: NSObject {
     }
   }
 
-  // MARK: - Walk-up approach sessions
+  // MARK: Walk-up approach sessions
 
   private func startApproach(_ peripheral: CBPeripheral) {
     approachActive = true
@@ -741,11 +1340,11 @@ final class WicanIosProximityBridge: NSObject {
     let generation = approachGeneration
     rssiWindow.removeAll()
     doorstepHits = 0
-    beginBackgroundWindow()
+    owner.holdBackgroundWindow(approachWindowKey)
     emitStatus(state: "approaching", message: "Car in range — measuring distance", rssi: nil)
     peripheral.readRSSI()
 
-    queue.asyncAfter(deadline: .now() + Self.approachSessionSeconds) { [weak self] in
+    queue.asyncAfter(deadline: .now() + WicanIosProximityBridge.approachSessionSeconds) { [weak self] in
       guard let self = self, self.approachActive, self.approachGeneration == generation else { return }
       self.approachSessionTimedOut()
     }
@@ -757,13 +1356,13 @@ final class WicanIosProximityBridge: NSObject {
     approachGeneration &+= 1
     rssiWindow.removeAll()
     doorstepHits = 0
-    endBackgroundWindow()
+    owner.releaseBackgroundWindow(approachWindowKey)
   }
 
   private func approachSessionTimedOut() {
     endApproach()
     approachSessionsWithoutUnlock += 1
-    if approachSessionsWithoutUnlock >= Self.maxApproachSessions {
+    if approachSessionsWithoutUnlock >= WicanIosProximityBridge.maxApproachSessions {
       armed = false
       approachSessionsWithoutUnlock = 0
       emitStatus(
@@ -777,14 +1376,14 @@ final class WicanIosProximityBridge: NSObject {
     // Cycle the link: didDisconnect re-issues the pending connect, which
     // completes immediately (still in range) and wakes us with a fresh window.
     // `armed` is unchanged and the short gap can never arm on its own.
-    if let p = targetPeripheral {
+    if let p = cbPeripheral {
       central.cancelPeripheralConnection(p)
     }
   }
 
   private func scheduleNextRssiRead(_ peripheral: CBPeripheral) {
     let generation = approachGeneration
-    queue.asyncAfter(deadline: .now() + Self.rssiSampleInterval) { [weak self] in
+    queue.asyncAfter(deadline: .now() + WicanIosProximityBridge.rssiSampleInterval) { [weak self] in
       guard let self = self, self.approachActive, self.approachGeneration == generation,
             peripheral.state == .connected else { return }
       peripheral.readRSSI()
@@ -792,13 +1391,13 @@ final class WicanIosProximityBridge: NSObject {
   }
 
   private func fireDoorstep(avg: Int) {
-    guard let cfg = activeConfig else { return }
+    let cfg = config
     endApproach()
     armed = false // must leave range for a full cooldown before the next auto-unlock
     approachSessionsWithoutUnlock = 0
 
     if cfg.proximity.requireTapConfirmation {
-      postTapToConfirmNotification(vehicleName: cfg.name, rssi: avg)
+      owner.postTapToConfirmNotification(vehicleId: vehicleId, vehicleName: cfg.name, rssi: avg)
       emitStatus(state: "cooldownWaitingAway", message: "Doorstep confirmed (\(avg) dBm) — tap to unlock", rssi: avg)
     } else {
       emitStatus(state: "cooldownWaitingAway", message: "Doorstep confirmed (\(avg) dBm) — unlocking", rssi: avg)
@@ -810,53 +1409,7 @@ final class WicanIosProximityBridge: NSObject {
     }
   }
 
-  // UIApplication background tasks are touched only on the main thread.
-  private func beginBackgroundWindow() {
-    DispatchQueue.main.async {
-      guard self.backgroundTask == .invalid else { return }
-      self.backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "WiCANWalkUp") { [weak self] in
-        guard let self = self, self.backgroundTask != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(self.backgroundTask)
-        self.backgroundTask = .invalid
-      }
-    }
-  }
-
-  private func endBackgroundWindow() {
-    DispatchQueue.main.async {
-      guard self.backgroundTask != .invalid else { return }
-      UIApplication.shared.endBackgroundTask(self.backgroundTask)
-      self.backgroundTask = .invalid
-    }
-  }
-
-  // MARK: - Status events to Flutter
-
-  private func emitStatus(state: String, message: String, rssi: Int?) {
-    var payload: [String: Any] = [
-      "type": "proximity_status",
-      "state": state,
-      "message": message,
-    ]
-    if let r = rssi { payload["rssi"] = r }
-    DispatchQueue.main.async { self.onEvent?(payload) }
-  }
-
-  private func emitScriptResult(script: String, ok: Bool, summary: String) {
-    let payload: [String: Any] = [
-      "type": "script_triggered",
-      "script": script,
-      "ok": ok,
-      "summary": summary,
-    ]
-    DispatchQueue.main.async { self.onEvent?(payload) }
-  }
-
-  private static func error(_ code: Int, _ message: String) -> NSError {
-    NSError(domain: "WicanAutoKey", code: code, userInfo: [NSLocalizedDescriptionKey: message])
-  }
-
-  // MARK: - Berry script execution
+  // MARK: Berry script execution
 
   private func executeScript(
     scriptName: String,
@@ -889,7 +1442,8 @@ final class WicanIosProximityBridge: NSObject {
       }
     }
 
-    guard checkVoltage, let cfg = activeConfig, cfg.proximity.enableVoltageInterlock else {
+    let cfg = config
+    guard checkVoltage, cfg.proximity.enableVoltageInterlock else {
       runAction()
       return
     }
@@ -901,7 +1455,7 @@ final class WicanIosProximityBridge: NSObject {
          vbat >= cfg.proximity.runningVoltageCutoff {
         let msg = "Blocked \(scriptName): engine running (\(String(format: "%.1f", vbat)) V)"
         self.emitScriptResult(script: scriptName, ok: false, summary: msg)
-        completion?(.failure(Self.error(10, msg)))
+        completion?(.failure(wicanError(10, msg)))
         self.releaseIfIdleSoon()
         return
       }
@@ -909,7 +1463,7 @@ final class WicanIosProximityBridge: NSObject {
     }
   }
 
-  // MARK: - HTTP-over-BLE (Protocol v2)
+  // MARK: HTTP-over-BLE (Protocol v2)
 
   private func enqueueHttp(
     method: String,
@@ -923,8 +1477,8 @@ final class WicanIosProximityBridge: NSObject {
 
   private func pumpHttp() {
     guard !httpBusy, !httpQueue.isEmpty else { return }
-    guard linkReady, let p = targetPeripheral, let inChar = httpInChar else {
-      failAllHttp(Self.error(3, "GATT FFF4 not ready"))
+    guard linkReady, let p = cbPeripheral, let inChar = httpInChar else {
+      failAllHttp(wicanError(3, "GATT FFF4 not ready"))
       return
     }
     let job = httpQueue.removeFirst()
@@ -950,19 +1504,19 @@ final class WicanIosProximityBridge: NSObject {
       headObj["len"] = bodyData.count
     }
     guard let headData = try? JSONSerialization.data(withJSONObject: headObj) else {
-      finishHttp(.failure(Self.error(11, "Could not encode request")))
+      finishHttp(.failure(wicanError(11, "Could not encode request")))
       return
     }
 
     let timeout = DispatchWorkItem { [weak self] in
       guard let self = self, self.activeSeq == seq else { return }
-      if let p = self.targetPeripheral, let inChar = self.httpInChar {
+      if let p = self.cbPeripheral, let inChar = self.httpInChar {
         self.writeFrame(peripheral: p, char: inChar, type: .abort, flags: 0, seq: seq, payload: Data())
       }
-      self.finishHttp(.failure(Self.error(12, "WiCAN BLE request timed out: \(job.method) \(job.path)")))
+      self.finishHttp(.failure(wicanError(12, "WiCAN BLE request timed out: \(job.method) \(job.path)")))
     }
     httpTimeout = timeout
-    queue.asyncAfter(deadline: .now() + Self.httpTimeoutSeconds, execute: timeout)
+    queue.asyncAfter(deadline: .now() + WicanIosProximityBridge.httpTimeoutSeconds, execute: timeout)
 
     writeFrame(peripheral: p, char: inChar, type: .req, flags: 0, seq: seq, payload: headData)
     if !bodyData.isEmpty {
@@ -1027,167 +1581,9 @@ final class WicanIosProximityBridge: NSObject {
   }
 }
 
-// MARK: - CBCentralManagerDelegate
+// MARK: - CBPeripheralDelegate (one delegate per car)
 
-extension WicanIosProximityBridge: CBCentralManagerDelegate {
-  func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
-    restoredThisLaunch = true
-    loadPersistedConfig()
-    if let peripherals = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral],
-       let p = peripherals.first {
-      targetPeripheral = p
-      p.delegate = self
-    }
-  }
-
-  func centralManagerDidUpdateState(_ central: CBCentralManager) {
-    switch central.state {
-    case .poweredOn:
-      consecutiveConnectFailures = 0
-      if !sawFirstPowerOn {
-        sawFirstPowerOn = true
-        // A normal launch (not a CoreBluetooth restoration wake) tells us nothing
-        // about where the user has been: restart the away clock.
-        if !restoredThisLaunch && proximityEnabled && !armed {
-          lastDisconnectAt = Date()
-        }
-      } else if radioWasInterrupted && proximityEnabled && !armed {
-        // Bluetooth was off: we could not observe range, so restart the clock.
-        lastDisconnectAt = Date()
-      }
-      radioWasInterrupted = false
-      if proximityEnabled || !pendingOneShots.isEmpty {
-        connectTarget()
-      }
-
-    case .poweredOff, .resetting:
-      radioWasInterrupted = true
-      scanningForTarget = false
-      endApproach()
-      if relockDeadline != nil, let cfg = activeConfig {
-        postMayBeUnlockedNotification(vehicleName: cfg.name)
-      }
-      cancelRelockWatch()
-      resetLinkState(error: Self.error(5, "Bluetooth is off."))
-      failOneShots(Self.error(5, "Bluetooth is off."))
-      if proximityEnabled {
-        emitStatus(state: armed ? "armedAway" : "cooldownWaitingAway", message: "Bluetooth is OFF", rssi: nil)
-      }
-
-    case .unauthorized, .unsupported:
-      failOneShots(Self.error(6, "Bluetooth unavailable for WiCAN Auto-Key."))
-
-    default:
-      break
-    }
-  }
-
-  func centralManager(
-    _ central: CBCentralManager,
-    didDiscover peripheral: CBPeripheral,
-    advertisementData: [String: Any],
-    rssi RSSI: NSNumber
-  ) {
-    guard let targetId = activeConfig?.bleDeviceId,
-          peripheral.identifier.uuidString.caseInsensitiveCompare(targetId) == .orderedSame else {
-      return
-    }
-    central.stopScan()
-    scanningForTarget = false
-    targetPeripheral = peripheral
-    peripheral.delegate = self
-    central.connect(peripheral, options: nil)
-  }
-
-  func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-    consecutiveConnectFailures = 0
-    targetPeripheral = peripheral
-    peripheral.delegate = self
-
-    // Away proof: a pending connect completes as soon as the WiCAN is back in
-    // range, so a long gap since the last disconnect means the phone really
-    // was out of range for that long.
-    if proximityEnabled, !armed, let cfg = activeConfig, let last = lastDisconnectAt {
-      let gap = Date().timeIntervalSince(last)
-      if gap >= TimeInterval(cfg.proximity.awayCooldownSeconds) {
-        armed = true
-        approachSessionsWithoutUnlock = 0
-        welcomeFiredThisApproach = false
-        emitStatus(
-          state: "armedAway",
-          message: "Back in range after \(Int(gap))s away — armed for walk-up",
-          rssi: nil
-        )
-      }
-    }
-
-    linkReady = false
-    httpOutChar = nil
-    httpInChar = nil
-    codec.reset()
-    peripheral.discoverServices([CBUUID(string: WicanBleUUID.service)])
-  }
-
-  func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
-    if let cbErr = error as? CBError, cbErr.code == .peerRemovedPairingInformation {
-      failOneShots(Self.error(13, "WiCAN pairing changed. Forget the device in iOS Bluetooth Settings and re-pair."))
-      emitStatus(
-        state: "disarmed",
-        message: "WiCAN pairing changed — Forget This Device in iOS Settings, then re-pair",
-        rssi: nil
-      )
-      return
-    }
-    consecutiveConnectFailures += 1
-    if consecutiveConnectFailures >= Self.maxConsecutiveConnectFailures {
-      failOneShots(Self.error(15, "Could not connect to WiCAN PRO: \(error?.localizedDescription ?? "unknown error")"))
-      emitStatus(
-        state: "disarmed",
-        message: "Repeated WiCAN connect failures — reopen the app or re-pair to retry",
-        rssi: nil
-      )
-      return
-    }
-    if proximityEnabled || !pendingOneShots.isEmpty {
-      central.connect(peripheral, options: nil)
-    }
-  }
-
-  func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-    endApproach()
-    endRelockSession()
-    if relockCyclingLink {
-      relockCyclingLink = false // our own session refresh; re-connect follows
-    } else if relockWatchPending, let cfg = activeConfig {
-      // Range was lost before the fade was confirmed (ran / drove the phone
-      // away fast): we can no longer lock, so say so.
-      cancelRelockWatch()
-      postMayBeUnlockedNotification(vehicleName: cfg.name)
-    }
-    resetLinkState(error: Self.error(14, "BLE link lost"))
-    lastDisconnectAt = Date()
-
-    if proximityEnabled {
-      if let cfg = activeConfig {
-        emitStatus(
-          state: armed ? "armedAway" : "cooldownWaitingAway",
-          message: armed
-            ? "Armed — waiting for car signal"
-            : "Out of range — arms after \(cfg.proximity.awayCooldownSeconds)s away",
-          rssi: nil
-        )
-      }
-      // Always keep a pending connect outstanding: it is our only wake source.
-      central.connect(peripheral, options: nil)
-    } else if !pendingOneShots.isEmpty {
-      central.connect(peripheral, options: nil)
-    }
-  }
-}
-
-// MARK: - CBPeripheralDelegate
-
-extension WicanIosProximityBridge: CBPeripheralDelegate {
+extension WicanVehicleLink: CBPeripheralDelegate {
   func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
     guard let services = peripheral.services else { return }
     for svc in services where svc.uuid == CBUUID(string: WicanBleUUID.service) {
@@ -1222,6 +1618,7 @@ extension WicanIosProximityBridge: CBPeripheralDelegate {
     }
     guard characteristic.isNotifying else { return }
     linkReady = true
+    lastConnectedAt = Date()
 
     // 1. Manual / App Intent / notification commands
     if !pendingOneShots.isEmpty {
@@ -1234,10 +1631,10 @@ extension WicanIosProximityBridge: CBPeripheralDelegate {
         startRelockSession(peripheral)
       } else if armed {
         if !approachActive { startApproach(peripheral) }
-      } else if let cfg = activeConfig {
+      } else {
         emitStatus(
           state: "cooldownWaitingAway",
-          message: "Near car — walk out of Bluetooth range for \(cfg.proximity.awayCooldownSeconds)s to arm",
+          message: "Near car — walk out of Bluetooth range for \(config.proximity.awayCooldownSeconds)s to arm",
           rssi: nil
         )
       }
@@ -1247,14 +1644,20 @@ extension WicanIosProximityBridge: CBPeripheralDelegate {
   }
 
   func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
+    let val = RSSI.intValue
+    let valid = (error == nil && val < 0) // 127 = RSSI unavailable
+    if valid {
+      lastRssi = val
+      lastRssiAt = Date()
+    }
+
     if relockSessionActive && !approachActive {
-      let v = RSSI.intValue
-      handleRelockRssi(peripheral, value: (error == nil && v < 0) ? v : nil)
+      handleRelockRssi(peripheral, value: valid ? val : nil)
       return
     }
-    guard approachActive, let cfg = activeConfig else { return }
-    let val = RSSI.intValue
-    guard error == nil, val < 0 else { // 127 = RSSI unavailable
+    guard approachActive else { return }
+    let cfg = config
+    guard valid else {
       scheduleNextRssiRead(peripheral)
       return
     }
@@ -1311,7 +1714,7 @@ extension WicanIosProximityBridge: CBPeripheralDelegate {
         }
       } else if frame.type == WicanFrameType.rspBody.rawValue {
         guard frame.counter == expectedCounter else {
-          finishHttp(.failure(Self.error(4, "BLE frame counter mismatch")))
+          finishHttp(.failure(wicanError(4, "BLE frame counter mismatch")))
           return
         }
         expectedCounter = (expectedCounter + 1) & 0x0F
