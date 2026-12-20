@@ -14,5 +14,13 @@
   "corolla_unlock_safe_idling": "BLOCKED: engine running (RPM=750)",
   "corolla_health_asleep": "veh_health_check: starting read-only DTC scan\nStored DTCs (Mode 03): no reply (ignition may be OFF)\nPending DTCs (Mode 07): no reply (ignition may be OFF)\nveh_health_check: complete",
   "corolla_health_awake": "veh_health_check: starting read-only DTC scan\nStored DTCs (Mode 03) raw: 43 00\nPending DTCs (Mode 07) raw: 47 00\nveh_health_check: complete",
-  "corolla_info": "{\"wican_auto_key_pack\":\"toyota_2015_main_body\",\"contract\":1}"
+  "corolla_info": "{\"wican_auto_key_pack\":\"toyota_2015_main_body\",\"contract\":1}",
+  "corolla_lockstate_locked": "OBD RPM: no reply (ECM asleep / ignition OFF)\nOBD Speed: no reply (ECM asleep / ignition OFF)\nlockprobe 21 05: 58056105801200\nlockprobe 21 0A: 5804610A0100\nlockprobe 21 10: 58046110AA55\nlockprobe: done LIDs 0x01-0x30: 3 answered, 1 refused, 44 silent, 0 odd\nlockprobe: next START = 0x31",
+  "corolla_lockstate_unlocked": "OBD RPM: no reply (ECM asleep / ignition OFF)\nOBD Speed: no reply (ECM asleep / ignition OFF)\nlockprobe 21 05: 58056105001200\nlockprobe 21 0A: 5804610A0200\nlockprobe 21 10: 58046110AA55\nlockprobe: done LIDs 0x01-0x30: 3 answered, 1 refused, 44 silent, 0 odd\nlockprobe: next START = 0x31",
+  "corolla_lockstate_relocked": "OBD RPM: no reply (ECM asleep / ignition OFF)\nOBD Speed: no reply (ECM asleep / ignition OFF)\nlockprobe 21 05: 58056105801200\nlockprobe 21 0A: 5804610A0300\nlockprobe 21 10: 58046110AA55\nlockprobe: done LIDs 0x01-0x30: 3 answered, 1 refused, 44 silent, 0 odd\nlockprobe: next START = 0x31",
+  "corolla_lockstate_idling": "BLOCKED: engine running (RPM=750)",
+  "honda_lockstate_unconfigured": "veh_probe_lockstate: not configured - set BODY_TX and the read_did lines from your bring-up (see the header), then re-upload",
+  "honda_lockstate_locked": "lockprobe 22 F181: 62 F1 81 33 38 38 30 39\nlockprobe 22 B001: 62 B0 01 01\nlockprobe 22 B002 refused: NRC 49\nveh_probe_lockstate: done",
+  "honda_lockstate_unlocked": "lockprobe 22 F181: 62 F1 81 33 38 38 30 39\nlockprobe 22 B001: 62 B0 01 00\nlockprobe 22 B002 refused: NRC 49\nveh_probe_lockstate: done",
+  "honda_lockstate_relocked": "lockprobe 22 F181: 62 F1 81 33 38 38 30 39\nlockprobe 22 B001: 62 B0 01 01\nlockprobe 22 B002 refused: NRC 49\nveh_probe_lockstate: done"
 }

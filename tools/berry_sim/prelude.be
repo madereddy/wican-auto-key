@@ -64,7 +64,10 @@ def uds_nrc_str(n)
   return 'NRC ' + str(n)
 end
 
+var __last_tx = ''
+
 def can_tx(id, ext, hex)
+  __last_tx = str(hex)
   __rec(['can_tx', id, ext, hex])
 end
 
@@ -86,9 +89,14 @@ def obd_isotp_tx(hex, ms)
   __rec(['obd_isotp_tx', hex, ms])
 end
 
+# Scenario 'isotp_by_tx' {can_tx payload (as sent): reply or null} answers
+# per request frame (a key that is present wins, even with null = silence);
+# anything else falls back to the single 'isotp_rx' reply.
 def obd_isotp_rx(ms)
   var reply = nil
-  if __sc.contains('isotp_rx')
+  if __sc.contains('isotp_by_tx') && __sc['isotp_by_tx'].contains(__last_tx)
+    reply = __sc['isotp_by_tx'][__last_tx]
+  elif __sc.contains('isotp_rx')
     reply = __sc['isotp_rx']
   end
   __rec(['obd_isotp_rx', ms, reply])

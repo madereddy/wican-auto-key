@@ -163,6 +163,13 @@ void main() {
             expect(s.actuates, isFalse, reason: '${s.id}: an actuating step needs a condition');
           }
         }
+        for (final s in plan.steps) {
+          for (final c in s.compareWith) {
+            final i = plan.steps.indexWhere((x) => x.id == c);
+            expect(i, greaterThanOrEqualTo(0), reason: '${s.id} compares with unknown step $c');
+            expect(i, lessThan(plan.steps.indexOf(s)), reason: '${s.id} compares with a later step $c');
+          }
+        }
       });
     }
 
@@ -176,6 +183,94 @@ void main() {
 
     test('the Honda plan never actuates', () {
       expect(bringupPlanFor('honda_2025_cgw').steps.any((s) => s.actuates), isFalse);
+    });
+  });
+
+  group('lock-state probe', () {
+    test('parses only positive replies', () {
+      expect(parseLockProbe(out('corolla_lockstate_locked')), {
+        '21 05': '58056105801200',
+        '21 0A': '5804610A0100',
+        '21 10': '58046110AA55',
+      });
+      final h = parseLockProbe(out('honda_lockstate_locked'));
+      expect(h.keys, ['22 F181', '22 B001'], reason: 'refused DID B002 is not a reading');
+      expect(h['22 B001'], '62B00101');
+    });
+
+    test('Corolla: the lock byte is found, the counter is noise', () {
+      final d = diffLockProbe(
+          out('corolla_lockstate_locked'), out('corolla_lockstate_unlocked'), out('corolla_lockstate_relocked'));
+      expect(d.compared, 3);
+      expect(d.candidates, hasLength(1));
+      final c = d.candidates.single;
+      expect([c.key, c.byteIndex, c.locked, c.unlocked, c.mask], ['21 05', 4, 0x80, 0x00, 0x80]);
+      expect(c.description, '21 05 byte 4: locked 0x80, unlocked 0x00 (bits 0x80)');
+      expect(d.noisyKeys, ['21 0A']);
+    });
+
+    test('Honda (configured): DID B001 byte 3', () {
+      final d = diffLockProbe(
+          out('honda_lockstate_locked'), out('honda_lockstate_unlocked'), out('honda_lockstate_relocked'));
+      expect(d.candidates.map((c) => c.description), ['22 B001 byte 3: locked 0x01, unlocked 0x00 (bits 0x01)']);
+    });
+
+    test('a byte that also changed between the two locked reads is never a candidate', () {
+      const a = 'lockprobe 21 05: 61 05 80';
+      const u = 'lockprobe 21 05: 61 05 00';
+      const b = 'lockprobe 21 05: 61 05 81';
+      final d = diffLockProbe(a, u, b);
+      expect(d.candidates, isEmpty);
+      expect(d.noisyKeys, ['21 05']);
+    });
+
+    test('identifiers missing from a run are reported, not compared', () {
+      final d = diffLockProbe('lockprobe 21 05: 6105 80', 'lockprobe 21 06: 6106 00', 'lockprobe 21 05: 6105 80');
+      expect(d.compared, 0);
+      expect(d.missingKeys, ['21 05', '21 06']);
+    });
+
+    test('read rule', () {
+      expect(v(lockReadRule(out('corolla_lockstate_locked'), 200)), StepVerdict.pass);
+      expect(lockReadRule(out('corolla_lockstate_locked'), 200).summary, contains('START = 0x31'));
+      expect(v(lockReadRule(out('corolla_lockstate_idling'), 200)), StepVerdict.fail);
+      expect(v(lockReadRule(out('honda_lockstate_unconfigured'), 200)), StepVerdict.warn);
+      expect(v(lockReadRule('lockprobe: done LIDs 0x01-0x30: 0 answered', 200)), StepVerdict.warn);
+      expect(v(lockReadRule('', 404)), StepVerdict.fail);
+    });
+
+    test('compare step reads the two earlier steps through BringupStep.check', () {
+      final step = bringupPlanFor('toyota_2015_main_body').step('lockstate_relocked')!;
+      final saved = {
+        'lockstate_locked': out('corolla_lockstate_locked'),
+        'lockstate_unlocked': out('corolla_lockstate_unlocked'),
+      };
+      final c = step.check(out('corolla_lockstate_relocked'), 200, (id) => saved[id] ?? '')!;
+      expect(c.verdict, StepVerdict.pass);
+      expect(c.summary, contains('21 05 byte 4'));
+      final early = step.check(out('corolla_lockstate_relocked'), 200, (_) => '')!;
+      expect(early.verdict, StepVerdict.warn);
+      expect(early.summary, contains('first'));
+      // same reading every time -> nothing follows the locks
+      final none = step.check(out('corolla_lockstate_relocked'), 200, (_) => out('corolla_lockstate_relocked'))!;
+      expect(none.verdict, StepVerdict.warn);
+      expect(none.summary, contains('no byte followed the lock state'));
+    });
+
+    test('Corolla reads come after the alarm check; Honda reads are read-only probes', () {
+      final corolla = bringupPlanFor('toyota_2015_main_body');
+      final ids = corolla.steps.map((s) => s.id).toList();
+      expect(ids.indexOf('lockstate_locked'), greaterThan(ids.indexOf('alarm')));
+      expect(corolla.step('lockstate_locked')!.readOnlyProbe, isFalse,
+          reason: 'it transmits read requests on 0x750, so it is gated like any full-pack script');
+      final honda = bringupPlanFor('honda_2025_cgw');
+      expect(honda.readOnlyProbeScripts, contains('veh_probe_lockstate'));
+      for (final p in [corolla, honda]) {
+        for (final id in ['lockstate_locked', 'lockstate_unlocked', 'lockstate_relocked']) {
+          expect(p.step(id)!.actuates, isFalse);
+          expect(p.step(id)!.precondition, isNotNull);
+        }
+      }
     });
   });
 

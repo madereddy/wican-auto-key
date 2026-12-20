@@ -17,6 +17,7 @@ Always bench-verify each frame on your exact vehicle before enabling daily proxi
 | Body ECU response with ignition OFF / CAN asleep | **Unknown.** Scripts double-send to cover bus wake-up. |
 | How long an active test stays on without a keep-alive | **Unknown.** It affects `LIGHTS_HOLD_MS`. |
 | OEM alarm when unlocking over `0x750` while armed | **Unknown.** It's the critical step in `SAFETY_AND_CALIBRATION.md`. |
+| Real door lock state (which body-ECU data byte reports it) | **Unknown.** The app shows the last command it sent. Find it with `veh_probe_lockstate` (step 8a). |
 
 ## Corolla bring-up order
 
@@ -39,9 +40,15 @@ Do these in order and stop at the first failure. Windows down, key fob in your p
    - Repeat for `BIT` 0–5 of `BYTE = 1` (6 and 7 are the known unlock-all/lock-all), then `BYTE = 2`, `BIT` 0–7. One bit per run fits the default 10 s budget; to sweep several per run, raise **Scripts → max runtime** and `COUNT` (about 2.7 s per bit).
    - Put the bit that unlocks only the driver door into `UNLOCK_FRAME` in `veh_unlock_safe.be`, and the one that pops the trunk into `veh_trunk.be`. Then set `ARMED = false` again and re-upload.
    - If you later get Techstream (Toyota TIS subscription), WiCAN PRO is itself a J2534 PassThru device: install MeatPi's J2534 driver, run *Main Body → Active Test → Door Lock*, and the driver log in `C:\Users\Public\Documents\WiCAN\` records every frame; `tools/parse_techstream_log.py` converts it.
+8a. **Real lock state (read-only reads, no Techstream needed).** `veh_probe_lockstate.be` sends KWP `21 <LID>` (ReadDataByLocalIdentifier) to `0x750` for 48 local identifiers from `START` and logs every positive reply as `lockprobe 21 <LID>: <hex>`. It never sends an output-control (`30`) frame, but because it transmits on `0x750` it keeps the RPM/speed gate. Worst case about 6.8 s.
+   - Run it three times, engine off, standing at the car: doors locked with the **fob**, then unlocked with the fob, then locked again. The app's **Bring-Up Checklist** runs the three reads and compares them for you.
+   - A byte that matches in both locked runs and differs in the unlocked run follows the lock state. Bytes that differ between the two locked runs are counters or sensors and are ignored.
+   - Nothing found? Set `START` to the `next START` the log prints (`0x31`, `0x61`, …), re-upload, and do all three runs again.
+   - Unverified on the car: which LIDs exist, and whether `obd_isotp_rx` returns multi-frame replies whole (if not, only the first frame's bytes are compared). Keep a **CAN Monitor** trace of `0x758` running to see full replies. While the trace runs, also watch for a broadcast frame that changes with the locks: a passive frame would be even better than polling.
+   - Repeat the three reads once to confirm a candidate, then share the report. The app keeps showing "last command sent" until a confirmed byte is wired in.
 9. **Driveway walk-up.** Do Phase 3 calibration in `SAFETY_AND_CALIBRATION.md`. Then test both phones: walk out of range, wait at least 90 s, and walk back.
 
-Paste the logs from steps 1, 3, 5 and 7 into an issue or a chat with your coding agent; they decide the remaining script changes.
+Paste the logs from steps 1, 3, 5, 7 and 8a into an issue or a chat with your coding agent; they decide the remaining script changes.
 
 ## Required WiCAN settings
 

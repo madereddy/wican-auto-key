@@ -30,6 +30,10 @@ class StepCheck {
 /// Reads a script's output (log lines) and the HTTP status of the run.
 typedef OutputRule = StepCheck Function(String output, int httpStatus);
 
+/// Reads a script's output together with the saved outputs of earlier steps
+/// (in [BringupStep.compareWith] order; '' for a step that has not run).
+typedef CompareRule = StepCheck Function(String output, int httpStatus, List<String> earlier);
+
 class BringupStep {
   final String id;
   final String title;
@@ -68,6 +72,11 @@ class BringupStep {
   /// Something that needs a computer (edit + re-upload, J2534 capture, ...).
   final String? computerNote;
 
+  /// Steps whose saved outputs [compareRule] reads. When [compareRule] is set
+  /// it replaces [rule].
+  final List<String> compareWith;
+  final CompareRule? compareRule;
+
   const BringupStep({
     required this.id,
     required this.title,
@@ -84,7 +93,17 @@ class BringupStep {
     this.minVolts,
     this.maxVolts,
     this.computerNote,
+    this.compareWith = const [],
+    this.compareRule,
   });
+
+  /// Applies [compareRule] (with the earlier outputs) or [rule]; null when the
+  /// step has neither.
+  StepCheck? check(String output, int httpStatus, String Function(String stepId) outputOf) {
+    final cmp = compareRule;
+    if (cmp != null) return cmp(output, httpStatus, [for (final id in compareWith) outputOf(id)]);
+    return rule?.call(output, httpStatus);
+  }
 }
 
 class BringupPlan {
@@ -270,6 +289,144 @@ StepCheck ecuProbeRule(String out, int status) {
 String _firstMatchLine(String out, String needle) =>
     _lines(out).firstWhere((l) => l.contains(needle), orElse: () => needle);
 
+// ------------------------------------------------------------ lock state ----
+
+final _lockLine = RegExp(r'^lockprobe (\S+) ([0-9A-Fa-f]+): (.+)$');
+
+/// `veh_probe_lockstate` output -> {'21 05': '58056105800012', ...}: one entry
+/// per positive reply, hex compacted and upper case. Refused / silent / odd
+/// replies are not logged in this form and are skipped.
+Map<String, String> parseLockProbe(String output) {
+  final out = <String, String>{};
+  for (final l in _lines(output)) {
+    final m = _lockLine.firstMatch(l);
+    if (m == null) continue;
+    final hex = m.group(3)!.replaceAll(RegExp(r'[^0-9A-Fa-f]'), '').toUpperCase();
+    if (hex.isEmpty || hex.length.isOdd) continue;
+    out['${m.group(1)} ${m.group(2)!.toUpperCase()}'] = hex;
+  }
+  return out;
+}
+
+/// One byte that read the same in both locked runs and different unlocked.
+class LockStateCandidate {
+  /// Request, e.g. '21 05' (Toyota LID 0x05) or '22 B001' (Honda DID).
+  final String key;
+
+  /// Byte offset in the reply as logged (0 = first byte of the reply).
+  final int byteIndex;
+  final int locked;
+  final int unlocked;
+  const LockStateCandidate(this.key, this.byteIndex, this.locked, this.unlocked);
+
+  /// Bits that changed with the lock state.
+  int get mask => locked ^ unlocked;
+
+  String get description => '$key byte $byteIndex: locked ${_h(locked)}, unlocked ${_h(unlocked)} '
+      '(bits ${_h(mask)})';
+
+  static String _h(int v) => '0x${v.toRadixString(16).padLeft(2, '0').toUpperCase()}';
+}
+
+class LockProbeDiff {
+  final List<LockStateCandidate> candidates;
+
+  /// Identifiers with at least one byte that changed between the two LOCKED
+  /// runs (counters, sensors): those bytes are never candidates.
+  final List<String> noisyKeys;
+
+  /// Identifiers that did not answer in all three runs.
+  final List<String> missingKeys;
+
+  /// Identifiers that answered in all three runs.
+  final int compared;
+  const LockProbeDiff(this.candidates, this.noisyKeys, this.missingKeys, this.compared);
+}
+
+/// Locked / unlocked / locked-again comparison. A byte is a candidate when it
+/// is equal in both locked runs and different in the unlocked run; bytes that
+/// differ between the locked runs are noise.
+LockProbeDiff diffLockProbe(String lockedA, String unlocked, String lockedB) {
+  final a = parseLockProbe(lockedA), u = parseLockProbe(unlocked), b = parseLockProbe(lockedB);
+  final keys = {...a.keys, ...u.keys, ...b.keys}.toList()..sort();
+  final candidates = <LockStateCandidate>[];
+  final noisy = <String>[];
+  final missing = <String>[];
+  var compared = 0;
+  int byteAt(String hex, int i) => int.parse(hex.substring(i * 2, i * 2 + 2), radix: 16);
+  for (final k in keys) {
+    final ha = a[k], hu = u[k], hb = b[k];
+    if (ha == null || hu == null || hb == null) {
+      missing.add(k);
+      continue;
+    }
+    compared++;
+    final n = [ha.length, hu.length, hb.length].reduce((x, y) => x < y ? x : y) ~/ 2;
+    var isNoisy = ha.length != hb.length;
+    for (var i = 0; i < n; i++) {
+      final ba = byteAt(ha, i), bu = byteAt(hu, i), bb = byteAt(hb, i);
+      if (ba != bb) {
+        isNoisy = true;
+      } else if (bu != ba) {
+        candidates.add(LockStateCandidate(k, i, ba, bu));
+      }
+    }
+    if (isNoisy) noisy.add(k);
+  }
+  return LockProbeDiff(candidates, noisy, missing, compared);
+}
+
+String _nextStartTail(String out) {
+  final next = RegExp(r'next START = (0x[0-9A-Fa-f]{2})').firstMatch(out)?.group(1);
+  return next == null ? '' : ' Next range: START = $next.';
+}
+
+/// One `veh_probe_lockstate` run: did anything answer?
+StepCheck lockReadRule(String out, int status) {
+  final http = _httpProblem(status);
+  if (http != null) return http;
+  if (out.contains('BLOCKED')) {
+    return const StepCheck(StepVerdict.fail,
+        'The RPM/speed gate blocked the read. Turn the engine off (car in Park) and run it again.');
+  }
+  if (out.contains('not configured')) {
+    return const StepCheck(StepVerdict.warn,
+        'Not configured yet: set the body module address and its data IDs in the script (needs a computer).');
+  }
+  final n = parseLockProbe(out).length;
+  if (n == 0) {
+    return StepCheck(StepVerdict.warn,
+        'No identifier answered in this range.${_nextStartTail(out)} Nothing to compare yet.');
+  }
+  return StepCheck(StepVerdict.pass, '$n identifier${n == 1 ? '' : 's'} answered.${_nextStartTail(out)}');
+}
+
+/// Third run: compares locked / unlocked / locked again.
+StepCheck lockStateCompareRule(String out, int status, List<String> earlier) {
+  final base = lockReadRule(out, status);
+  if (base.verdict == StepVerdict.fail || parseLockProbe(out).isEmpty) return base;
+  if (earlier.length < 2 || earlier.any((e) => parseLockProbe(e).isEmpty)) {
+    return const StepCheck(StepVerdict.warn,
+        'Run the "locked" and "unlocked" reads first (same script range), then this one again.');
+  }
+  final d = diffLockProbe(earlier[0], earlier[1], out);
+  if (d.compared == 0) {
+    return const StepCheck(StepVerdict.warn,
+        'No identifier answered in all three runs. Check the script range was the same each time.');
+  }
+  if (d.candidates.isEmpty) {
+    return StepCheck(StepVerdict.warn,
+        'Compared ${d.compared} identifiers: no byte followed the lock state.'
+        '${d.noisyKeys.isEmpty ? '' : ' Changing on their own: ${d.noisyKeys.join(', ')}.'}'
+        '${_nextStartTail(out)} Try the next range.');
+  }
+  final shown = d.candidates.take(4).map((c) => c.description).join('; ');
+  final more = d.candidates.length > 4 ? ' (+${d.candidates.length - 4} more in the outputs)' : '';
+  return StepCheck(StepVerdict.pass,
+      'Lock-state candidate${d.candidates.length == 1 ? '' : 's'}: $shown$more. '
+      'Repeat the three reads once to confirm, then write it in the notes.');
+}
+
 /// Battery step verdict.
 StepCheck batteryRule(double? volts, BringupStep step) {
   if (volts == null) {
@@ -313,6 +470,49 @@ const _settingsStep = BringupStep(
   ],
   observation: 'Are all four set?',
 );
+
+/// Locked / unlocked / locked-again reads of `veh_probe_lockstate`; the third
+/// step compares the three (see [diffLockProbe]).
+List<BringupStep> _lockStateSteps({required bool readOnlyProbe, String? computerNote, List<String> firstInstructions = const []}) => [
+      BringupStep(
+        id: 'lockstate_locked',
+        title: 'Lock state read 1: locked',
+        why: 'The app only knows the last command it sent. This finds where the car itself reports its locks.',
+        kind: StepKind.script,
+        script: 'veh_probe_lockstate',
+        precondition: 'Engine off, doors locked with the FOB (not the app), standing at the car',
+        readOnlyProbe: readOnlyProbe,
+        rule: lockReadRule,
+        computerNote: computerNote,
+        instructions: [
+          ...firstInstructions,
+          'Reads only: nothing on the car moves. Keep the car in the same state for all three reads apart from the locks.',
+        ],
+      ),
+      BringupStep(
+        id: 'lockstate_unlocked',
+        title: 'Lock state read 2: unlocked',
+        why: 'Same reads with the doors unlocked.',
+        kind: StepKind.script,
+        script: 'veh_probe_lockstate',
+        precondition: 'Engine off, doors UNLOCKED with the fob, doors closed',
+        readOnlyProbe: readOnlyProbe,
+        rule: lockReadRule,
+      ),
+      BringupStep(
+        id: 'lockstate_relocked',
+        title: 'Lock state read 3: locked again',
+        why: 'A byte that matches both locked reads and differs unlocked follows the locks; '
+            'anything that changed between the two locked reads is noise.',
+        kind: StepKind.script,
+        script: 'veh_probe_lockstate',
+        precondition: 'Engine off, doors locked again with the fob',
+        readOnlyProbe: readOnlyProbe,
+        compareWith: const ['lockstate_locked', 'lockstate_unlocked'],
+        compareRule: lockStateCompareRule,
+        instructions: const ['Write the candidate (identifier, byte, bits) in the notes and share the report.'],
+      ),
+    ];
 
 BringupPlan _corollaPlan() => BringupPlan(
       packId: 'toyota_2015_main_body',
@@ -427,6 +627,11 @@ BringupPlan _corollaPlan() => BringupPlan(
           observation: 'Did the alarm stay silent?',
           stopOnFail: true,
         ),
+        ..._lockStateSteps(
+          readOnlyProbe: false,
+          computerNote: 'Each run reads 48 body-ECU identifiers from START (shipped as 0x01). To read the next '
+              'range, edit START in veh_probe_lockstate.be and re-upload from a computer, then redo all three reads.',
+        ),
         const BringupStep(
           id: 'lights',
           title: 'Welcome lights timing',
@@ -523,6 +728,12 @@ BringupPlan _hondaPlan() => BringupPlan(
               'driver. Run the body module\'s Door lock / unlock / driver-door / tailgate / lights / horn tests, '
               'then: python3 tools/parse_hds_log.py <capture.log>.',
           observation: 'Did you capture the door lock and unlock tests?',
+        ),
+        ..._lockStateSteps(
+          readOnlyProbe: true,
+          computerNote: 'Needs a computer first: in veh_probe_lockstate.be set BODY_TX to the body module\'s address '
+              '(from the ECU sweep) and add one read_did line per data ID i-HDS reads on the door Data List '
+              '(parse_hds_log.py lists them), then re-upload.',
         ),
       ],
     );

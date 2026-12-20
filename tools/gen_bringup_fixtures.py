@@ -25,6 +25,35 @@ B = REPO / "berry_scripts"
 IDLE = {"01 0C": {"reply": "41 0C 0B B8"}, "01 0D": {"reply": "41 0D 00"}}
 PART = {"22 F1 81": {"reply": "62 F1 81 33 38 38 30 39 2D 54 39 30 2D 41 30 31 30 00 00"}}
 
+
+def lid_replies(state: str, counter: int) -> dict:
+    """Corolla body-ECU replies for veh_probe_lockstate: LID 05 byte 4 bit 7
+    follows the locks, LID 0A carries a counter (noise), LID 10 never changes,
+    LID 11 is refused; every other LID stays silent."""
+    lock = "80" if state == "locked" else "00"
+    return {"isotp_by_tx": {
+        "4002210500000000": f"58 05 61 05 {lock} 12 00",
+        "4002210A00000000": f"58 04 61 0A {counter:02X} 00",
+        "4002211000000000": "58 04 61 10 AA 55",
+        "4002211100000000": "58 03 7F 21 12",
+    }}
+
+
+# Honda: BODY_TX and two DIDs filled in, as a user would after the i-HDS capture.
+HONDA_LOCKSTATE_EDIT = {
+    "var BODY_TX = 0 ": "var BODY_TX = 0x18DA40F1 ",
+    "# read_did('22 xxxx')": "read_did('22 B0 01')\nread_did('22 B0 02')\n# read_did('22 xxxx')",
+}
+
+
+def honda_dids(state: str) -> dict:
+    return {"uds": {
+        "22 F1 81": {"reply": "62 F1 81 33 38 38 30 39"},
+        "22 B0 01": {"reply": "62 B0 01 01" if state == "locked" else "62 B0 01 00"},
+        "22 B0 02": {"nrc": 0x31},
+    }}
+
+
 CASES = {
     "honda_obd_idling": ("honda_2025_cgw/veh_probe_obd.be", {"uds": IDLE}),
     "honda_obd_asleep": ("honda_2025_cgw/veh_probe_obd.be", {}),
@@ -44,13 +73,26 @@ CASES = {
     "corolla_health_awake": ("toyota_2015_main_body/veh_health_check.be",
                              {"uds": {"03": {"reply": "43 00"}, "07": {"reply": "47 00"}}}),
     "corolla_info": ("toyota_2015_main_body/veh_info.be", {}),
+    "corolla_lockstate_locked": ("toyota_2015_main_body/veh_probe_lockstate.be", lid_replies("locked", 1)),
+    "corolla_lockstate_unlocked": ("toyota_2015_main_body/veh_probe_lockstate.be", lid_replies("unlocked", 2)),
+    "corolla_lockstate_relocked": ("toyota_2015_main_body/veh_probe_lockstate.be", lid_replies("locked", 3)),
+    "corolla_lockstate_idling": ("toyota_2015_main_body/veh_probe_lockstate.be", {"uds": IDLE}),
+    "honda_lockstate_unconfigured": ("honda_2025_cgw/veh_probe_lockstate.be", {}),
+    "honda_lockstate_locked": ("honda_2025_cgw/veh_probe_lockstate.be", honda_dids("locked"), HONDA_LOCKSTATE_EDIT),
+    "honda_lockstate_unlocked": ("honda_2025_cgw/veh_probe_lockstate.be", honda_dids("unlocked"), HONDA_LOCKSTATE_EDIT),
+    "honda_lockstate_relocked": ("honda_2025_cgw/veh_probe_lockstate.be", honda_dids("locked"), HONDA_LOCKSTATE_EDIT),
 }
 
 
 def generate() -> str:
     out = {}
-    for key, (script, scenario) in CASES.items():
-        res = t.run_script((B / script).read_text(encoding="utf-8"), scenario)
+    for key, (script, scenario, *edit) in CASES.items():
+        src = (B / script).read_text(encoding="utf-8")
+        for old, new in (edit[0] if edit else {}).items():
+            if old not in src:
+                raise SystemExit(f"{key}: {old!r} not found in {script}")
+            src = src.replace(old, new)
+        res = t.run_script(src, scenario)
         if res.rc != 0:
             raise SystemExit(f"{key}: interpreter error: {res.stderr.strip()[:300]}")
         out[key] = "\n".join(res.logs)

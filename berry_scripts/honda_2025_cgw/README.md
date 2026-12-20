@@ -51,8 +51,9 @@ Do these in order, with the car in Park and the key fob in your pocket. Nothing 
    - The functional request makes every reachable module answer on `0x18DAF1xx`, and those replies show up in the trace.
    - Then step `START` through the addresses the trace showed. Six addresses per run fit the 10 s budget.
    - Look up each part number's prefix in a Honda parts catalog to find the body control module.
-4. **i-HDS capture.** Follow *The safe path to real frames* above.
-5. **Hand off.** Paste the logs from steps 1, 3 and 4. Only then do the placeholders get replaced:
+4. **i-HDS capture.** Follow *The safe path to real frames* above. Also open the body module's **Data List** (door lock status) while capturing: `parse_hds_log.py` lists every `22` read i-HDS made.
+4a. **Real lock state: `veh_probe_lockstate` (read-only).** It ships unconfigured and does nothing. Set `BODY_TX` to the body module's address from step 3, and add one `read_did('22 xxxx')` line per data ID from the Data List capture (at most 7 per script, 1 s each if silent). Re-upload. Run it three times: locked with the fob, unlocked with the fob, locked again. The app's **Bring-Up Checklist** compares the three and names the byte that follows the locks. It only sends `22` (ReadDataByIdentifier) requests.
+5. **Hand off.** Paste the logs from steps 1, 3, 4 and 4a. Only then do the placeholders get replaced:
    - `veh_unlock_safe` and `veh_trunk` keep the RPM/speed interlock, as on every pack.
    - The manifest moves from `telemetry_only` to `full` with `unverified` statuses.
    - The driveway test in `SAFETY_AND_CALIBRATION.md` comes before any walk-up use.
@@ -65,6 +66,7 @@ Do these in order, with the car in Park and the key fob in your pocket. Nothing 
 | `veh_health_check` | Read-only Mode 03/07 DTC scan on `0x7E0`/`0x7E8`. |
 | `veh_probe_obd` | Read-only. Asks for RPM/speed on both 11-bit `0x7E0` and 29-bit `0x18DA10F1`, and logs which one answers. Worst case about 4 s. |
 | `veh_probe_ecus` | Read-only. Sends `22 F1 81` (software/part number) once as a functional request, then to 6 directed 29-bit addresses. Worst case about 7 s. |
+| `veh_probe_lockstate` | Read-only. Reads the body module's door-lock data IDs (`22`) once you have set `BODY_TX` and the DIDs; ships unconfigured (does nothing). |
 | `veh_lock` … `veh_panic` | Placeholders. They log only and send nothing. |
 
 ## Capability manifest

@@ -52,8 +52,15 @@ void main() {
     await t.pumpAndSettle();
     await t.scrollUntilVisible(card, 200, scrollable: listScroll);
     if (find.byKey(ValueKey('skip_$stepId')).evaluate().isEmpty) {
-      await t.tap(find.descendant(of: card, matching: find.byType(ListTile)).first);
+      final header = find.descendant(of: card, matching: find.byType(ListTile)).first;
+      await t.ensureVisible(header);
       await t.pumpAndSettle();
+      await t.tap(header);
+      await t.pumpAndSettle();
+      // Opening a card collapses the one above it, so the list jumps: find it again.
+      await t.fling(find.byType(ListView), const Offset(0, 4000), 4000);
+      await t.pumpAndSettle();
+      await t.scrollUntilVisible(find.byKey(ValueKey('skip_$stepId')), 200, scrollable: listScroll);
     }
   }
 
@@ -129,6 +136,26 @@ void main() {
     await open(t, 'interlock_trunk');
     await tapKey(t, 'yes_interlock_trunk');
     expect(saved.recordOf('interlock_trunk').verdict, StepVerdict.pass);
+  });
+
+  testWidgets('lock-state: the third read compares with the two saved reads', (t) async {
+    final plan = bringupPlanFor('toyota_2015_main_body');
+    final car = FakeCar({});
+    await t.pumpWidget(host(plan, car));
+    for (final (step, fixture) in [
+      ('lockstate_locked', 'corolla_lockstate_locked'),
+      ('lockstate_unlocked', 'corolla_lockstate_unlocked'),
+      ('lockstate_relocked', 'corolla_lockstate_relocked'),
+    ]) {
+      car.outputs['veh_probe_lockstate'] = fx[fixture] as String;
+      await open(t, step);
+      await tapKey(t, 'confirm_$step');
+      await tapKey(t, 'run_$step');
+    }
+    expect(car.runs, List.filled(3, 'veh_probe_lockstate'));
+    final r = saved.recordOf('lockstate_relocked');
+    expect(r.verdict, StepVerdict.pass);
+    expect(r.summary, contains('21 05 byte 4: locked 0x80, unlocked 0x00'));
   });
 
   testWidgets('not connected: nothing is recorded, the reason is shown', (t) async {

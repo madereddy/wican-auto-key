@@ -385,6 +385,31 @@ def run_horn_check(src):
             {e[3][:8]: e[3][8:] for e in res.can_tx}.items() if pl.strip("0")]
 
 
+class LockStateProbeTests(unittest.TestCase):
+    """veh_probe_lockstate only ever reads, on both cars."""
+
+    def test_corolla_probe_sends_only_kwp_reads_to_0x750(self):
+        src = (BERRY_DIR / "toyota_2015_main_body" / "veh_probe_lockstate.be").read_text(encoding="utf-8")
+        res = run_script(src, {"isotp_by_tx": {"4002210500000000": "58 05 61 05 80 12 00"}})
+        self.assertEqual(res.rc, 0, res.stderr)
+        self.assertEqual(len(res.can_tx), 48)
+        for e in res.can_tx:
+            self.assertEqual(e[1], 0x750)
+            self.assertRegex(e[3], r"^400221[0-9A-F]{2}00000000$", "only KWP 21 (read) requests")
+        self.assertIn("lockprobe 21 05: 58056105801200", res.logs)
+        self.assertLessEqual(res.runtime_ms(), BUDGET_MS)
+
+    def test_configured_honda_probe_is_read_only(self):
+        src = (BERRY_DIR / "honda_2025_cgw" / "veh_probe_lockstate.be").read_text(encoding="utf-8")
+        src = src.replace("var BODY_TX = 0 ", "var BODY_TX = 0x18DA40F1 ").replace(
+            "# read_did('22 xxxx')", "read_did('22 B0 01')\n# read_did('22 xxxx')")
+        res = run_script(src, {"uds": {"22 B0 01": {"reply": "62 B0 01 01"}}})
+        self.assertEqual(res.rc, 0, res.stderr)
+        self.assertEqual(res.actuations, [])
+        self.assertEqual({(e[1], e[2]) for e in res.calls("uds_ext")}, {(0x18DA40F1, 0x18DAF140)})
+        self.assertIn("lockprobe 22 B001: 62 B0 01 01", res.logs)
+
+
 class StarterPackBehaviour(unittest.TestCase):
     """A pack created from berry_scripts/_template must be inert and pass the same tests."""
 

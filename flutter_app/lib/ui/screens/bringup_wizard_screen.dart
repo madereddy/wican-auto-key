@@ -107,7 +107,7 @@ class _BringupWizardScreenState extends State<BringupWizardScreen> {
           return;
         }
         output = res.output;
-        check = step.rule?.call(res.output, res.httpStatus) ??
+        check = step.check(res.output, res.httpStatus, (id) => _session.recordOf(id).output) ??
             (res.httpStatus >= 200 && res.httpStatus < 300
                 ? const StepCheck(StepVerdict.pass, 'Ran.')
                 : StepCheck(StepVerdict.fail, 'The run failed (HTTP ${res.httpStatus}).'));
