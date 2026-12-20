@@ -28,6 +28,11 @@ import '../sheets/safety_proximity_sheet.dart';
 import '../sheets/vehicle_switcher_sheet.dart';
 import '../tabs/drive_cockpit_tab.dart';
 import '../tabs/sensors_matrix_tab.dart';
+import '../theme/app_theme.dart';
+import '../widgets/ambient_backdrop.dart';
+import '../widgets/car3d/car_model.dart';
+import '../widgets/car3d/car_showroom.dart';
+import '../widgets/home_controls.dart';
 import '../widgets/vehicle_silhouette.dart';
 
 enum _ActiveView {
@@ -81,6 +86,12 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
   String? _proximityBanner;
   String? _lastDiagJson;
   String? _lastDtcReport;
+  Timer? _toastTimer;
+
+  /// Last lock state this app *commanded* (null = no lock/unlock sent yet).
+  /// The WiCAN has no door-state feedback, so this is not a sensor reading.
+  bool? _lockedState;
+  DateTime? _lockChangedAt;
 
   VehicleProfile get _vehicle => _vehicles[_selectedIndex];
 
@@ -141,6 +152,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
   @override
   void dispose() {
     unawaited(_wakelock.setEnabled(false));
+    _toastTimer?.cancel();
     _telemetrySub?.cancel();
     _telemetry.dispose();
     _coordinator.dispose();
@@ -253,6 +265,10 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     setState(() {
       _statusToast = msg;
       _statusToastOk = ok;
+    });
+    _toastTimer?.cancel();
+    _toastTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => _statusToast = null);
     });
   }
 
@@ -413,6 +429,8 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       _proximityBanner = null;
       _lastDiagJson = null;
       _lastDtcReport = null;
+      _lockedState = null;
+      _lockChangedAt = null;
     });
     if (animatePage && _vehiclePageController.hasClients) {
       _vehiclePageController.animateToPage(
@@ -484,6 +502,14 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       }
 
       if (res.isOk) {
+        if (scriptName == 'veh_lock' ||
+            scriptName == 'veh_unlock' ||
+            scriptName == 'veh_unlock_safe') {
+          setState(() {
+            _lockedState = scriptName == 'veh_lock';
+            _lockChangedAt = DateTime.now();
+          });
+        }
         _triggerLightFlash();
         final keepAlive =
             _activeView == _ActiveView.driveCockpit || _activeView == _ActiveView.sensorsMatrix;
@@ -679,15 +705,44 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     );
   }
 
-  // ---------- TESLA-AUTHENTIC HOME BUILDING BLOCKS ----------
+  // ---------- TESLA / RIVIAN HOME BUILDING BLOCKS ----------
+
+  String _ago(DateTime t) {
+    final d = DateTime.now().difference(t);
+    if (d.inSeconds < 60) return 'just now';
+    if (d.inMinutes < 60) return '${d.inMinutes} min ago';
+    if (d.inHours < 24) return '${d.inHours} h ago';
+    return '${d.inDays} d ago';
+  }
+
+  /// Headline vehicle state, Tesla-style ("Parked", "Driving", ...).
+  String get _vehicleStateLabel {
+    final snap = _snapshot;
+    if (snap != null && snap.isEngineRunning) {
+      final speed = snap.speedKmh ?? 0;
+      return speed > 0 ? 'Driving' : 'Engine On';
+    }
+    return 'Parked';
+  }
+
+  void _openShowroom(int index) {
+    final v = _vehicles[index];
+    showCarShowroom(
+      context: context,
+      vehicle: v,
+      onPaintChanged: (paint) async {
+        setState(() => _vehicles[index] = _vehicles[index].copyWith(paintColor: paint));
+        await _storage.saveVehicles(_vehicles);
+      },
+    );
+  }
 
   Widget _buildTeslaTopHeader() {
     final connected = _isCurrentVehicleConnected;
-    final proximityOn = _vehicle.proximity.enabled;
-    final coolant = _snapshot?[CanonicalSensor.coolantTempC];
+    final locked = _lockedState;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(22, 14, 14, 4),
+      padding: const EdgeInsets.fromLTRB(22, 14, 10, 4),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -701,54 +756,55 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
-                        _vehicle.name,
-                        style: const TextStyle(
-                          fontSize: 27,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: -0.6,
+                      Flexible(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            _vehicle.name,
+                            maxLines: 1,
+                            style: const TextStyle(
+                              fontSize: 28,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: -0.8,
+                            ),
+                          ),
                         ),
                       ),
                       const SizedBox(width: 4),
-                      const Icon(Icons.keyboard_arrow_down, color: Colors.white54, size: 22),
+                      const Icon(Icons.keyboard_arrow_down_rounded,
+                          color: AppColors.textSecondary, size: 24),
                     ],
                   ),
-                  const SizedBox(height: 3),
-                  Row(
+                  const SizedBox(height: 4),
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 6,
                     children: [
-                      Icon(
-                        Icons.battery_std_rounded,
-                        size: 14,
-                        color: connected ? const Color(0xFF22C55E) : Colors.white38,
-                      ),
-                      const SizedBox(width: 3),
                       Text(
-                        _vehicle.lastVoltage != null
-                            ? '${_vehicle.lastVoltage!.toStringAsFixed(1)} V'
-                            : (connected ? 'Awake' : 'Parked'),
+                        _vehicleStateLabel,
                         style: const TextStyle(
-                          fontSize: 13,
-                          color: Colors.white60,
+                          fontSize: 14,
                           fontWeight: FontWeight.w500,
+                          color: AppColors.textPrimary,
                         ),
                       ),
-                      if (coolant != null) ...[
-                        const Text('  •  ', style: TextStyle(color: Colors.white24)),
+                      if (locked != null) ...[
+                        const Text('·', style: TextStyle(color: AppColors.textTertiary)),
                         Text(
-                          '${coolant.formattedValue(_settings.units)}${coolant.displayUnit(_settings.units)}',
-                          style: const TextStyle(fontSize: 13, color: Colors.white60),
+                          locked ? 'Locked' : 'Unlocked',
+                          style: TextStyle(
+                            fontSize: 14,
+                            color: locked ? AppColors.textSecondary : AppColors.amber,
+                          ),
                         ),
                       ],
-                      const Text('  •  ', style: TextStyle(color: Colors.white24)),
+                      const Text('·', style: TextStyle(color: AppColors.textTertiary)),
                       Text(
-                        proximityOn
-                            ? 'Walk-Up Armed'
-                            : (connected ? 'BLE Connected' : 'Standby'),
+                        connected ? 'Connected' : 'Standby',
                         style: TextStyle(
-                          fontSize: 13,
-                          color: proximityOn
-                              ? const Color(0xFF22C55E)
-                              : (connected ? const Color(0xFF38BDF8) : Colors.white38),
+                          fontSize: 14,
+                          color: connected ? AppColors.link : AppColors.textTertiary,
                         ),
                       ),
                     ],
@@ -757,249 +813,357 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
               ),
             ),
           ),
+          // Tesla's signature top-right lock toggle. It only reflects the last
+          // lock/unlock command this app sent (there is no door-state feedback).
+          IconButton(
+            tooltip: locked == true ? 'Unlock' : 'Lock',
+            onPressed: (_busy || _vehicle.bleDeviceId == null)
+                ? null
+                : () => locked == true
+                    ? _runBerryScript('veh_unlock', actionId: 'unlock', label: 'Unlock')
+                    : _runBerryScript('veh_lock', actionId: 'lock', label: 'Lock'),
+            icon: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              transitionBuilder: (c, a) => ScaleTransition(scale: a, child: c),
+              child: Icon(
+                locked == true ? Icons.lock_rounded : Icons.lock_open_rounded,
+                key: ValueKey(locked),
+                size: 22,
+                color: locked == false ? AppColors.amber : Colors.white,
+              ),
+            ),
+          ),
           IconButton(
             tooltip: connected ? 'Disconnect BLE' : 'Connect BLE',
             onPressed: _busy ? null : (connected ? _disconnect : _connectCurrentVehicle),
             icon: Icon(
-              connected ? Icons.bluetooth_connected : Icons.bluetooth_searching,
+              connected ? Icons.bluetooth_connected_rounded : Icons.bluetooth_searching_rounded,
               size: 21,
-              color: connected ? const Color(0xFF38BDF8) : Colors.white54,
+              color: connected ? AppColors.link : AppColors.textSecondary,
             ),
           ),
           IconButton(
             tooltip: 'Cockpit & Alert Settings',
             onPressed: _openDriveSettingsSheet,
-            icon: const Icon(Icons.tune_rounded, size: 21, color: Colors.white54),
+            icon: const Icon(Icons.tune_rounded, size: 21, color: AppColors.textSecondary),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildHeroStageAndQuickControls() {
+  Widget _buildSecurityBanner() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: _openBluetoothSheet,
+          borderRadius: BorderRadius.circular(14),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: glassCardDecoration(tint: AppColors.amber, radius: 14),
+            child: const Row(
+              children: [
+                Icon(Icons.shield_outlined, size: 16, color: AppColors.amber),
+                SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    'Replace factory BLE PIN (123456) & AP password before daily use',
+                    style: TextStyle(fontSize: 11.5, color: Color(0xFFFFE1A8)),
+                  ),
+                ),
+                Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.amber),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeroStage() {
     final connected = _isCurrentVehicleConnected;
     final proximityOn = _vehicle.proximity.enabled;
+    final glow = connected
+        ? AppColors.link
+        : proximityOn
+            ? AppColors.armed
+            : null;
+
+    return AmbientBackdrop(
+      phase: skyPhaseFor(DateTime.now()),
+      statusGlow: glow,
+      child: Column(
+        children: [
+          SizedBox(
+            height: 226,
+            child: Stack(
+              children: [
+                // Swipeable multi-vehicle hero stage.
+                PageView.builder(
+                  controller: _vehiclePageController,
+                  itemCount: _vehicles.length,
+                  onPageChanged: (idx) {
+                    if (idx != _selectedIndex) {
+                      unawaited(_switchVehicle(idx, animatePage: false));
+                    }
+                  },
+                  itemBuilder: (ctx, idx) {
+                    final v = _vehicles[idx];
+                    final isSelected = idx == _selectedIndex;
+                    return GestureDetector(
+                      onTap: () => _openShowroom(idx),
+                      onLongPress: () => showVehicleEditorDialog(
+                        context: context,
+                        existing: v,
+                        onSave: (updated) async {
+                          setState(() => _vehicles[idx] = updated);
+                          await _storage.saveVehicles(_vehicles);
+                        },
+                      ),
+                      child: AnimatedBuilder(
+                        animation: _vehiclePageController,
+                        builder: (context, child) {
+                          // Parallax: neighbouring cars shrink and fade.
+                          var delta = 0.0;
+                          if (_vehiclePageController.hasClients &&
+                              _vehiclePageController.position.haveDimensions) {
+                            delta = ((_vehiclePageController.page ?? 0) - idx).abs();
+                          }
+                          final t = delta.clamp(0.0, 1.0);
+                          return Opacity(
+                            opacity: 1 - 0.6 * t,
+                            child: Transform.scale(scale: 1 - 0.12 * t, child: child),
+                          );
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 18),
+                          child: VehicleHeroStage(
+                            shape: CarShape.forVehicle(v),
+                            bodyStyle: v.bodyStyle,
+                            paintColor: v.paintColor,
+                            connected: isSelected && connected,
+                            proximityArmed: v.proximity.enabled,
+                            flashLights: isSelected && _flashLights,
+                            height: 200,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                Positioned(
+                  top: 0,
+                  right: 12,
+                  child: IconButton(
+                    tooltip: 'View in 3D',
+                    onPressed: () => _openShowroom(_selectedIndex),
+                    icon: const Icon(Icons.view_in_ar_rounded,
+                        size: 20, color: AppColors.textSecondary),
+                  ),
+                ),
+                Positioned(
+                  top: 6,
+                  left: 56,
+                  right: 56,
+                  child: IgnorePointer(
+                    child: Center(
+                      child: StatusToastPill(message: _statusToast, ok: _statusToastOk),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (_vehicles.length > 1)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: List.generate(_vehicles.length, (i) {
+                final active = i == _selectedIndex;
+                return AnimatedContainer(
+                  duration: const Duration(milliseconds: 220),
+                  margin: const EdgeInsets.symmetric(horizontal: 3),
+                  width: active ? 16 : 5,
+                  height: 5,
+                  decoration: BoxDecoration(
+                    color: active ? Colors.white : Colors.white24,
+                    borderRadius: BorderRadius.circular(3),
+                  ),
+                );
+              }),
+            ),
+          if (_proximityBanner != null && proximityOn)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                _proximityBanner!,
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: Color(0xFF86EFAC),
+                  fontFamily: 'monospace',
+                ),
+              ),
+            ),
+          if (!connected && _vehicle.bleDeviceId == null)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: FilledButton.icon(
+                onPressed: _busy ? null : _openBluetoothSheet,
+                icon: const Icon(Icons.bluetooth_rounded, size: 16),
+                label: Text('Pair ${_vehicle.name} WiCAN PRO'),
+              ),
+            ),
+          const SizedBox(height: 18),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQuickControls() {
     final quickActions = _vehicle.resolveQuickActions(_settings.quickControlIds);
+    final canTrigger = _vehicle.bleDeviceId != null && !_busy;
+    final size = quickActions.length >= 5 ? 56.0 : 62.0;
 
     return Column(
       children: [
-        if (!_vehicle.securityHardened)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(22, 6, 22, 0),
-            child: GestureDetector(
-              onTap: _openBluetoothSheet,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                decoration: BoxDecoration(
-                  color: const Color.fromRGBO(245, 158, 11, 0.10),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: const Color.fromRGBO(245, 158, 11, 0.30),
-                  ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: quickActions.map((action) {
+              return HoldActionButton(
+                key: ValueKey('qc_${action.id}'),
+                icon: action.icon,
+                label: action.label,
+                size: size,
+                enabled: canTrigger,
+                running: _runningActionId == action.id,
+                requireHold: action.requireLongPress,
+                destructive: action.id == 'panic',
+                onActivate: () => _runBerryScript(
+                  action.scriptName,
+                  actionId: action.id,
+                  label: action.label,
                 ),
-                child: const Row(
-                  children: [
-                    Icon(Icons.security, size: 15, color: Color(0xFFFBBF24)),
-                    SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Replace factory BLE PIN (123456) & AP password before daily use',
-                        style: TextStyle(fontSize: 11, color: Color(0xFFFDE68A)),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-
-        // Swipeable Multi-Vehicle Hero Stage (Corolla LE <-> Honda Pilot)
-        SizedBox(
-          height: 185,
-          child: PageView.builder(
-            controller: _vehiclePageController,
-            itemCount: _vehicles.length,
-            onPageChanged: (idx) {
-              if (idx != _selectedIndex) {
-                unawaited(_switchVehicle(idx, animatePage: false));
-              }
-            },
-            itemBuilder: (ctx, idx) {
-              final v = _vehicles[idx];
-              final isSelected = idx == _selectedIndex;
-              return GestureDetector(
-                onLongPress: () => showVehicleEditorDialog(
-                  context: context,
-                  existing: v,
-                  onSave: (updated) async {
-                    setState(() => _vehicles[idx] = updated);
-                    await _storage.saveVehicles(_vehicles);
-                  },
-                ),
-                child: VehicleHeroStage(
-                  bodyStyle: v.bodyStyle,
-                  paintColor: v.paintColor,
-                  connected: isSelected && connected,
-                  proximityArmed: v.proximity.enabled,
-                  flashLights: isSelected && _flashLights,
-                ),
+                onHoldHint: () => _setToast('Hold ${action.label} until the ring fills'),
+                onLongPress: _openQuickControlsCustomizer,
               );
-            },
+            }).toList(),
           ),
         ),
-
-        // Subtle multi-vehicle pagination dots
-        if (_vehicles.length > 1)
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: List.generate(_vehicles.length, (i) {
-              final active = i == _selectedIndex;
-              return AnimatedContainer(
-                duration: const Duration(milliseconds: 220),
-                margin: const EdgeInsets.symmetric(horizontal: 3),
-                width: active ? 14 : 5,
-                height: 5,
-                decoration: BoxDecoration(
-                  color: active ? Colors.white70 : Colors.white24,
-                  borderRadius: BorderRadius.circular(3),
-                ),
-              );
-            }),
-          ),
-
-        const SizedBox(height: 10),
-
-        // Subtle Connect Pill (if unpaired) or Toast / Proximity status
-        if (!connected && _vehicle.bleDeviceId == null)
-          OutlinedButton.icon(
-            onPressed: _busy ? null : _openBluetoothSheet,
-            style: OutlinedButton.styleFrom(
-              foregroundColor: Colors.white,
-              side: const BorderSide(color: Colors.white24),
-              shape: const StadiumBorder(),
-            ),
-            icon: const Icon(Icons.bluetooth, size: 15),
-            label: Text('Pair ${_vehicle.name} WiCAN PRO'),
-          ),
-        if (_statusToast != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Text(
-              _statusToast!,
-              style: TextStyle(
-                fontSize: 12,
-                color: _statusToastOk ? Colors.white60 : Colors.redAccent,
-              ),
-            ),
-          ),
-        if (_proximityBanner != null && proximityOn)
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Text(
-              _proximityBanner!,
-              style: const TextStyle(
-                fontSize: 11,
-                color: Color(0xFF86EFAC),
-                fontFamily: 'monospace',
-              ),
-            ),
-          ),
-
-        const SizedBox(height: 22),
-
-        // Tesla Signature Monochrome Quick Controls Bar (Long-press bar to customize)
-        GestureDetector(
-          onLongPress: _openQuickControlsCustomizer,
-          behavior: HitTestBehavior.translucent,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: quickActions.map((action) {
-                final isRunning = _runningActionId == action.id;
-                final canTrigger = _vehicle.bleDeviceId != null && !_busy;
-                final isPanic = action.id == 'panic';
-
-                return Column(
-                  children: [
-                    Material(
-                      color: const Color(0xFF141518),
-                      shape: const CircleBorder(),
-                      child: InkWell(
-                        customBorder: const CircleBorder(),
-                        onTap: !canTrigger
-                            ? null
-                            : action.requireLongPress
-                                ? () => _setToast(
-                                    'Hold ${action.label} to trigger safely')
-                                : () => _runBerryScript(
-                                      action.scriptName,
-                                      actionId: action.id,
-                                      label: action.label,
-                                    ),
-                        onLongPress: (!canTrigger || !action.requireLongPress)
-                            ? _openQuickControlsCustomizer
-                            : () => _runBerryScript(
-                                  action.scriptName,
-                                  actionId: action.id,
-                                  label: action.label,
-                                ),
-                        child: Container(
-                          width: quickActions.length >= 5 ? 54 : 60,
-                          height: quickActions.length >= 5 ? 54 : 60,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: isPanic && canTrigger
-                                  ? const Color.fromRGBO(239, 68, 68, 0.35)
-                                  : (canTrigger
-                                      ? const Color.fromRGBO(255, 255, 255, 0.12)
-                                      : const Color.fromRGBO(255, 255, 255, 0.04)),
-                            ),
-                          ),
-                          child: isRunning
-                              ? const SizedBox(
-                                  width: 20,
-                                  height: 20,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : Icon(
-                                  action.icon,
-                                  size: 24,
-                                  color: canTrigger
-                                      ? (isPanic ? const Color(0xFFFCA5A5) : Colors.white)
-                                      : Colors.white24,
-                                ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 7),
-                    Text(
-                      action.label,
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: canTrigger ? Colors.white60 : Colors.white24,
-                      ),
-                    ),
-                  ],
-                );
-              }).toList(),
-            ),
-          ),
+        TextButton(
+          onPressed: _openQuickControlsCustomizer,
+          style: TextButton.styleFrom(foregroundColor: AppColors.textTertiary),
+          child: const Text('Customize', style: TextStyle(fontSize: 11.5)),
         ),
-        const SizedBox(height: 6),
-        GestureDetector(
-          onTap: _openQuickControlsCustomizer,
-          child: const Text(
-            'Long-press to customize controls',
-            style: TextStyle(fontSize: 10, color: Colors.white24),
-          ),
-        ),
-        const SizedBox(height: 18),
+      ],
+    );
+  }
+
+  Widget _buildStatusRail() {
+    final connected = _isCurrentVehicleConnected;
+    final proximity = _vehicle.proximity;
+    final voltage = _vehicle.lastVoltage;
+    final rssi = _vehicle.lastRssi;
+    final coolant = _snapshot?[CanonicalSensor.coolantTempC];
+    final running = _snapshot?.isEngineRunning == true;
+
+    String batteryCaption;
+    Color? batteryAccent;
+    if (voltage == null) {
+      batteryCaption = connected ? 'Reading…' : 'Connect to read';
+    } else if (voltage >= 13.4) {
+      batteryCaption = 'Charging';
+      batteryAccent = AppColors.link;
+    } else if (voltage < 12.0) {
+      batteryCaption = 'Low — start soon';
+      batteryAccent = AppColors.amber;
+    } else {
+      batteryCaption = 'Healthy';
+      batteryAccent = AppColors.armed;
+    }
+
+    String signalCaption;
+    if (rssi == null) {
+      signalCaption = 'Not in range';
+    } else if (rssi >= proximity.unlockRssiDbm) {
+      signalCaption = 'At the door';
+    } else if (rssi > proximity.awayRssiDbm) {
+      signalCaption = 'Nearby';
+    } else {
+      signalCaption = 'Away';
+    }
+
+    final cards = <Widget>[
+      StatusCard(
+        icon: _lockedState == false ? Icons.lock_open_rounded : Icons.lock_rounded,
+        title: 'Doors',
+        value: _lockedState == null ? '—' : (_lockedState! ? 'Locked' : 'Unlocked'),
+        caption: _lockChangedAt == null ? 'No command yet' : 'Sent ${_ago(_lockChangedAt!)}',
+        accent: _lockedState == false ? AppColors.amber : null,
+        onTap: _openScriptsSheet,
+      ),
+      StatusCard(
+        icon: Icons.battery_charging_full_rounded,
+        title: '12V Battery',
+        value: voltage == null ? '—' : '${voltage.toStringAsFixed(1)} V',
+        caption: batteryCaption,
+        accent: batteryAccent,
+        onTap: () => _setActiveView(_ActiveView.sensorsMatrix),
+      ),
+      StatusCard(
+        icon: Icons.shield_outlined,
+        title: 'Walk-Up',
+        value: proximity.enabled ? 'Armed' : 'Off',
+        caption: proximity.enabled
+            ? '${proximity.unlockRssiDbm} dBm doorstep'
+            : 'Tap to set up',
+        accent: proximity.enabled ? AppColors.armed : null,
+        onTap: _openSafetyProximitySheet,
+      ),
+      StatusCard(
+        icon: Icons.bluetooth_rounded,
+        title: 'Signal',
+        value: rssi == null ? '—' : '$rssi dBm',
+        caption: signalCaption,
+        accent: connected ? AppColors.link : null,
+        visual: SignalBars(rssi: rssi, color: connected ? AppColors.link : Colors.white70),
+        onTap: _openBluetoothSheet,
+      ),
+      StatusCard(
+        icon: Icons.thermostat_rounded,
+        title: 'Engine',
+        value: coolant != null
+            ? '${coolant.formattedValue(_settings.units)}${coolant.displayUnit(_settings.units)}'
+            : (running ? 'Running' : 'Off'),
+        caption: coolant != null ? 'Coolant' : 'No live data',
+        accent: running ? AppColors.link : null,
+        onTap: () => _setActiveView(_ActiveView.driveCockpit),
+      ),
+    ];
+
+    return SizedBox(
+      height: 112,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        itemCount: cards.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 10),
+        itemBuilder: (_, i) => cards[i],
+      ),
+    );
+  }
+
+  Widget _buildHeroStageAndQuickControls() {
+    return Column(
+      children: [
+        if (!_vehicle.securityHardened) _buildSecurityBanner(),
+        _buildHeroStage(),
+        _buildQuickControls(),
+        const SizedBox(height: 8),
+        _buildStatusRail(),
+        const SizedBox(height: 20),
       ],
     );
   }
@@ -1010,112 +1174,94 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
 
     return Column(
       children: [
-        const Divider(height: 1),
-        _buildTeslaRow(
-          icon: Icons.speed_rounded,
-          iconColor: const Color(0xFF38BDF8),
-          title: 'Drive Cockpit',
-          subtitle: _telemetry.isSimulating
-              ? 'Simulator active • Gauges, Thermal & 0–60'
-              : (_snapshot?.isEngineRunning == true
-                  ? '${TelemetryUnits.convertValue(_snapshot!.speedKmh ?? 0, "km/h", _settings.units).round()} ${_settings.units == UnitSystem.imperial ? "MPH" : "KM/H"} • Live Telemetry'
-                  : 'Coolant, CVT, RPM, 0–60 Timer & Landscape Dash'),
-          onTap: () => _setActiveView(_ActiveView.driveCockpit),
+        MenuGroup(
+          title: 'Drive',
+          children: [
+            MenuRow(
+              icon: Icons.speed_rounded,
+              iconColor: AppColors.link,
+              title: 'Drive Cockpit',
+              subtitle: _telemetry.isSimulating
+                  ? 'Simulator active • Gauges, Thermal & 0–60'
+                  : (_snapshot?.isEngineRunning == true
+                      ? '${TelemetryUnits.convertValue(_snapshot!.speedKmh ?? 0, "km/h", _settings.units).round()} ${_settings.units == UnitSystem.imperial ? "MPH" : "KM/H"} • Live Telemetry'
+                      : 'Coolant, CVT, RPM, 0–60 Timer & Landscape Dash'),
+              onTap: () => _setActiveView(_ActiveView.driveCockpit),
+            ),
+            MenuRow(
+              icon: Icons.sensors_rounded,
+              title: 'Sensors & Health',
+              subtitle: sensorCount > 0
+                  ? '$sensorCount live OBD-II sensors • DTC Health Scan'
+                  : 'Full AutoPID sensor matrix & Check Engine DTC scan',
+              onTap: () => _setActiveView(_ActiveView.sensorsMatrix),
+            ),
+          ],
         ),
-        const Divider(height: 1, indent: 60),
-        _buildTeslaRow(
-          icon: Icons.sensors_rounded,
-          title: 'Sensors & Health',
-          subtitle: sensorCount > 0
-              ? '$sensorCount live OBD-II sensors • DTC Health Scan'
-              : 'Full AutoPID sensor matrix & Check Engine DTC scan',
-          onTap: () => _setActiveView(_ActiveView.sensorsMatrix),
+        MenuGroup(
+          title: 'Security',
+          children: [
+            MenuRow(
+              icon: Icons.shield_outlined,
+              iconColor: proximityOn ? AppColors.armed : null,
+              title: 'Walk-Up & Security',
+              subtitle: proximityOn
+                  ? 'Armed • Doorstep ${_vehicle.proximity.unlockRssiDbm} dBm • ${_vehicle.proximity.awayCooldownSeconds}s cooldown'
+                  : 'Purse RSSI calibration, Away Cooldown & Tap-to-Confirm',
+              onTap: _openSafetyProximitySheet,
+            ),
+            MenuRow(
+              icon: Icons.code_rounded,
+              title: 'Controls & Berry Scripts',
+              subtitle: 'Run veh_* scripts, Panic alarm & quick commands',
+              onTap: _openScriptsSheet,
+            ),
+          ],
         ),
-        const Divider(height: 1, indent: 60),
-        _buildTeslaRow(
-          icon: Icons.shield_outlined,
-          iconColor: proximityOn ? const Color(0xFF22C55E) : Colors.white70,
-          title: 'Walk-Up & Security',
-          subtitle: proximityOn
-              ? 'Armed • Doorstep ${_vehicle.proximity.unlockRssiDbm} dBm • ${_vehicle.proximity.awayCooldownSeconds}s cooldown'
-              : 'Purse RSSI calibration, Away Cooldown & Tap-to-Confirm',
-          onTap: _openSafetyProximitySheet,
-        ),
-        const Divider(height: 1, indent: 60),
-        _buildTeslaRow(
-          icon: Icons.code_rounded,
-          title: 'Controls & Berry Scripts',
-          subtitle: 'Run veh_* scripts, Panic alarm & quick commands',
-          onTap: _openScriptsSheet,
-        ),
-        const Divider(height: 1, indent: 60),
-        _buildTeslaRow(
-          icon: Icons.bluetooth_connected_rounded,
-          title: 'WiCAN Adapter & Diagnostics',
-          subtitle: _vehicle.bleDeviceName != null
-              ? '${_vehicle.bleDeviceName} • BLE pairing & frame logs'
-              : 'Not paired yet • Tap to pair WiCAN PRO',
-          onTap: _openBluetoothSheet,
-          trailingExtra: IconButton(
-            tooltip: 'BLE Frame Diagnostics',
-            onPressed: _openDiagnosticsSheet,
-            icon: const Icon(Icons.terminal_rounded, size: 18, color: Colors.white38),
-          ),
-        ),
-        const Divider(height: 1, indent: 60),
-        _buildTeslaRow(
-          icon: Icons.tune_rounded,
-          title: 'Cockpit Settings & Alerts',
-          subtitle:
-              '${_settings.units == UnitSystem.imperial ? "°F/MPH" : "°C/KMH"} • ${_settings.autoSwitchToDriveOnStart ? "Auto-Drive ON" : "Auto-Drive OFF"} • ${_settings.keepScreenAwakeInDrive ? "Awake ON" : "Awake OFF"}',
-          onTap: _openDriveSettingsSheet,
+        MenuGroup(
+          title: 'Adapter',
+          children: [
+            MenuRow(
+              icon: Icons.bluetooth_connected_rounded,
+              iconColor: _isCurrentVehicleConnected ? AppColors.link : null,
+              title: 'WiCAN Adapter & Diagnostics',
+              subtitle: _vehicle.bleDeviceName != null
+                  ? '${_vehicle.bleDeviceName} • BLE pairing & frame logs'
+                  : 'Not paired yet • Tap to pair WiCAN PRO',
+              onTap: _openBluetoothSheet,
+              trailingExtra: IconButton(
+                tooltip: 'BLE Frame Diagnostics',
+                onPressed: _openDiagnosticsSheet,
+                icon: const Icon(Icons.terminal_rounded, size: 18, color: Colors.white38),
+              ),
+            ),
+            MenuRow(
+              icon: Icons.tune_rounded,
+              title: 'Cockpit Settings & Alerts',
+              subtitle:
+                  '${_settings.units == UnitSystem.imperial ? "°F/MPH" : "°C/KMH"} • ${_settings.autoSwitchToDriveOnStart ? "Auto-Drive ON" : "Auto-Drive OFF"} • ${_settings.keepScreenAwakeInDrive ? "Awake ON" : "Awake OFF"}',
+              onTap: _openDriveSettingsSheet,
+            ),
+          ],
         ),
         const SizedBox(height: 20),
       ],
     );
   }
 
-  Widget _buildTeslaRow({
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    required VoidCallback onTap,
-    Color? iconColor,
-    Widget? trailingExtra,
-  }) {
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 22, vertical: 7),
-      leading: Icon(icon, color: iconColor ?? Colors.white70, size: 22),
-      title: Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500)),
-      subtitle: Text(
-        subtitle,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontSize: 12, color: Colors.white38),
-      ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ?trailingExtra,
-          const Icon(Icons.chevron_right, color: Colors.white24),
-        ],
-      ),
-      onTap: onTap,
-    );
-  }
-
   Widget _buildHomeBody() {
     return LayoutBuilder(
       builder: (ctx, constraints) {
-        // Tesla App 4.62 large-screen / landscape split: left menu + right car stage
+        // Large-screen / landscape split: left menu + right car stage.
         if (constraints.maxWidth >= 720) {
           return Row(
             children: [
               SizedBox(
-                width: 360,
+                width: 380,
                 child: Column(
                   children: [
                     _buildTeslaTopHeader(),
+                    const SizedBox(height: 8),
                     Expanded(child: SingleChildScrollView(child: _buildTeslaMenuList())),
                   ],
                 ),
@@ -1132,7 +1278,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
           );
         }
 
-        // Authentic single-scroll Tesla Mobile Home
+        // Single-scroll mobile home.
         return ListView(
           children: [
             _buildTeslaTopHeader(),
@@ -1240,7 +1386,21 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         }
       },
       child: Scaffold(
-        body: SafeArea(child: body),
+        body: SafeArea(
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 320),
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            transitionBuilder: (child, anim) => FadeTransition(
+              opacity: anim,
+              child: ScaleTransition(
+                scale: Tween(begin: 0.98, end: 1.0).animate(anim),
+                child: child,
+              ),
+            ),
+            child: KeyedSubtree(key: ValueKey(_activeView), child: body),
+          ),
+        ),
       ),
     );
 

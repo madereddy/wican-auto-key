@@ -13,11 +13,7 @@ Future<void> showQuickControlsSheet({
 }) {
   return showModalBottomSheet<void>(
     context: context,
-    backgroundColor: const Color(0xFF141518),
     isScrollControlled: true,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-    ),
     builder: (ctx) => _QuickControlsSheetBody(
       vehicle: vehicle,
       initialSelected: selectedIds,

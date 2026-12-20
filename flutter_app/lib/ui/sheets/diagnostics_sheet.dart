@@ -9,11 +9,7 @@ Future<void> showDiagnosticsSheet({
 }) {
   return showModalBottomSheet<void>(
     context: context,
-    backgroundColor: const Color(0xFF141518),
     isScrollControlled: true,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-    ),
     builder: (ctx) => _DiagnosticsSheetBody(
       connected: connected,
       initialJson: initialJson,
