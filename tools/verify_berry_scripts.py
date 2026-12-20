@@ -9,8 +9,8 @@ Enforces AGENTS.md invariants for EVERY pack under berry_scripts/:
 3. Balanced Berry blocks (def/if/while/for matched with end).
 4. Estimated WORST-CASE runtime of each script stays safely under WiCAN PRO's
    default 10,000 ms runtime budget (<= 8,500 ms). The estimate counts
-   sleep_ms(), receive timeouts (obd_isotp_rx / can_rx / obd_rx), uds()
-   requests at UDS_TIMEOUT_MS each (the ECM is normally asleep when parked,
+   sleep_ms(), receive timeouts (obd_isotp_rx / can_rx / obd_rx), uds() /
+   uds_ext() requests at UDS_TIMEOUT_MS each (the ECM is normally asleep when parked,
    so every OBD query times out), simple `while i < N` loop multipliers, and
    the cost of calls to helper functions defined in the same script.
 5. CAN transmit allowlist comes from the manifest (`allowed_can_tx_ids`), but a
@@ -102,7 +102,8 @@ UDS_TIMEOUT_MS = 1000
 _WAIT_PATTERNS = [
     (re.compile(r"\bsleep_ms\(\s*([A-Za-z0-9_]+)\s*\)"), None),
     (re.compile(r"\b(?:obd_isotp_rx|can_rx|obd_rx)\(\s*([A-Za-z0-9_]+)\s*\)"), None),
-    (re.compile(r"\buds\("), UDS_TIMEOUT_MS),
+    # uds() and uds_ext() (29-bit ids, e.g. Honda 0x18DAxxF1) share the same timeout.
+    (re.compile(r"\buds(?:_ext)?\("), UDS_TIMEOUT_MS),
 ]
 
 

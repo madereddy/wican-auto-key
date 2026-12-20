@@ -147,6 +147,12 @@ class LinterTests(unittest.TestCase):
         f = self.build(good_manifest(), extras={"veh_probe_body": "var ARMED = false\n" + INTERLOCKED_SRC})
         self.assertFails(f, "must be in interlocked_scripts")
 
+    def test_uds_ext_counts_against_runtime_budget(self):
+        # 29-bit requests (Honda 0x18DAxxF1) time out just like 11-bit ones.
+        src = "var i = 0\nwhile i < 9\n  uds_ext(0x18DA40F1, 0x18DAF140, '22 F1 81')\n  i += 1\nend\n"
+        self.assertEqual(v.estimate_runtime_ms(src), 9 * v.UDS_TIMEOUT_MS)
+        self.assertFails(self.build(good_manifest(), extras={"veh_probe_x": src}), "exceeds safe default budget")
+
     def test_probe_must_ship_disarmed(self):
         m = good_manifest(); m["interlocked_scripts"].append("veh_probe_body")
         f = self.build(m, extras={"veh_probe_body": "var ARMED = true\n" + INTERLOCKED_SRC})

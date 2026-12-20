@@ -34,56 +34,56 @@
   "capabilities": {
     "veh_lock": {
       "status": "placeholder",
-      "notes": "Placeholder script: logs only, sends nothing. Needs bring-up through the Central Gateway before it can actuate.",
+      "notes": "Placeholder script: logs only, sends nothing. No public frames exist for the 2023-2025 Pilot; the body module's 29-bit address and output-control requests must be captured first (veh_probe_ecus + i-HDS over WiCAN J2534, see README).",
       "verified_by": null,
       "verified_on": null,
       "firmware": null
     },
     "veh_unlock": {
       "status": "placeholder",
-      "notes": "Placeholder script: logs only, sends nothing. Needs bring-up through the Central Gateway before it can actuate.",
+      "notes": "Placeholder script: logs only, sends nothing. No public frames exist for the 2023-2025 Pilot; the body module's 29-bit address and output-control requests must be captured first (veh_probe_ecus + i-HDS over WiCAN J2534, see README).",
       "verified_by": null,
       "verified_on": null,
       "firmware": null
     },
     "veh_unlock_safe": {
       "status": "placeholder",
-      "notes": "Placeholder script: logs only, sends nothing. Needs bring-up through the Central Gateway before it can actuate.",
+      "notes": "Placeholder script: logs only, sends nothing. No public frames exist for the 2023-2025 Pilot; the body module's 29-bit address and output-control requests must be captured first (veh_probe_ecus + i-HDS over WiCAN J2534, see README).",
       "verified_by": null,
       "verified_on": null,
       "firmware": null
     },
     "veh_trunk": {
       "status": "placeholder",
-      "notes": "Placeholder script: logs only, sends nothing. Needs bring-up through the Central Gateway before it can actuate.",
+      "notes": "Placeholder script: logs only, sends nothing. No public frames exist for the 2023-2025 Pilot; the body module's 29-bit address and output-control requests must be captured first (veh_probe_ecus + i-HDS over WiCAN J2534, see README).",
       "verified_by": null,
       "verified_on": null,
       "firmware": null
     },
     "veh_lights": {
       "status": "placeholder",
-      "notes": "Placeholder script: logs only, sends nothing. Needs bring-up through the Central Gateway before it can actuate.",
+      "notes": "Placeholder script: logs only, sends nothing. No public frames exist for the 2023-2025 Pilot; the body module's 29-bit address and output-control requests must be captured first (veh_probe_ecus + i-HDS over WiCAN J2534, see README).",
       "verified_by": null,
       "verified_on": null,
       "firmware": null
     },
     "veh_horn": {
       "status": "placeholder",
-      "notes": "Placeholder script: logs only, sends nothing. Needs bring-up through the Central Gateway before it can actuate.",
+      "notes": "Placeholder script: logs only, sends nothing. No public frames exist for the 2023-2025 Pilot; the body module's 29-bit address and output-control requests must be captured first (veh_probe_ecus + i-HDS over WiCAN J2534, see README).",
       "verified_by": null,
       "verified_on": null,
       "firmware": null
     },
     "veh_panic": {
       "status": "placeholder",
-      "notes": "Placeholder script: logs only, sends nothing. Needs bring-up through the Central Gateway before it can actuate.",
+      "notes": "Placeholder script: logs only, sends nothing. No public frames exist for the 2023-2025 Pilot; the body module's 29-bit address and output-control requests must be captured first (veh_probe_ecus + i-HDS over WiCAN J2534, see README).",
       "verified_by": null,
       "verified_on": null,
       "firmware": null
     },
     "veh_health_check": {
       "status": "unverified",
-      "notes": "Read-only standard OBD-II Mode 03/07 over 0x7E0/0x7E8 (uds); not yet run on a real car.",
+      "notes": "Read-only standard OBD-II Mode 03/07 over 0x7E0/0x7E8 (uds); not yet run on a real car. Whether this platform answers 11-bit OBD is checked by veh_probe_obd.",
       "verified_by": null,
       "verified_on": null,
       "firmware": null

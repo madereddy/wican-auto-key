@@ -194,7 +194,7 @@ python3 tools/ble_ping_test.py --run-script veh_lights
 2. **iOS Device Bring-Up & TestFlight (macOS / Xcode):**
    - Follow `IOS_SETUP.md` to generate the Xcode workspace, wire our Swift files into `Runner` & `RunnerTests`, run `xcodebuild test`, and push a 90-day TestFlight build to the iPhone.
 3. **2025 Honda Pilot Bring-Up:**
-   - Probe OBD-II UDS access vs. Central Gateway (CGW) filtering on B-CAN; populate `berry_scripts/honda_2025_cgw/veh_*.be`.
+   - No public lock/unlock frames exist for the 2023–2025 Pilot; Honda diagnostics are 29-bit (`0x18DA<target>F1`). Run the read-only `veh_probe_obd` (does the car answer 11-bit OBD? if not, the shared interlock would fail open) and `veh_probe_ecus` (find the body module), then capture i-HDS *Unit Output Control* over WiCAN J2534 (`berry_scripts/honda_2025_cgw/README.md`). Actuating over 29-bit ids needs a reviewed linter change.
 4. **Optional Automated Testing / CI:**
    - Add a GitHub Actions workflow (`.github/workflows/flutter_test.yml`) to run `flutter analyze` and `flutter test` on every push.
 

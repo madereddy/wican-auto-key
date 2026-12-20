@@ -8,7 +8,7 @@ All vehicle-specific CAN IDs, extended ISO-TP sub-ECU addressing, wake-up retrie
 | :--- | :--- | :--- |
 | **`toyota_2015_main_body/`** | 2012–2017 Toyota Camry, Corolla, RAV4, Prius, Scion FR-S | 500 kbps CAN, Main Body ECU `0x750` (sub-ECU `0x40`), Service `0x30` active tests, OBD-II RPM/Speed interlock on `0x7E0`/`0x7E8`. |
 | **`honda_2015_micu/`** | 2012–2016 Honda Civic, Accord, CR-V | Pre-gateway Honda architecture; OBD-II telemetry on F-CAN (`0x7E0`/`0x7E8`), body controls on B-CAN / MICU (verify vehicle-specific frames before enabling). |
-| **`honda_2025_cgw/`** | 2023–2025 Honda Civic, Accord, CR-V, Pilot | Central Gateway (CGW) isolates interior B-CAN from OBD-II; read-only telemetry works at OBD-II, active body controls may require extended UDS session or B-CAN tap. |
+| **`honda_2025_cgw/`** | 2023–2025 Honda Civic, Accord, CR-V, Pilot | Telemetry only. Honda diagnostics are 29-bit (`0x18DA<target>F1`); no public body frames exist. Read-only probes `veh_probe_obd` / `veh_probe_ecus` plus an i-HDS capture are the bring-up path (see the pack README). |
 | **`toyota_2025_tnga/`** | 2023–2025 Toyota Camry, RAV4, Corolla, Tacoma | Modern TNGA platform with Central Gateway / Security Access on newer trims; verify diagnostic active-test access before deploying body controls. |
 
 ## Pack manifest (`vehicle.json`) and `veh_info`
