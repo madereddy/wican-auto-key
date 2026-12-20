@@ -50,6 +50,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Shared vehicle setup deep link: wicanautokey://import?p=wak1:... (always shows a confirm preview) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="wicanautokey" android:host="import" />
+            </intent-filter>
         </activity>
 
         <!-- Foreground service required for reliable pocket/purse BLE walk-up scanning -->

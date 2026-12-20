@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+import 'package:app_links/app_links.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -18,6 +19,7 @@ import '../../services/engine_mode_detector.dart';
 import '../../services/proximity_coordinator.dart';
 import '../../services/screen_wakelock_service.dart';
 import '../../services/storage_service.dart';
+import '../../services/vehicle_share_codec.dart';
 import '../../services/telemetry_service.dart';
 import '../sheets/berry_scripts_sheet.dart';
 import '../sheets/bluetooth_pairing_sheet.dart';
@@ -25,6 +27,7 @@ import '../sheets/diagnostics_sheet.dart';
 import '../sheets/drive_settings_sheet.dart';
 import '../sheets/quick_controls_sheet.dart';
 import '../sheets/safety_proximity_sheet.dart';
+import '../sheets/vehicle_share_sheet.dart';
 import '../sheets/vehicle_switcher_sheet.dart';
 import '../tabs/drive_cockpit_tab.dart';
 import '../tabs/sensors_matrix_tab.dart';
@@ -133,6 +136,47 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     });
 
     _bootstrapState();
+    _listenForShareLinks();
+  }
+
+  StreamSubscription<Uri>? _linkSub;
+
+  /// `wicanautokey://import?p=…` deep links open the import preview — never auto-import.
+  Future<void> _listenForShareLinks() async {
+    try {
+      final links = AppLinks();
+      _linkSub = links.uriLinkStream.listen(_onShareLink, onError: (_) {});
+      final initial = await links.getInitialLink();
+      if (initial != null) _onShareLink(initial);
+    } catch (_) {
+      // Platform without deep-link support (tests/desktop): ignore.
+    }
+  }
+
+  void _onShareLink(Uri uri) {
+    if (!mounted || uri.scheme != VehicleShareCodec.linkScheme) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      showImportSetupDialog(
+        context: context,
+        existingIds: _vehicles.map((e) => e.id).toSet(),
+        initialText: uri.toString(),
+        onImport: _addImportedVehicle,
+      );
+    });
+  }
+
+  Future<void> _addImportedVehicle(VehicleProfile v) async {
+    setState(() => _vehicles.add(v));
+    await _storage.saveVehicles(_vehicles);
+    await _switchVehicle(_vehicles.length - 1);
+    _promptPairAfterImport(v);
+  }
+
+  void _promptPairAfterImport(VehicleProfile v) {
+    if (!mounted) return;
+    _setToast('Imported ${v.name}. Pair its WiCAN next.', ok: true);
+    _openBluetoothSheet();
   }
 
   Future<void> _bootstrapState() async {
@@ -160,6 +204,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     unawaited(_wakelock.setEnabled(false));
     _toastTimer?.cancel();
     _lockMeInTimer?.cancel();
+    _linkSub?.cancel();
     _telemetrySub?.cancel();
     _telemetry.dispose();
     _coordinator.dispose();
@@ -644,6 +689,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
           await _coordinator.startOrUpdate(updated);
         }
       },
+      onImported: _addImportedVehicle,
       onDeleteVehicle: (index) async {
         if (_vehicles.length <= 1) return;
         setState(() {

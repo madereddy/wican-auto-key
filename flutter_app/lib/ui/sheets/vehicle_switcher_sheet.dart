@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 
 import '../../models/vehicle_profile.dart';
+import 'vehicle_share_sheet.dart';
 
 Color paintSwatchColor(VehiclePaintColor c) {
   switch (c) {
@@ -45,6 +46,8 @@ Future<void> showVehicleSwitcherSheet({
   required ValueChanged<VehicleProfile> onAddVehicle,
   required void Function(int index, VehicleProfile updated) onEditVehicle,
   required ValueChanged<int> onDeleteVehicle,
+  /// Handles a confirmed shared-setup import (add + prompt WiCAN pairing). Falls back to [onAddVehicle].
+  ValueChanged<VehicleProfile>? onImported,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -147,6 +150,15 @@ Future<void> showVehicleSwitcherSheet({
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton(
+                      tooltip: 'Share ${v.name} setup',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.qr_code_2, size: 18, color: Colors.white54),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        showShareSetupSheet(context: context, vehicle: v);
+                      },
+                    ),
+                    IconButton(
                       tooltip: 'Edit ${v.name}',
                       visualDensity: VisualDensity.compact,
                       icon: const Icon(Icons.edit_outlined, size: 18, color: Colors.white54),
@@ -203,6 +215,23 @@ Future<void> showVehicleSwitcherSheet({
                       customId: '${tpl.templateId}_${DateTime.now().millisecondsSinceEpoch}',
                     ),
                   ),
+                );
+              },
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.qr_code_scanner, color: Colors.white70),
+              title: const Text('Import setup'),
+              subtitle: const Text(
+                'Paste a setup shared from another phone (no pairing or secrets)',
+                style: TextStyle(fontSize: 12, color: Colors.white54),
+              ),
+              onTap: () {
+                Navigator.pop(ctx);
+                showImportSetupDialog(
+                  context: context,
+                  existingIds: vehicles.map((e) => e.id).toSet(),
+                  onImport: onImported ?? onAddVehicle,
                 );
               },
             ),
