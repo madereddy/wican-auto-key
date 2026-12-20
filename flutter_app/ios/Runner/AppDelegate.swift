@@ -42,23 +42,45 @@ import UserNotifications
     methodChannel.setMethodCallHandler { call, result in
       switch call.method {
       case "configureProximity":
-        guard let args = call.arguments as? [String: Any],
-              let vehicleJson = args["vehicleJson"] as? String else {
-          result(FlutterError(code: "BAD_ARGS", message: "Missing vehicleJson", details: nil))
+        // `vehiclesJson` = JSON array of every paired car (multi-car guard);
+        // the legacy single `vehicleJson` object is still accepted.
+        guard let args = call.arguments as? [String: Any] else {
+          result(FlutterError(code: "BAD_ARGS", message: "Missing arguments", details: nil))
           return
         }
-        result(bridge.configure(vehicleJson: vehicleJson))
+        let vehiclesJson = args["vehiclesJson"] as? String
+        let vehicleJson = args["vehicleJson"] as? String
+        guard vehiclesJson != nil || vehicleJson != nil else {
+          result(FlutterError(code: "BAD_ARGS", message: "Missing vehiclesJson", details: nil))
+          return
+        }
+        let selectedId = args["selectedVehicleId"] as? String
+        result(bridge.configure(
+          vehiclesJson: vehiclesJson,
+          vehicleJson: vehicleJson,
+          selectedVehicleId: selectedId
+        ))
 
       case "stopProximity":
         bridge.stop()
         result(true)
 
       case "forceArmForTesting":
-        bridge.forceArmForTesting()
+        let forceArgs = call.arguments as? [String: Any]
+        bridge.forceArmForTesting(vehicleId: forceArgs?["vehicleId"] as? String)
         result(true)
 
       case "getStatus":
         result(bridge.currentStatus())
+
+      case "noteLockCommand":
+        guard let args = call.arguments as? [String: Any],
+              let locked = args["locked"] as? Bool else {
+          result(FlutterError(code: "BAD_ARGS", message: "Missing locked", details: nil))
+          return
+        }
+        bridge.noteLockCommand(locked: locked, vehicleId: args["vehicleId"] as? String)
+        result(true)
 
       case "runScriptNative":
         guard let args = call.arguments as? [String: Any],
@@ -67,7 +89,12 @@ import UserNotifications
           return
         }
         let checkVoltage = (args["checkVoltage"] as? Bool) ?? false
-        bridge.runScriptOneShot(scriptName: scriptName, checkVoltage: checkVoltage) { res in
+        let targetVehicleId = args["vehicleId"] as? String
+        bridge.runScriptOneShot(
+          scriptName: scriptName,
+          checkVoltage: checkVoltage,
+          vehicleId: targetVehicleId
+        ) { res in
           DispatchQueue.main.async {
             switch res {
             case .success(let (status, body)):
@@ -109,7 +136,12 @@ import UserNotifications
     didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping () -> Void
   ) {
-    WicanIosProximityBridge.shared.handleNotificationAction(actionIdentifier: response.actionIdentifier)
+    // The posting code puts the car's id in userInfo["vehicleId"], so each
+    // Unlock / Lock Me In / Panic button acts on the car it was shown for.
+    WicanIosProximityBridge.shared.handleNotificationAction(
+      actionIdentifier: response.actionIdentifier,
+      userInfo: response.notification.request.content.userInfo
+    )
     completionHandler()
   }
 }

@@ -61,3 +61,9 @@ All vehicle-specific CAN/UDS logic lives on the WiCAN PRO. Every platform templa
 
 ## License
 Licensed under the **Mozilla Public License 2.0 (`MPL-2.0`)**. See [`LICENSE`](LICENSE) and [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+## Sharing a car's setup with another phone
+
+Vehicles sheet → QR icon on a vehicle → **Share setup** (QR code, "Share as text", Copy). On the other phone, scan the QR with the system camera (opens `wicanautokey://import?p=wak1:…`) or use **Import setup** and paste the text. The importer always shows a preview and waits for **Add vehicle**; it then prompts you to pair the WiCAN.
+
+The payload carries only name, subtitle, body style, paint, trunk label, pack info and proximity thresholds. It never carries BLE ids/names, RSSI/voltage, the security-hardened flag or any secret, and walk-up auto-unlock always arrives **disabled** — pair and calibrate on the new phone first. Thresholds are clamped on import (e.g. 3+ confirm samples, unlock threshold no looser than -45 dBm).

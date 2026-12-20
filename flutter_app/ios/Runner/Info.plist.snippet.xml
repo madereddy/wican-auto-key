@@ -12,5 +12,18 @@
   <array>
     <string>bluetooth-central</string>
   </array>
+
+  <!-- Shared vehicle setup deep link: wicanautokey://import?p=wak1:... (import always shows a confirm preview) -->
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>wican-auto-key.share</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>wicanautokey</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>

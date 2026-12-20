@@ -1,0 +1,99 @@
+{
+  "schema": 1,
+  "pack": "toyota_2025_tnga",
+  "contract_version": 1,
+  "display_name": "Toyota TNGA (2023-2025)",
+  "vehicles": [
+    {
+      "make": "Toyota",
+      "model": "Camry",
+      "years": "2023-2025"
+    },
+    {
+      "make": "Toyota",
+      "model": "RAV4",
+      "years": "2023-2025"
+    },
+    {
+      "make": "Toyota",
+      "model": "Corolla",
+      "years": "2023-2025"
+    },
+    {
+      "make": "Toyota",
+      "model": "Tacoma",
+      "years": "2023-2025"
+    }
+  ],
+  "support_tier": "telemetry_only",
+  "allowed_can_tx_ids": [],
+  "interlocked_scripts": [
+    "veh_unlock_safe",
+    "veh_trunk"
+  ],
+  "capabilities": {
+    "veh_lock": {
+      "status": "placeholder",
+      "notes": "Placeholder script: logs only, sends nothing. Active-test access (gateway / security access) is unverified on TNGA.",
+      "verified_by": null,
+      "verified_on": null,
+      "firmware": null
+    },
+    "veh_unlock": {
+      "status": "placeholder",
+      "notes": "Placeholder script: logs only, sends nothing. Active-test access (gateway / security access) is unverified on TNGA.",
+      "verified_by": null,
+      "verified_on": null,
+      "firmware": null
+    },
+    "veh_unlock_safe": {
+      "status": "placeholder",
+      "notes": "Placeholder script: logs only, sends nothing. Active-test access (gateway / security access) is unverified on TNGA.",
+      "verified_by": null,
+      "verified_on": null,
+      "firmware": null
+    },
+    "veh_trunk": {
+      "status": "placeholder",
+      "notes": "Placeholder script: logs only, sends nothing. Active-test access (gateway / security access) is unverified on TNGA.",
+      "verified_by": null,
+      "verified_on": null,
+      "firmware": null
+    },
+    "veh_lights": {
+      "status": "placeholder",
+      "notes": "Placeholder script: logs only, sends nothing. Active-test access (gateway / security access) is unverified on TNGA.",
+      "verified_by": null,
+      "verified_on": null,
+      "firmware": null
+    },
+    "veh_horn": {
+      "status": "placeholder",
+      "notes": "Placeholder script: logs only, sends nothing. Active-test access (gateway / security access) is unverified on TNGA.",
+      "verified_by": null,
+      "verified_on": null,
+      "firmware": null
+    },
+    "veh_panic": {
+      "status": "placeholder",
+      "notes": "Placeholder script: logs only, sends nothing. Active-test access (gateway / security access) is unverified on TNGA.",
+      "verified_by": null,
+      "verified_on": null,
+      "firmware": null
+    },
+    "veh_health_check": {
+      "status": "unverified",
+      "notes": "Read-only standard OBD-II Mode 03/07 over 0x7E0/0x7E8 (uds); not yet run on a real car.",
+      "verified_by": null,
+      "verified_on": null,
+      "firmware": null
+    },
+    "veh_info": {
+      "status": "unverified",
+      "notes": "Read-only identity script; not yet run on a real WiCAN.",
+      "verified_by": null,
+      "verified_on": null,
+      "firmware": null
+    }
+  }
+}

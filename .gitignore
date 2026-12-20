@@ -44,3 +44,4 @@ wican_backup*.json
 # Home Assistant secrets (only commit secrets.yaml.example)
 secrets.yaml
 **/secrets.yaml
+tools/berry_sim/.build/

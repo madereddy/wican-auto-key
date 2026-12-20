@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import 'package:flutter/material.dart';
 
+import 'pack_identity.dart';
+
 enum VehicleBodyStyle {
   sedan,
   suv,
@@ -49,6 +51,20 @@ class ProximityConfig {
   /// Berry script executed on Stage 1 approach (`veh_lights` by default).
   final String welcomeLightsScriptName;
 
+  /// Lock again automatically if the user walks away (signal fades) within
+  /// [walkAwayRelockWindowSeconds] of an unlock. Locking is the fail-safe direction.
+  final bool walkAwayRelock;
+
+  /// Fade threshold (dBm) for walk-away relock. Must stay well inside BLE
+  /// range so the lock can still be delivered; clamped below [unlockRssiDbm].
+  final int walkAwayLockRssiDbm;
+
+  /// How long after an unlock walk-away relock keeps watching.
+  final int walkAwayRelockWindowSeconds;
+
+  /// After an unlock, offer a one-tap "Lock me in" (notification + app).
+  final bool lockMeInPrompt;
+
   const ProximityConfig({
     this.enabled = false,
     this.unlockRssiDbm = -62,
@@ -62,6 +78,10 @@ class ProximityConfig {
     this.requireTapConfirmation = false,
     this.unlockScriptName = 'veh_unlock_safe',
     this.welcomeLightsScriptName = 'veh_lights',
+    this.walkAwayRelock = true,
+    this.walkAwayLockRssiDbm = -78,
+    this.walkAwayRelockWindowSeconds = 180,
+    this.lockMeInPrompt = true,
   });
 
   ProximityConfig copyWith({
@@ -77,6 +97,10 @@ class ProximityConfig {
     bool? requireTapConfirmation,
     String? unlockScriptName,
     String? welcomeLightsScriptName,
+    bool? walkAwayRelock,
+    int? walkAwayLockRssiDbm,
+    int? walkAwayRelockWindowSeconds,
+    bool? lockMeInPrompt,
   }) {
     return ProximityConfig(
       enabled: enabled ?? this.enabled,
@@ -91,6 +115,11 @@ class ProximityConfig {
       requireTapConfirmation: requireTapConfirmation ?? this.requireTapConfirmation,
       unlockScriptName: unlockScriptName ?? this.unlockScriptName,
       welcomeLightsScriptName: welcomeLightsScriptName ?? this.welcomeLightsScriptName,
+      walkAwayRelock: walkAwayRelock ?? this.walkAwayRelock,
+      walkAwayLockRssiDbm: walkAwayLockRssiDbm ?? this.walkAwayLockRssiDbm,
+      walkAwayRelockWindowSeconds:
+          walkAwayRelockWindowSeconds ?? this.walkAwayRelockWindowSeconds,
+      lockMeInPrompt: lockMeInPrompt ?? this.lockMeInPrompt,
     );
   }
 
@@ -107,6 +136,10 @@ class ProximityConfig {
         'requireTapConfirmation': requireTapConfirmation,
         'unlockScriptName': unlockScriptName,
         'welcomeLightsScriptName': welcomeLightsScriptName,
+        'walkAwayRelock': walkAwayRelock,
+        'walkAwayLockRssiDbm': walkAwayLockRssiDbm,
+        'walkAwayRelockWindowSeconds': walkAwayRelockWindowSeconds,
+        'lockMeInPrompt': lockMeInPrompt,
       };
 
   factory ProximityConfig.fromJson(Map<String, dynamic>? json) {
@@ -124,6 +157,11 @@ class ProximityConfig {
       requireTapConfirmation: (json['requireTapConfirmation'] as bool?) ?? false,
       unlockScriptName: (json['unlockScriptName'] as String?) ?? 'veh_unlock_safe',
       welcomeLightsScriptName: (json['welcomeLightsScriptName'] as String?) ?? 'veh_lights',
+      walkAwayRelock: (json['walkAwayRelock'] as bool?) ?? true,
+      walkAwayLockRssiDbm: (json['walkAwayLockRssiDbm'] as num?)?.toInt() ?? -78,
+      walkAwayRelockWindowSeconds:
+          (json['walkAwayRelockWindowSeconds'] as num?)?.toInt() ?? 180,
+      lockMeInPrompt: (json['lockMeInPrompt'] as bool?) ?? true,
     );
   }
 }
@@ -173,6 +211,7 @@ class VehicleTemplate {
         paintColor: paintColor,
         trunkLabel: trunkLabel,
         supportsFactoryOilTemp: supportsFactoryOilTemp,
+        berryPack: berryPack,
       );
 }
 
@@ -195,6 +234,18 @@ class VehicleProfile {
   /// User-confirmed security checklist (changed factory BLE PIN & AP password)
   final bool securityHardened;
 
+  /// Script pack (`berry_scripts/<pack>`) this car uses; selects the capability
+  /// manifest. Null = no pack chosen (custom vehicle): telemetry only.
+  final String? berryPack;
+
+  /// User confirmed they completed the driveway test (SAFETY_AND_CALIBRATION.md)
+  /// for this car. Required before walk-up auto-unlock while `veh_unlock_safe`
+  /// is only `unverified`. Per vehicle; reset if the pack changes.
+  final bool drivewayTestConfirmed;
+
+  /// Cached result of the `veh_info` identity check (persisted).
+  final PackIdentity packIdentity;
+
   /// Runtime-only telemetry (not persisted)
   double? lastVoltage;
   int? lastRssi;
@@ -211,6 +262,9 @@ class VehicleProfile {
     this.bleDeviceName,
     this.proximity = const ProximityConfig(),
     this.securityHardened = false,
+    this.berryPack,
+    this.drivewayTestConfirmed = false,
+    this.packIdentity = PackIdentity.unknown,
     this.lastVoltage,
     this.lastRssi,
   });
@@ -284,9 +338,19 @@ class VehicleProfile {
     String? bleDeviceName,
     ProximityConfig? proximity,
     bool? securityHardened,
+    String? berryPack,
+    bool clearBerryPack = false,
+    bool? drivewayTestConfirmed,
+    PackIdentity? packIdentity,
     double? lastVoltage,
     int? lastRssi,
   }) {
+    // A different WiCAN or a different pack invalidates the cached identity;
+    // a different pack also invalidates the per-car driveway-test confirmation.
+    final newPack = clearBerryPack ? null : (berryPack ?? this.berryPack);
+    final packChanged = newPack != this.berryPack;
+    final deviceChanged = clearBleDevice ||
+        (bleDeviceId != null && bleDeviceId != this.bleDeviceId);
     return VehicleProfile(
       id: id,
       name: name ?? this.name,
@@ -299,6 +363,11 @@ class VehicleProfile {
       bleDeviceName: clearBleDevice ? null : (bleDeviceName ?? this.bleDeviceName),
       proximity: proximity ?? this.proximity,
       securityHardened: securityHardened ?? this.securityHardened,
+      berryPack: newPack,
+      drivewayTestConfirmed:
+          drivewayTestConfirmed ?? (packChanged ? false : this.drivewayTestConfirmed),
+      packIdentity: packIdentity ??
+          ((packChanged || deviceChanged) ? PackIdentity.unknown : this.packIdentity),
       lastVoltage: lastVoltage ?? this.lastVoltage,
       lastRssi: lastRssi ?? this.lastRssi,
     );
@@ -316,6 +385,9 @@ class VehicleProfile {
         'bleDeviceName': bleDeviceName,
         'proximity': proximity.toJson(),
         'securityHardened': securityHardened,
+        'berryPack': berryPack,
+        'drivewayTestConfirmed': drivewayTestConfirmed,
+        'packIdentity': packIdentity.toJson(),
       };
 
   factory VehicleProfile.fromJson(Map<String, dynamic> json) {
@@ -342,7 +414,34 @@ class VehicleProfile {
       bleDeviceName: json['bleDeviceName'] as String?,
       proximity: ProximityConfig.fromJson(json['proximity'] as Map<String, dynamic>?),
       securityHardened: (json['securityHardened'] as bool?) ?? false,
+      berryPack: (json['berryPack'] as String?) ??
+          inferBerryPack(
+            id: json['id'] as String?,
+            subtitle: json['subtitle'] as String?,
+          ),
+      drivewayTestConfirmed: (json['drivewayTestConfirmed'] as bool?) ?? false,
+      packIdentity: PackIdentity.fromJson(json['packIdentity']),
     );
+  }
+
+  /// Profiles saved before packs were stored carry no `berryPack`. Recover it
+  /// from the template they were created from: the id is the template id (or
+  /// `<templateId>_<timestamp>`), else the template-specific subtitle. Fully
+  /// custom vehicles stay null (telemetry only) rather than being guessed.
+  static String? inferBerryPack({String? id, String? subtitle}) {
+    if (id != null) {
+      for (final t in templateCatalog) {
+        if (id == t.templateId || id.startsWith('${t.templateId}_')) return t.berryPack;
+      }
+    }
+    if (subtitle != null) {
+      final packs = {
+        for (final t in templateCatalog)
+          if (t.subtitle == subtitle) t.berryPack,
+      };
+      if (packs.length == 1) return packs.first;
+    }
+    return null;
   }
 
   /// Built-in multi-vehicle sample catalog across 2015-era and 2025-era platforms.

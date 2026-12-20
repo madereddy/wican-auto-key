@@ -7,10 +7,30 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
 import '../models/vehicle_profile.dart';
 import '../protocol/wican_ble_http.dart';
+import 'multi_vehicle_proximity_router.dart';
 import 'proximity_engine.dart';
+import 'walk_away_relock.dart';
 
 const String kNotifBtnUnlock = 'btn_quick_unlock';
+const String kNotifBtnLockMeIn = 'btn_lock_me_in';
 const String kNotifBtnPanic = 'btn_panic';
+
+/// Persisted list of paired cars with the walk-up guard (JSON array).
+const String kStoreVehiclesJson = 'vehicles_json';
+
+/// Legacy single-vehicle key; read once as a fallback, then removed.
+const String kStoreLegacyVehicleJson = 'active_vehicle_json';
+
+const List<NotificationButton> _kButtonsLocked = [
+  NotificationButton(id: kNotifBtnUnlock, text: 'Unlock'),
+  NotificationButton(id: kNotifBtnPanic, text: 'Panic'),
+];
+
+/// Shown after an unlock: one tap locks her in once she is seated.
+const List<NotificationButton> _kButtonsUnlocked = [
+  NotificationButton(id: kNotifBtnLockMeIn, text: 'Lock me in'),
+  NotificationButton(id: kNotifBtnPanic, text: 'Panic'),
+];
 
 /// Entry point for the Android Foreground Service isolate.
 @pragma('vm:entry-point')
@@ -47,53 +67,76 @@ class ProximityServiceController {
     );
   }
 
-  static Future<bool> startOrUpdate(VehicleProfile vehicle) async {
-    if (vehicle.bleDeviceId == null || !vehicle.proximity.enabled) {
+  /// Syncs the full set of paired cars. ONE foreground service watches every
+  /// car that has a paired WiCAN and proximity enabled; the rest are ignored.
+  static Future<bool> syncVehicles(List<VehicleProfile> vehicles) async {
+    final eligible = vehicles.where(MultiVehicleProximityRouter.isEligible).toList();
+    if (eligible.isEmpty) {
       await stop();
       return false;
     }
 
+    final payload = eligible.map((v) => v.toJson()).toList();
     await FlutterForegroundTask.saveData(
-      key: 'active_vehicle_json',
-      value: jsonEncode(vehicle.toJson()),
+      key: kStoreVehiclesJson,
+      value: jsonEncode(payload),
     );
-
-    final buttons = <NotificationButton>[
-      const NotificationButton(id: kNotifBtnUnlock, text: 'Unlock'),
-      const NotificationButton(id: kNotifBtnPanic, text: 'Panic'),
-    ];
+    // Single-vehicle storage key from older builds: superseded.
+    await FlutterForegroundTask.removeData(key: kStoreLegacyVehicleJson);
 
     if (await FlutterForegroundTask.isRunningService) {
+      // The task isolate owns the notification (it knows which car is
+      // unlocked), so it re-publishes after applying the new config.
       FlutterForegroundTask.sendDataToTask({
         'type': 'config_update',
-        'vehicle': vehicle.toJson(),
+        'vehicles': payload,
       });
-      await FlutterForegroundTask.updateService(
-        notificationTitle: 'Auto-Key Active • ${vehicle.name}',
-        notificationText: 'Walk-up guard armed (doorstep ${vehicle.proximity.unlockRssiDbm} dBm)',
-        notificationButtons: buttons,
-      );
       return true;
     }
 
+    final single = eligible.length == 1 ? eligible.first : null;
     final result = await FlutterForegroundTask.startService(
       serviceId: 7501,
-      notificationTitle: 'Auto-Key Active • ${vehicle.name}',
-      notificationText: 'Monitoring ${vehicle.name} proximity...',
-      notificationButtons: buttons,
+      notificationTitle:
+          single != null ? 'Auto-Key Active • ${single.name}' : 'Watching ${eligible.length} cars',
+      notificationText: single != null
+          ? 'Monitoring ${single.name} proximity...'
+          : eligible.map((v) => v.name).join(' · '),
+      notificationButtons: _kButtonsLocked,
       callback: startProximityCallback,
     );
     return result is ServiceRequestSuccess;
   }
 
   static Future<void> stop() async {
+    await FlutterForegroundTask.removeData(key: kStoreVehiclesJson);
+    await FlutterForegroundTask.removeData(key: kStoreLegacyVehicleJson);
     if (await FlutterForegroundTask.isRunningService) {
       await FlutterForegroundTask.stopService();
     }
   }
 
-  static void sendForceArm() {
-    FlutterForegroundTask.sendDataToTask({'type': 'force_arm'});
+  /// Arms one car for driveway testing.
+  static void sendForceArm({String? vehicleId}) {
+    FlutterForegroundTask.sendDataToTask({
+      'type': 'force_arm',
+      'vehicleId': ?vehicleId,
+    });
+  }
+
+  /// Tells the running guard that the app itself sent a lock or unlock to
+  /// [vehicleId], so that car's walk-away relock and the "Lock me in" button
+  /// follow the real state.
+  static Future<void> sendLockCommanded({
+    required bool locked,
+    required String vehicleId,
+  }) async {
+    if (!await FlutterForegroundTask.isRunningService) return;
+    FlutterForegroundTask.sendDataToTask({
+      'type': 'lock_commanded',
+      'vehicleId': vehicleId,
+      'locked': locked,
+    });
   }
 }
 
@@ -102,35 +145,38 @@ class ProximityServiceController {
 /// Scanning strategy (see AGENTS.md §3):
 /// - Android 7+ silently throttles apps that call `startScan` more than 5 times
 ///   per 30 s, so this handler keeps ONE long-running, hardware-filtered scan
-///   (FFF0 service UUID, `continuousUpdates`) instead of a new scan per cycle.
-/// - Every [kSampleIntervalMs] the strongest RSSI seen in that window (or
-///   `null` if unseen) is fed into the shared [ProximityEngine].
-/// - Scan mode is `lowLatency` only while armed/approaching (fast walk-up
-///   response) and `balanced` while in away-cooldown (battery).
-/// - Berry scripts run on a serial queue so a slow script never blocks
-///   sampling, and samples are NOT fed to the engine while our own BLE
-///   connection is open (WiCAN stops advertising while connected, which would
-///   otherwise look like "walked away" and reset the approach).
+///   (FFF0 service UUID, `continuousUpdates`) shared by EVERY paired car,
+///   instead of a new scan per cycle or per car.
+/// - Every [kSampleIntervalMs] each car's strongest RSSI seen in that window
+///   (or `null` if unseen) is fed into that car's own [ProximityEngine] by the
+///   [MultiVehicleProximityRouter].
+/// - Scan mode is `lowLatency` while ANY car is armed/approaching (fast walk-up
+///   response) and `balanced` while all are in away-cooldown (battery).
+/// - Berry scripts run on ONE serial queue (all cars) so a slow script never
+///   blocks sampling, and samples are NOT fed to ANY engine while our own BLE
+///   connection to any WiCAN is open (the radio and scan are shared, and a
+///   connected WiCAN stops advertising, which would otherwise look like
+///   "walked away" and reset the approach).
+///
+/// Notification buttons carry no payload; the router resolves them (Lock me
+/// in = most recent unlock, Unlock = pending tap-to-confirm car, Panic =
+/// strongest recently seen car). See [MultiVehicleProximityRouter].
 class ProximityBleTaskHandler extends TaskHandler {
   static const int kSampleIntervalMs = 2000;
   static const Duration _scanRestartMinGap = Duration(seconds: 8);
   static const Duration _scanHygieneRestart = Duration(minutes: 10);
   static const Duration _postScriptSettle = Duration(milliseconds: 1500);
 
-  VehicleProfile? _vehicle;
-  ProximityEngine? _engine;
+  final MultiVehicleProximityRouter _router = MultiVehicleProximityRouter();
 
   StreamSubscription<List<ScanResult>>? _scanSub;
   AndroidScanMode? _activeScanMode;
   DateTime? _lastScanStart;
-  DateTime? _lastTargetTimestamp;
-  int? _windowBestRssi;
 
   Future<void> _scriptChain = Future.value();
   int _scriptsInFlight = 0;
   DateTime? _scriptSettleUntil;
 
-  ProximityState? _lastNotifiedState;
   bool _bluetoothWasOff = false;
   bool _tickBusy = false;
 
@@ -142,74 +188,127 @@ class ProximityBleTaskHandler extends TaskHandler {
   }
 
   Future<void> _loadConfigFromStore() async {
-    final raw = await FlutterForegroundTask.getData<String>(key: 'active_vehicle_json');
-    if (raw == null || raw.isEmpty) return;
-    try {
-      final parsed = VehicleProfile.fromJson(jsonDecode(raw) as Map<String, dynamic>);
-      _vehicle = parsed;
-      _engine = ProximityEngine(config: parsed.proximity);
-    } catch (_) {}
+    final vehiclesJson = await FlutterForegroundTask.getData<String>(key: kStoreVehiclesJson);
+    final legacy = vehiclesJson == null || vehiclesJson.isEmpty
+        ? await FlutterForegroundTask.getData<String>(key: kStoreLegacyVehicleJson)
+        : null;
+    _router.sync(parseStoredVehicles(
+      vehiclesJson: vehiclesJson,
+      legacyVehicleJson: legacy,
+    ));
   }
 
   @override
   void onReceiveData(Object data) {
     if (data is! Map) return;
     final type = data['type'];
-    if (type == 'config_update' && data['vehicle'] is Map) {
-      final parsed = VehicleProfile.fromJson(
-        Map<String, dynamic>.from(data['vehicle'] as Map),
-      );
-      final deviceChanged = _vehicle?.bleDeviceId?.toUpperCase() !=
-          parsed.bleDeviceId?.toUpperCase();
-      _vehicle = parsed;
-      if (_engine == null || deviceChanged) {
-        // New car / new WiCAN: always start in away-cooldown.
-        _engine = ProximityEngine(config: parsed.proximity);
-        _windowBestRssi = null;
-        _lastTargetTimestamp = null;
-      } else {
-        _engine!.updateConfig(parsed.proximity);
+    if (type == 'config_update') {
+      final raw = data['vehicles'] ?? (data['vehicle'] != null ? [data['vehicle']] : null);
+      if (raw is List) {
+        _router.sync(raw
+            .whereType<Map>()
+            .map((m) => VehicleProfile.fromJson(Map<String, dynamic>.from(m)))
+            .toList());
+        unawaited(_publishNotification());
       }
     } else if (type == 'force_arm') {
-      _engine?.forceArmForTesting();
-      _pushStatusToUi('Armed manually for testing', null);
+      final id = (data['vehicleId'] as String?) ??
+          (_router.count == 1 ? _router.vehicleIds.first : null);
+      if (id != null && _router.vehicle(id) != null) {
+        _router.forceArm(id);
+        _pushStatusToUi(id, 'Armed manually for testing', null);
+      }
+    } else if (type == 'lock_commanded' && data['locked'] is bool) {
+      final id = data['vehicleId'];
+      if (id is String) {
+        unawaited(_onLockStateCommanded(id, locked: data['locked'] as bool));
+      }
     }
+  }
+
+  /// Keeps walk-away relock and the notification buttons in step with the
+  /// last lock / unlock that actually reached [vehicleId].
+  Future<void> _onLockStateCommanded(String vehicleId, {required bool locked}) async {
+    _router.onLockCommanded(vehicleId, locked: locked);
+    await _publishNotification();
+  }
+
+  /// Publishes the foreground notification:
+  /// 1. a car was unlocked → "CAR unlocked" with Lock me in / Panic
+  ///    (for the most recent unlock; the buttons act on THAT car),
+  /// 2. a tap-to-confirm request is pending → "At CAR — Tap Unlock",
+  /// 3. otherwise the multi-car summary ("Watching 2 cars").
+  Future<void> _publishNotification() async {
+    final unlockedId = _router.lockMeInTargetId;
+    final unlocked = unlockedId == null ? null : _router.vehicle(unlockedId);
+    if (unlocked != null && unlocked.proximity.lockMeInPrompt) {
+      final cfg = unlocked.proximity;
+      await FlutterForegroundTask.updateService(
+        notificationTitle: '${unlocked.name} unlocked',
+        notificationText: cfg.walkAwayRelock
+            ? 'Tap "Lock me in" once seated. Relocks if you walk away.'
+            : 'Tap "Lock me in" once seated.',
+        notificationButtons: _kButtonsUnlocked,
+      );
+      return;
+    }
+    final tapId = _router.pendingTapConfirmId;
+    final tapCar = tapId == null ? null : _router.vehicle(tapId);
+    if (tapCar != null) {
+      await FlutterForegroundTask.updateService(
+        notificationTitle: 'At ${tapCar.name} — Tap Unlock',
+        notificationText: 'Tap "Unlock" below to unlock doors safely',
+        notificationButtons: _kButtonsLocked,
+      );
+      return;
+    }
+    await FlutterForegroundTask.updateService(
+      notificationTitle: _router.summaryTitle,
+      notificationText: _router.summaryText,
+      notificationButtons: _kButtonsLocked,
+    );
   }
 
   @override
   void onNotificationButtonPressed(String id) {
-    final v = _vehicle;
+    final NotificationButtonKind? kind;
+    if (id == kNotifBtnPanic) {
+      kind = NotificationButtonKind.panic;
+    } else if (id == kNotifBtnLockMeIn) {
+      kind = NotificationButtonKind.lockMeIn;
+    } else if (id == kNotifBtnUnlock) {
+      kind = NotificationButtonKind.unlock;
+    } else {
+      kind = null;
+    }
+    if (kind == null) return;
+
+    final targetId = _router.resolveButtonTarget(kind);
+    final v = targetId == null ? null : _router.vehicle(targetId);
     if (v == null || v.bleDeviceId == null) return;
 
-    if (id == kNotifBtnPanic) {
-      _enqueueScript(v, 'veh_panic', checkVoltage: false);
-    } else if (id == kNotifBtnUnlock) {
-      _engine?.markUnlockedNow();
-      _enqueueScript(v, v.proximity.unlockScriptName, checkVoltage: false);
+    switch (kind) {
+      case NotificationButtonKind.panic:
+        _enqueueScript(v, 'veh_panic', checkVoltage: false);
+        break;
+      case NotificationButtonKind.lockMeIn:
+        _enqueueScript(v, 'veh_lock', checkVoltage: false);
+        break;
+      case NotificationButtonKind.unlock:
+        _router.onManualUnlockPressed(v.id);
+        _enqueueScript(v, v.proximity.unlockScriptName, checkVoltage: false);
+        break;
     }
   }
 
   void _onScanResults(List<ScanResult> results) {
-    final target = _vehicle?.bleDeviceId?.toUpperCase();
-    if (target == null) return;
-    // WiCAN PRO advertises from a rotating resolvable private address; its
-    // advertised name WiC_<device id> is stable (docs.meatpi.com BLE API), so
-    // match either the bonded address or the paired device's name.
-    final targetName = _vehicle?.bleDeviceName;
-    final nameUsable = targetName != null && targetName.startsWith('WiC_');
-    for (final r in results) {
-      final idMatch = r.device.remoteId.str.toUpperCase() == target;
-      final nameMatch = nameUsable && r.advertisementData.advName == targetName;
-      if (!idMatch && !nameMatch) continue;
-      // scanResults re-emits the accumulated list; only count fresh adverts.
-      if (_lastTargetTimestamp != null && !r.timeStamp.isAfter(_lastTargetTimestamp!)) {
-        continue;
-      }
-      _lastTargetTimestamp = r.timeStamp;
-      if (_windowBestRssi == null || r.rssi > _windowBestRssi!) {
-        _windowBestRssi = r.rssi;
-      }
-    }
+    if (_router.isEmpty) return;
+    _router.onAdverts(results.map((r) => AdvertSample(
+          address: r.device.remoteId.str,
+          advName: r.advertisementData.advName,
+          rssi: r.rssi,
+          timestamp: r.timeStamp,
+        )));
   }
 
   @override
@@ -220,12 +319,7 @@ class ProximityBleTaskHandler extends TaskHandler {
   }
 
   Future<void> _tick() async {
-    final vehicle = _vehicle;
-    final engine = _engine;
-    if (vehicle == null ||
-        engine == null ||
-        vehicle.bleDeviceId == null ||
-        !vehicle.proximity.enabled) {
+    if (_router.isEmpty) {
       await _stopScanIfRunning();
       return;
     }
@@ -236,78 +330,76 @@ class ProximityBleTaskHandler extends TaskHandler {
         if (!_bluetoothWasOff) {
           _bluetoothWasOff = true;
           _activeScanMode = null;
-          _pushStatusToUi('Bluetooth is OFF', null);
+          _pushStatusToUi(null, 'Bluetooth is OFF', null);
         }
         return;
       }
       _bluetoothWasOff = false;
 
-      await _ensureScanning(engine.state);
-
-      // Take this window's sample and start a new window.
-      final sample = _windowBestRssi;
-      _windowBestRssi = null;
+      await _ensureScanning();
 
       // While our own GATT link is open (or just closed) WiCAN is not
-      // advertising: skip the sample instead of treating it as "away".
+      // advertising: the router drops the window instead of treating it as
+      // "away" (for every car: the radio and scan are shared).
       final settle = _scriptSettleUntil;
-      if (_scriptsInFlight > 0 || (settle != null && DateTime.now().isBefore(settle))) {
-        return;
+      final linkOpen =
+          _scriptsInFlight > 0 || (settle != null && DateTime.now().isBefore(settle));
+
+      final result = _router.tick(linkOpen: linkOpen);
+      if (result.suppressed) return;
+
+      var needsNotification = false;
+      for (final u in result.updates) {
+        _pushStatusToUi(u.vehicleId, u.evaluation.reason, u.rssi);
+        if (u.stateChanged) needsNotification = true;
       }
 
-      final eval = engine.onScanSample(rssi: sample);
-      _pushStatusToUi(eval.reason, sample);
-
-      if (eval.state != _lastNotifiedState || eval.trigger != ProximityTrigger.none) {
-        _lastNotifiedState = eval.state;
-        await FlutterForegroundTask.updateService(
-          notificationTitle: 'Auto-Key • ${vehicle.name}',
-          notificationText: eval.reason,
-        );
+      for (final action in result.actions) {
+        final vehicle = _router.vehicle(action.vehicleId);
+        if (vehicle == null) continue;
+        switch (action.kind) {
+          case RouterActionKind.relock:
+            _pushStatusToUi(
+                vehicle.id, 'Walked away from unlocked car — locking', action.rssi);
+            await FlutterForegroundTask.updateService(
+              notificationTitle: 'Auto-Key • ${vehicle.name}',
+              notificationText: 'You walked away — locking doors',
+            );
+            needsNotification = false;
+            _enqueueScript(vehicle, 'veh_lock', checkVoltage: false, isRelock: true);
+            break;
+          case RouterActionKind.welcomeLights:
+            _enqueueScript(
+              vehicle,
+              vehicle.proximity.welcomeLightsScriptName,
+              checkVoltage: vehicle.proximity.enableVoltageInterlock,
+            );
+            break;
+          case RouterActionKind.unlock:
+            _enqueueScript(
+              vehicle,
+              vehicle.proximity.unlockScriptName,
+              checkVoltage: vehicle.proximity.enableVoltageInterlock,
+            );
+            break;
+          case RouterActionKind.requestTapConfirm:
+            needsNotification = true;
+            break;
+        }
       }
 
-      switch (eval.trigger) {
-        case ProximityTrigger.stage1WelcomeLights:
-          _enqueueScript(
-            vehicle,
-            vehicle.proximity.welcomeLightsScriptName,
-            checkVoltage: vehicle.proximity.enableVoltageInterlock,
-          );
-          break;
-        case ProximityTrigger.stage2DoorstepUnlock:
-          _enqueueScript(
-            vehicle,
-            vehicle.proximity.unlockScriptName,
-            checkVoltage: vehicle.proximity.enableVoltageInterlock,
-          );
-          break;
-        case ProximityTrigger.stage2RequestTapConfirmation:
-          await FlutterForegroundTask.updateService(
-            notificationTitle: 'At ${vehicle.name} — Tap Unlock',
-            notificationText: 'Tap "Unlock" below to unlock doors safely',
-          );
-          break;
-        case ProximityTrigger.none:
-          break;
-      }
+      if (needsNotification) await _publishNotification();
     } catch (e) {
-      _pushStatusToUi('Scan error: $e', null);
+      _pushStatusToUi(null, 'Scan error: $e', null);
     }
   }
 
-  AndroidScanMode _scanModeFor(ProximityState state) {
-    switch (state) {
-      case ProximityState.armedAway:
-      case ProximityState.approaching:
-        return AndroidScanMode.lowLatency;
-      case ProximityState.cooldownWaitingAway:
-      case ProximityState.disarmed:
-        return AndroidScanMode.balanced;
-    }
-  }
+  AndroidScanMode _scanMode() => _router.anyArmedOrApproaching
+      ? AndroidScanMode.lowLatency
+      : AndroidScanMode.balanced;
 
-  Future<void> _ensureScanning(ProximityState state) async {
-    final wanted = _scanModeFor(state);
+  Future<void> _ensureScanning() async {
+    final wanted = _scanMode();
     final now = DateTime.now();
     final last = _lastScanStart;
 
@@ -315,7 +407,7 @@ class ProximityBleTaskHandler extends TaskHandler {
     final needsModeChange = _activeScanMode != null && _activeScanMode!.value != wanted.value;
     final needsHygiene = last != null &&
         now.difference(last) >= _scanHygieneRestart &&
-        state != ProximityState.approaching;
+        !_router.anyApproaching;
 
     if (!needsStart && !needsModeChange && !needsHygiene) return;
 
@@ -345,6 +437,7 @@ class ProximityBleTaskHandler extends TaskHandler {
     VehicleProfile vehicle,
     String scriptName, {
     required bool checkVoltage,
+    bool isRelock = false,
   }) {
     _scriptsInFlight += 1;
     _scriptChain = _scriptChain.then((_) async {
@@ -353,6 +446,7 @@ class ProximityBleTaskHandler extends TaskHandler {
           vehicle,
           scriptName,
           checkVoltage: checkVoltage,
+          isRelock: isRelock,
         );
       } finally {
         _scriptsInFlight -= 1;
@@ -365,8 +459,10 @@ class ProximityBleTaskHandler extends TaskHandler {
     VehicleProfile vehicle,
     String scriptName, {
     required bool checkVoltage,
+    bool isRelock = false,
   }) async {
     final client = WicanBleHttpClient();
+    var reachedCar = false;
     try {
       final device = BluetoothDevice.fromId(vehicle.bleDeviceId!);
       await client.connect(device);
@@ -375,6 +471,7 @@ class ProximityBleTaskHandler extends TaskHandler {
         final vbat = await client.readBatteryVoltage();
         if (vbat != null && vbat >= vehicle.proximity.runningVoltageCutoff) {
           _pushStatusToUi(
+            vehicle.id,
             'Blocked $scriptName: engine running (${vbat.toStringAsFixed(1)} V)',
             null,
           );
@@ -383,33 +480,66 @@ class ProximityBleTaskHandler extends TaskHandler {
       }
 
       final res = await client.runBerryScript(scriptName);
+      reachedCar = true;
       final ok = res.isOk;
       final summary = ok
-          ? 'Auto-ran $scriptName (${res.latency.inMilliseconds} ms)'
+          ? (isRelock
+              ? 'Walk-away lock sent (${res.latency.inMilliseconds} ms)'
+              : 'Auto-ran $scriptName (${res.latency.inMilliseconds} ms)')
           : '$scriptName HTTP ${res.statusCode}';
 
-      await FlutterForegroundTask.updateService(
-        notificationTitle: 'Auto-Key • ${vehicle.name}',
-        notificationText: summary,
-      );
+      final cfg = vehicle.proximity;
+      if (ok && WalkAwayRelockGuard.isLockScript(scriptName)) {
+        await _onLockStateCommanded(vehicle.id, locked: true);
+        await FlutterForegroundTask.updateService(
+          notificationTitle: '${vehicle.name} locked',
+          notificationText: summary,
+        );
+      } else if (ok && WalkAwayRelockGuard.isUnlockScript(scriptName, cfg)) {
+        await _onLockStateCommanded(vehicle.id, locked: false);
+      } else if (isRelock) {
+        await FlutterForegroundTask.updateService(
+          notificationTitle: '${vehicle.name} may still be UNLOCKED',
+          notificationText: 'Walk-away lock failed ($summary). Lock it from the app.',
+          notificationButtons: _kButtonsUnlocked,
+        );
+      } else {
+        await FlutterForegroundTask.updateService(
+          notificationTitle: 'Auto-Key • ${vehicle.name}',
+          notificationText: summary,
+        );
+      }
       FlutterForegroundTask.sendDataToMain({
         'type': 'script_triggered',
+        'vehicleId': vehicle.id,
+        'vehicleName': vehicle.name,
         'script': scriptName,
         'ok': ok,
         'summary': summary,
       });
     } catch (e) {
-      _pushStatusToUi('Trigger $scriptName failed: $e', null);
+      _pushStatusToUi(vehicle.id, 'Trigger $scriptName failed: $e', null);
+      if (isRelock && !reachedCar) {
+        // Out of reach already: say so loudly instead of failing silently.
+        // (The car stays in the router's "unlocked" list, so the Lock me in
+        // button still targets it; relock stays one-shot per unlock.)
+        await FlutterForegroundTask.updateService(
+          notificationTitle: '${vehicle.name} may still be UNLOCKED',
+          notificationText: 'Walk-away lock could not reach the car. Lock it when back in range.',
+          notificationButtons: _kButtonsUnlocked,
+        );
+      }
     } finally {
       await Future.delayed(const Duration(milliseconds: 250));
       await client.disconnect();
     }
   }
 
-  void _pushStatusToUi(String message, int? rssi) {
+  void _pushStatusToUi(String? vehicleId, String message, int? rssi) {
     FlutterForegroundTask.sendDataToMain({
       'type': 'proximity_status',
-      'state': _engine?.state.name ?? 'disarmed',
+      'vehicleId': ?vehicleId,
+      'state': (vehicleId == null ? null : _router.stateOf(vehicleId))?.name ?? 'disarmed',
       'message': message,
       'rssi': rssi,
     });

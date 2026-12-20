@@ -27,10 +27,19 @@ class IosProximityBridge {
         return <String, dynamic>{};
       });
 
-  Future<bool> configure(VehicleProfile vehicle) async {
+  /// Hands iOS EVERY paired car (including `enabled: false` ones, so a disable
+  /// is persisted natively) and which one is selected in the UI (the default
+  /// target for App Intents when no car is clearly in range).
+  Future<bool> configure(
+    List<VehicleProfile> vehicles, {
+    String? selectedVehicleId,
+  }) async {
     final ok = await _methodChannel.invokeMethod<bool>(
       'configureProximity',
-      {'vehicleJson': jsonEncode(vehicle.toJson())},
+      {
+        'vehiclesJson': jsonEncode(vehicles.map((v) => v.toJson()).toList()),
+        'selectedVehicleId': ?selectedVehicleId,
+      },
     );
     return ok ?? false;
   }
@@ -39,8 +48,23 @@ class IosProximityBridge {
     await _methodChannel.invokeMethod<bool>('stopProximity');
   }
 
-  Future<void> forceArmForTesting() async {
-    await _methodChannel.invokeMethod<bool>('forceArmForTesting');
+  Future<void> forceArmForTesting({String? vehicleId}) async {
+    await _methodChannel.invokeMethod<bool>(
+      'forceArmForTesting',
+      vehicleId == null ? null : {'vehicleId': vehicleId},
+    );
+  }
+
+  /// The Flutter UI sent a lock / unlock that succeeded (see
+  /// `WicanIosProximityBridge.noteLockCommand`).
+  Future<void> noteLockCommand({
+    required bool locked,
+    required String vehicleId,
+  }) async {
+    await _methodChannel.invokeMethod<bool>(
+      'noteLockCommand',
+      {'locked': locked, 'vehicleId': vehicleId},
+    );
   }
 
   Future<Map<String, dynamic>> getStatus() async {
@@ -51,12 +75,14 @@ class IosProximityBridge {
   Future<Map<String, dynamic>> runScriptNative(
     String scriptName, {
     bool checkVoltage = false,
+    String? vehicleId,
   }) async {
     final res = await _methodChannel.invokeMethod<Map<dynamic, dynamic>>(
       'runScriptNative',
       {
         'scriptName': scriptName,
         'checkVoltage': checkVoltage,
+        'vehicleId': ?vehicleId,
       },
     );
     return res == null ? <String, dynamic>{} : Map<String, dynamic>.from(res);

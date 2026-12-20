@@ -8,12 +8,15 @@ environment:
   flutter: '>=3.44.0' # flutter_foreground_task 11.x
 
 dependencies:
+  app_links: ^7.2.2
   flutter:
     sdk: flutter
   # Pinned to final pure BSD-3-Clause release (2.0+ changed license)
   flutter_blue_plus: 1.36.8
   flutter_foreground_task: ^11.0.3
   permission_handler: ^13.1.1
+  qr_flutter: ^4.1.0
+  share_plus: ^13.3.1
   shared_preferences: ^2.3.3
   wakelock_plus: ^1.3.3
 
@@ -27,3 +30,5 @@ flutter:
   assets:
     # Optional licensed real-vehicle .glb models; see assets/models/README.md.
     - assets/models/
+    # Per-pack capability manifests (synced by tools/sync_pack_manifests.py).
+    - assets/packs/
