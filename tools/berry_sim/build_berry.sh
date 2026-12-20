@@ -15,6 +15,9 @@ got="$(git -C "$out/src" rev-parse HEAD)"
 if [ "$got" != "$BERRY_COMMIT" ]; then
   echo "ERROR: berry $BERRY_TAG is $got, expected $BERRY_COMMIT" >&2; exit 1
 fi
+# The simulator never uses the interactive REPL: build without GNU readline
+# so CI runners and laptops don't need libreadline-dev.
+sed -i.bak -e '/-DUSE_READLINE_LIB/d' -e 's/-lreadline //' "$out/src/Makefile"
 make -C "$out/src" -j"$(nproc 2>/dev/null || echo 2)" >/dev/null
 cp "$out/src/berry" "$out/berry"
 echo "$BERRY_COMMIT" > "$out/COMMIT"
