@@ -287,9 +287,10 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
 
   Future<bool> _ensurePermissions({bool forForegroundService = false}) async {
     if (Platform.isIOS) {
-      if (forForegroundService) {
-        await Permission.notification.request();
-      }
+      // Bluetooth is prompted by CoreBluetooth on first use, and notification
+      // permission is requested natively by WicanIosProximityBridge when
+      // proximity is enabled (permission_handler's iOS notification support is
+      // compiled out unless the Podfile sets PERMISSION_NOTIFICATIONS=1).
       return true;
     }
     if (!Platform.isAndroid) return true;
@@ -1095,7 +1096,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (trailingExtra != null) trailingExtra,
+          ?trailingExtra,
           const Icon(Icons.chevron_right, color: Colors.white24),
         ],
       ),

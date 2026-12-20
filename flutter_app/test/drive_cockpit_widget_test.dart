@@ -58,7 +58,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('2015 Toyota Camry Drive'), findsOneWidget);
+    expect(find.text('2015 Toyota Corolla Drive'), findsOneWidget);
     expect(find.text('2450 RPM'), findsOneWidget);
     expect(find.text('Coolant'), findsOneWidget);
     expect(find.text('Oil Temp'), findsOneWidget);

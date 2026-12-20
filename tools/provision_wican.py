@@ -5,7 +5,7 @@ One-command WiCAN PRO v6 provisioning, backup, and Berry script deployer.
 Saves you from manually copy-pasting all 8 Berry scripts when you get home:
 - Runs the Berry static safety linter before touching the device.
 - Backs up existing WiCAN PRO info, AutoPID config, and scripts into `secrets/`.
-- Uploads all 8 `veh_*.be` scripts for the chosen vehicle (`toyota_2015_main_body`, `honda_2015_micu`, `honda_2025_cgw`, or `toyota_2025_tnga`).
+- Compiles (POST /api/scripts/check) and uploads all `veh_*.be` scripts for the chosen vehicle (`toyota_2015_main_body`, `honda_2015_micu`, `honda_2025_cgw`, or `toyota_2025_tnga`).
 - Supports `--dry-run` (offline verification) and `--token` / `--password` for v6 beta.19+ auth.
 
 Examples:
@@ -55,22 +55,46 @@ class WicanHttpClient:
             return e.code, e.read().decode("utf-8", errors="replace")
 
 
+def check_berry_script(client: WicanHttpClient, source: str) -> tuple[bool, str]:
+    """Compiles a script on the device without running it (POST /api/scripts/check).
+
+    Catches Berry syntax errors AND unknown binding names (a bare name that was
+    never set is a compile error in Berry) before anything is uploaded.
+    """
+    status, text = client.request(
+        "POST", "/api/scripts/check",
+        body=json.dumps({"src": source}).encode("utf-8"),
+        content_type="application/json",
+    )
+    if status == 401:
+        return False, "HTTP 401 Unauthorized — pass --token <AppToken> (or the admin password)"
+    if not (200 <= status < 300):
+        return False, f"POST /api/scripts/check -> HTTP {status}: {text[:200]}"
+    try:
+        result = json.loads(text)
+    except json.JSONDecodeError:
+        return False, f"unexpected check reply: {text[:200]}"
+    if result.get("ok") is True:
+        return True, "compiles"
+    return False, f"compile error: {text[:300]}"
+
+
 def upload_berry_script(client: WicanHttpClient, name: str, source: str) -> tuple[bool, str]:
-    """Tries standard WiCAN v6 script save routes gracefully across beta builds."""
-    attempts = [
-        ("POST", "/api/scripts", json.dumps({"name": name, "source": source}).encode("utf-8"), "application/json"),
-        ("PUT", f"/api/scripts/{name}", json.dumps({"name": name, "source": source}).encode("utf-8"), "application/json"),
-        ("POST", "/api/scripts/save", json.dumps({"name": name, "code": source}).encode("utf-8"), "application/json"),
-    ]
-    last_err = ""
-    for method, path, body, ctype in attempts:
-        status, text = client.request(method, path, body=body, content_type=ctype)
-        if 200 <= status < 300:
-            return True, f"{method} {path} -> HTTP {status}"
-        if status == 401:
-            return False, "HTTP 401 Unauthorized — pass --token <AppToken> (WiCAN v6 beta.19+)"
-        last_err = f"{method} {path} -> HTTP {status}: {text[:120]}"
-    return False, last_err
+    """Stores a script as /data/scripts/<name>.be via the documented file route.
+
+    Scripts are plain files: POST /api/fs/upload?path=/data/scripts/<name>.be
+    with the raw source as the body (docs.meatpi.com: HTTP API > Data > Scripts).
+    """
+    path = f"/api/fs/upload?path=/data/scripts/{name}.be"
+    status, text = client.request("POST", path, body=source.encode("utf-8"),
+                                  content_type="application/octet-stream")
+    if 200 <= status < 300:
+        return True, f"POST {path} -> HTTP {status}"
+    if status == 401:
+        return False, "HTTP 401 Unauthorized — pass --token <AppToken> (or the admin password)"
+    if status == 503:
+        return False, "HTTP 503 — another file transfer is running; retry in a moment"
+    return False, f"POST {path} -> HTTP {status}: {text[:160]}"
 
 
 def main() -> int:
@@ -81,8 +105,8 @@ def main() -> int:
     parser.add_argument("--password", default="", help="Basic auth password (if not using token)")
     parser.add_argument("--vehicle", default="toyota_2015_main_body", choices=["toyota_2015_main_body", "honda_2015_micu", "honda_2025_cgw", "toyota_2025_tnga"])
     parser.add_argument("--backup", action="store_true", help="Save WiCAN backup snapshot under secrets/")
-    parser.add_argument("--deploy-scripts", action="store_true", help="Upload all 8 Berry scripts for the vehicle")
-    parser.add_argument("--verify", action="store_true", help="Verify /api/info, /api/status, and installed scripts")
+    parser.add_argument("--deploy-scripts", action="store_true", help="Upload all veh_*.be Berry scripts for the vehicle")
+    parser.add_argument("--verify", action="store_true", help="Verify /api/info, /api/battery, and installed scripts")
     parser.add_argument("--dry-run", action="store_true", help="Validate scripts & print plan without network calls")
     args = parser.parse_args()
 
@@ -123,7 +147,7 @@ def main() -> int:
         secrets_dir.mkdir(exist_ok=True)
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         backup = {"timestamp": ts, "host": args.host, "endpoints": {}}
-        for ep in ["/api/info", "/api/status", "/api/scripts", "/api/autopid", "/api/autopid/config"]:
+        for ep in ["/api/info", "/api/status", "/api/battery", "/api/scripts", "/api/autopid", "/api/autopid/config"]:
             sc, body = client.request("GET", ep)
             try:
                 backup["endpoints"][ep] = {"status": sc, "json": json.loads(body)}
@@ -135,7 +159,14 @@ def main() -> int:
 
     if args.deploy_scripts:
         print(f"==> Step 3: Uploading {len(scripts)} Berry scripts...")
+        sc_mkdir, mkdir_body = client.request("POST", "/api/fs/mkdir?path=/data/scripts")
+        if not (200 <= sc_mkdir < 300):
+            print(f"    (mkdir /data/scripts -> HTTP {sc_mkdir}: {mkdir_body.strip()[:120]}; continuing)")
         for sp in scripts:
+            ok, detail = check_berry_script(client, sp.read_text(encoding="utf-8"))
+            if not ok:
+                print(f"  [FAIL] {sp.stem}: {detail}", file=sys.stderr)
+                return 1
             ok, detail = upload_berry_script(client, sp.stem, sp.read_text(encoding="utf-8"))
             if not ok:
                 print(f"  [FAIL] {sp.stem}: {detail}", file=sys.stderr)
@@ -144,17 +175,24 @@ def main() -> int:
 
     if args.verify or args.deploy_scripts:
         print("==> Step 4: Verifying installed scripts & device status...")
-        sc_stat, stat_body = client.request("GET", "/api/status")
+        sc_bat, bat_body = client.request("GET", "/api/battery")
         sc_scr, scr_body = client.request("GET", "/api/scripts")
-        print(f"    /api/status  (HTTP {sc_stat}): {stat_body.strip()[:160]}")
+        print(f"    /api/battery (HTTP {sc_bat}): {bat_body.strip()[:160]}")
         print(f"    /api/scripts (HTTP {sc_scr}): {scr_body.strip()[:240]}")
+        try:
+            scr_json = json.loads(scr_body)
+            if scr_json.get("enabled") is False:
+                print("WARNING: script engine is OFF — Scripts > Settings > Enabled, then Submit.", file=sys.stderr)
+            print(f"    Script runtime budget: {scr_json.get('max_runtime_ms')} ms")
+        except (json.JSONDecodeError, AttributeError):
+            pass
 
         expected_names = {s.stem for s in scripts}
         missing = [n for n in sorted(expected_names) if n not in scr_body]
         if missing:
             print(f"WARNING: Scripts not listed in /api/scripts response: {missing}", file=sys.stderr)
             return 1
-        print("    All 8 contract scripts verified on WiCAN PRO!")
+        print(f"    All {len(expected_names)} scripts verified on WiCAN PRO!")
 
     return 0
 

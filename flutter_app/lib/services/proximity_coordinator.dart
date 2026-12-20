@@ -67,6 +67,14 @@ class ProximityCoordinator {
   }
 
   Future<bool> startOrUpdate(VehicleProfile vehicle) async {
+    if (_isIos && vehicle.bleDeviceId != null) {
+      // Always hand iOS the full config, including `enabled: false`. The native
+      // bridge persists it, so a disable survives app relaunch / CoreBluetooth
+      // state restoration, and App Intents (Siri, Action Button, Control
+      // Center) still know which WiCAN PRO to talk to.
+      final ok = await _iosBridge.configure(vehicle);
+      return ok && vehicle.proximity.enabled;
+    }
     if (vehicle.bleDeviceId == null || !vehicle.proximity.enabled) {
       await stop();
       return false;

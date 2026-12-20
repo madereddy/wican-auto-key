@@ -55,6 +55,15 @@ Once installed and paired to the vehicle's WiCAN PRO:
 - **Lock Screen / Control Center (iOS 18+):** Add a Control Center / Lock Screen shortcut widget bound to **Unlock Car Safely** (`veh_unlock_safe`) or **Welcome Lights** (`veh_lights`).
 - **Siri:** *"Hey Siri, unlock my car with WiCAN Auto-Key"*.
 
+## 4b. How Walk-Up Auto-Unlock Works on iPhone (and Its Limits)
+iOS gives apps no background timers, so the native guard is driven entirely by CoreBluetooth events:
+- **Arming:** after you leave Bluetooth range of the car for at least the away cooldown (default 90 s), the next reconnect arms the guard. On iPhone "away" means *out of BLE range* (typically 20–60 m), which is stricter than Android's `-86 dBm` threshold.
+- **Approach:** once armed and back in range, the phone stays connected and samples signal strength every 0.5 s. It unlocks (or posts Tap-to-Confirm) when the 3-sample average reaches the doorstep threshold on consecutive reads. Welcome lights fire once on the way in without interrupting the approach.
+- **Lingering nearby:** if you stay in range for about 2 minutes without reaching the door (car parked by the house, for example), the guard disarms until you leave range again.
+- **While near the car and not armed**, the iPhone holds an idle Bluetooth link to the WiCAN so it can tell when you walk away. A second phone cannot connect to the WiCAN during that time.
+- **Do not force-quit the app** (swipe up in the app switcher): iOS will not relaunch a force-quit app for Bluetooth events, so walk-up stops until you open it again. Normal background suspension and reboots are fine.
+- **Unlock Car Safely** (Siri, Action Button, Control Center) requires your iPhone to be unlocked. Lock, Welcome Lights and Panic still work from the Lock Screen.
+
 ## 5. Signing & Distribution (Avoid the 7-Day Free Apple ID Trap)
 - **Free Apple ID sideloading:** Provisioning profiles expire every **7 days**, causing the app to silently refuse to launch until re-signed from a Mac. Do **not** rely on 7-day sideloading for a daily-driver car key.
 - **Recommended (Apple Developer Program + TestFlight):** Archive in Xcode → Upload to **App Store Connect → TestFlight** → Invite the tester's Apple ID as an **Internal Tester**. TestFlight builds stay valid for **90 days**, update over-the-air with zero cables, and never require App Store public review.

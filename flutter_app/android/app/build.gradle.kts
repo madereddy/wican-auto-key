@@ -6,7 +6,8 @@ plugins {
 
 android {
     namespace = "com.local.wican.wican_auto_key"
-    compileSdk = flutter.compileSdkVersion
+    // permission_handler_android 13.x requires compiling against API 37+.
+    compileSdk = maxOf(flutter.compileSdkVersion, 37)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

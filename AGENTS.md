@@ -35,16 +35,24 @@ Do **NOT** weaken, bypass, or remove any of these invariants during refactors or
    - Enabling proximity while standing near the car MUST start in `cooldownWaitingAway` (never fire immediately).
    - Keep **Tap-to-Confirm Mode** and **Hold-for-Panic (`veh_panic`)** first-class features.
 2. **Defense-in-Depth Moving/Running Interlocks:**
-   - **Phone side:** Check 12V battery voltage via `GET /api/status` and abort auto-unlock if `>= 13.4 V` (alternator charging / engine running).
+   - **Phone side:** Check 12V battery voltage via `GET /api/battery` (`{"voltage": 12.6}`; `/api/status` has no voltage) and abort auto-unlock if `>= 13.4 V` (alternator charging / engine running).
    - **WiCAN Berry side:** `veh_unlock_safe.be` and `veh_trunk.be` MUST check OBD-II RPM (`01 0C`) and Speed (`01 0D`) on `0x7E0`/`0x7E8` and abort if `RPM > 0` or `Speed > 0`.
 3. **Berry Runtime Budget Safety:**
-   - WiCAN PRO's default Berry runtime budget is **10 seconds** (configurable up to 120 s). Any script that turns ON an active test (horn, headlights) MUST turn it OFF well inside the configured budget (default `<= 7s` total runtime unless explicitly documented).
+   - WiCAN PRO's default Berry runtime budget is **10 seconds** (configurable up to 120 s). Any script that turns ON an active test (horn, headlights) MUST turn it OFF well inside the configured budget. `tools/verify_berry_scripts.py` enforces an estimated **worst-case** runtime of `<= 8.5 s` per script, counting `sleep_ms`, receive timeouts (`obd_isotp_rx`/`can_rx`/`obd_rx`), each `uds()` call as a 1 s timeout (the ECM is asleep when parked), loops, and helper-function calls.
 4. **CAN Bus Safety:**
    - Confine Corolla active-test commands strictly to Main Body ECU `0x750` (sub-ECU `0x40`, Service `0x30`). Never transmit to powertrain/ABS/airbag/steering broadcast IDs (`0x000`–`0x6FF`).
+   - `veh_probe_body.be` (body-ECU bit probe for finding frames without Techstream) MUST ship with `ARMED = false` and keep the RPM/speed gate; the linter enforces both.
 5. **Security & Secrets Hygiene:**
    - Never commit WiCAN v6 App Tokens, custom Wi-Fi passwords, private BLE passkeys, keystores, or `.env` files.
    - Keep the in-app reminder banner active until the user confirms factory BLE PIN (`123456`) and AP password (`@meatpi#`) were replaced.
    - Always disconnect BLE shortly (~250 ms) after completing a command so WiCAN's shared 2.4 GHz radio returns to Wi-Fi/advertising.
+     - **iOS walk-up exception:** while proximity is *enabled* on iPhone, `WicanIosProximityBridge` deliberately keeps an idle link (or a pending `connect`) to the WiCAN — it is the only background wake source iOS offers and the only way to prove the user left range. With proximity *disabled*, iOS releases the link ~250 ms after each command like everywhere else.
+6. **iOS Away Proof (`WicanIosProximityBridge.swift`):**
+   - The guard arms ONLY when a pending connect completes `>= awayCooldownSeconds` after the last disconnect (phone was genuinely out of BLE range). Never arm from a timer, and never let a self-initiated disconnect count as "away" (they are always followed by an immediate re-connect).
+   - Enabling proximity, changing the paired WiCAN, a normal (non-restoration) launch and a Bluetooth power cycle MUST restart the away clock.
+   - Disabling proximity MUST be persisted natively (`ProximityCoordinator` sends `enabled: false` via `configureProximity`) so CoreBluetooth State Restoration cannot silently re-arm it.
+   - `UnlockCarSafelyIntent` MUST require device authentication (`authenticationPolicy = .requiresAuthentication` on iOS 17+, `isProtectedDataAvailable` guard on iOS 16).
+7. **Android Scan Budget (`proximity_foreground_service.dart`):** Android 7+ silently drops scans from apps that call `startScan` more than 5 times per 30 s. Keep ONE long-running FFF0-filtered scan (`continuousUpdates: true`) sampled every 2 s, restart it at most once per 8 s, and never feed the engine samples while our own GATT link is open (WiCAN stops advertising while connected).
 
 ---
 
@@ -57,12 +65,12 @@ Do **NOT** weaken, bypass, or remove any of these invariants during refactors or
   - **Android:** Uses ATT-acknowledged indications (`forceIndications: true`) + `createBond()` + `mtu: 517`.
   - **iOS:** CoreBluetooth automatically selects **notifications** when both notify & indicate are offered. Therefore, iOS **MUST** run with `useNotifications: true` and send `CREDIT` frames (type `6`, `uint32 LE` cumulative bytes) every `4096` bytes during downloads, or WiCAN stalls after 16 KB and closes the stream after 30 s.
   - **iOS Connect Guards:** NEVER call `device.createBond()` or pass an explicit `mtu:` request on iOS (CoreBluetooth manages MTU and triggers the passkey prompt automatically on first encrypted GATT access).
-- **Dependency Pinning:** Keep `flutter_blue_plus: 1.36.8` pinned (final pure BSD-3-Clause release; `2.0+` changed licensing and API signatures).
+- **Dependency Pinning:** Keep `flutter_blue_plus: 1.36.8` pinned (final pure BSD-3-Clause release; `2.0+` changed licensing and API signatures). This pin also holds `wakelock_plus` at `1.8.0`. `flutter_foreground_task` is on `11.x` (requires Flutter `>= 3.44`; CI pins the Flutter version).
 
 ### Platform Differences (Android vs. iPhone)
 | Area | Android | iPhone (iOS) |
 | :--- | :--- | :--- |
-| **Background Proximity** | `flutter_foreground_task` (`connectedDevice` FGS) scans every 4 s with live RSSI | CoreBluetooth coalesces duplicate adverts in background (`AllowDuplicates` ignored) & throttles scans. Pure-Dart `flutter_blue_plus` listeners suspend. Needs **native Swift `CBCentralManager` + State Restoration** (`UIBackgroundModes: bluetooth-central`) and pending-connect / `readRSSI()` or **App Intents / Control Center / Action Button** triggers. |
+| **Background Proximity** | `flutter_foreground_task` (`connectedDevice` FGS) runs one continuous FFF0-filtered scan (`lowLatency` when armed, `balanced` in cooldown) sampled every 2 s | CoreBluetooth coalesces duplicate adverts in background (`AllowDuplicates` ignored) & throttles scans. Pure-Dart `flutter_blue_plus` listeners suspend. Needs **native Swift `CBCentralManager` + State Restoration** (`UIBackgroundModes: bluetooth-central`) and pending-connect / `readRSSI()` or **App Intents / Control Center / Action Button** triggers. |
 | **Device ID** | Hardware MAC address | Per-app, per-device random UUID (`CBPeripheral.identifier`) — cannot share paired IDs across phones. |
 | **GATT Cache** | Reconnect after initial `createBond()` if `FFF3`/`FFF4` missing | Aggressively cached by iOS; after WiCAN firmware updates, user must **Forget This Device** in iOS Bluetooth Settings. |
 | **Distribution** | Direct APK / `flutter run` | Free Apple ID expires every **7 days**. Use paid Apple Developer Program + **TestFlight** (90-day OTA builds) for reliable daily spouse use. |
@@ -164,7 +172,7 @@ python3 tools/ble_ping_test.py --run-script veh_lights
 
 ## 7. Live Telemetry & Driving Cockpit Architecture (`v0.4.0+`)
 
-- **Data Source:** Polls WiCAN PRO v6 `GET /api/autopid/data` every ~1.2 s while the `Drive` or `Sensors` tab is open (and checks `GET /api/autopid` + `GET /api/status` every 5th cycle for pause reasons and 12V battery fallback).
+- **Data Source:** Polls WiCAN PRO v6 `GET /api/autopid/data` every ~1.2 s while the `Drive` or `Sensors` tab is open (and checks `GET /api/autopid` + `GET /api/battery` every 5th cycle for pause reasons and 12V battery fallback).
 - **Zero Hardcoded Vehicle Sensor Assumptions:** `TelemetryParser` normalizes common OBD-II / AutoPID keys into canonical sensors (`coolant_temp_c`, `oil_temp_c`, `cvt_temp_c`, `rpm`, `speed_kmh`, etc.) and automatically exposes any unknown/custom AutoPID keys under `SensorCategory.custom`.
 - **2015 Toyota Corolla `2ZR-FE` Oil Temp Note:** Do NOT synthesize fake oil temperatures on the 2015 Corolla; `oil_temp_c` stays `null` (rendered as `N/A`) unless the car actually publishes PID `01 5C` or a custom oil temp parameter.
 - **BLE Radio Courtesy:** Active telemetry polling automatically pauses before firing Berry scripts (`veh_*`) and stops when leaving the `Drive`/`Sensors` tabs so WiCAN PRO's shared 2.4 GHz radio returns cleanly to Wi-Fi/standby.
@@ -190,7 +198,7 @@ python3 tools/ble_ping_test.py --run-script veh_lights
 
 ## 10. Home Assistant Package & Vehicle Appearance (`v0.7.0+`)
 
-- **`home_assistant/packages/wican_auto_key.yaml`**: Drop-in HA package wiring all 8 standardized `veh_*` Berry scripts via `rest_command` (Bearer App Token auth via `!secret`, `"async": true` on multi-second scripts) + low-12V battery and nighttime driveway welcome-lights automations. Pair with `jay-oswald/ha-wican` (> `2.0.0-beta3`) via HACS for local webhook telemetry (zero MQTT required).
+- **`home_assistant/packages/wican_auto_key.yaml`**: Drop-in HA package wiring all 8 standardized `veh_*` Berry scripts via `rest_command` (Bearer App Token auth via `!secret`; `POST /api/scripts/run` is synchronous, so the timeout exceeds the script budget) + low-12V battery and nighttime driveway welcome-lights automations. Pair with `jay-oswald/ha-wican` (> `2.0.0-beta3`) via HACS for local webhook telemetry (zero MQTT required).
 - **`home_assistant/dashboards/wican_vehicles_lovelace.yaml`**: Built-in Lovelace card (no custom frontend plugins required).
 - **Vehicle Editing & Paint Colors**: `showVehicleEditorDialog()` in `vehicle_switcher_sheet.dart` edits name, subtitle, body style, trunk label, and 6 metallic paint finishes while preserving `bleDeviceId`, `proximity`, and `securityHardened` invariants (covered by `vehicle_switcher_widget_test.dart`).
 - **CI Verification**: `tools/verify_ha_yaml.py` validates all HA YAML files on every push in `.github/workflows/ci.yml`.

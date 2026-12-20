@@ -2,6 +2,11 @@
 """
 Zero-dependency offline mock of a MeatPi WiCAN PRO v6 (6.0.0-beta.19+) HTTP API.
 
+Routes follow docs.meatpi.com (WiCAN PRO > Reference > HTTP API): battery
+voltage lives at GET /api/battery (NOT /api/status), scripts are files under
+/data/scripts uploaded with POST /api/fs/upload, /api/scripts/check compiles,
+and /api/scripts/run is synchronous (409 while another script runs).
+
 Allows end-to-end testing of `tools/provision_wican.py`, curl scripts, and API
 workflows right from your laptop without the WiCAN PRO or car handy.
 
@@ -27,6 +32,7 @@ class MockWicanState:
             "hello": "log('hello from mock wican pro v6')\n",
         }
         self.run_history: list[str] = []
+        self.battery_voltage = 12.64
         self.autopid_config: dict = {
             "vehicle": "2015 Toyota Sedan (Mock)",
             "protocol": "ISO15765-4 CAN 11/500",
@@ -90,17 +96,26 @@ def make_handler(state: MockWicanState):
                 return
 
             if path == "/api/status":
+                # Real /api/status carries sleep/radio bits but NO battery voltage.
                 self._send_json(200, {
-                    "batt_voltage": 12.64,
-                    "wifi_mode": "AP+STA",
-                    "ble_enabled": True,
-                    "sleep_enabled": False,
+                    "bits": {"awake": True, "sleep": False, "ble_enabled": True,
+                             "ble_connected": False, "wake_voltage_ok": True},
+                    "uptime": "00:00:42",
+                    "version": "v6.00p-mock",
                 })
+                return
+
+            if path == "/api/battery":
+                self._send_json(200, {"voltage": state.battery_voltage})
                 return
 
             if path == "/api/scripts":
                 self._send_json(200, {
-                    "scripts": [{"name": k, "size": len(v)} for k, v in sorted(state.scripts.items())]
+                    "scripts": [{"name": k, "size": len(v)} for k, v in sorted(state.scripts.items())],
+                    "dir": "/data/scripts",
+                    "busy": False,
+                    "enabled": True,
+                    "max_runtime_ms": 10000,
                 })
                 return
 
@@ -151,6 +166,33 @@ def make_handler(state: MockWicanState):
                 payload = json.loads(body.decode("utf-8")) if body else {}
             except json.JSONDecodeError:
                 payload = {"raw": body.decode("utf-8", errors="replace")}
+
+            if path == "/api/scripts/check":
+                src = payload.get("src", "") if isinstance(payload, dict) else ""
+                # Crude stand-in for the Berry compiler: block balance only.
+                opens = sum(1 for ln in src.splitlines()
+                            if ln.split("#", 1)[0].strip().split(" ", 1)[0] in ("def", "if", "while", "for"))
+                ends = sum(1 for ln in src.splitlines() if ln.split("#", 1)[0].strip().startswith("end"))
+                if opens != ends:
+                    self._send_json(200, {"ok": False, "error": "syntax_error: unbalanced blocks"})
+                else:
+                    self._send_json(200, {"ok": True})
+                return
+
+            if path == "/api/fs/mkdir":
+                self._send_json(200, {"ok": True})
+                return
+
+            if path == "/api/fs/upload":
+                from urllib.parse import parse_qs
+                target = parse_qs(urlparse(self.path).query).get("path", [""])[0]
+                if not target.startswith("/data/scripts/") or not target.endswith(".be"):
+                    self._send_json(400, {"error": "mock only stores /data/scripts/<name>.be"})
+                    return
+                name = target[len("/data/scripts/"):-3]
+                state.scripts[name] = body.decode("utf-8", errors="replace")
+                self._send_json(200, {"ok": True, "size": len(body), "path": target})
+                return
 
             if path == "/api/scripts/run":
                 name = payload.get("name", "")

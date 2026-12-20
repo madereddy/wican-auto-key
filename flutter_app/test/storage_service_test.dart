@@ -15,7 +15,7 @@ void main() {
       final storage = StorageService();
       final vehicles = await storage.loadVehicles();
       expect(vehicles.length, 3);
-      expect(vehicles.first.id, 'toyota_camry_2015');
+      expect(vehicles.first.id, 'toyota_corolla_2015');
     });
 
     test('Saves and reloads customized vehicle list and selected index', () async {

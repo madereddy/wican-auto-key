@@ -1,10 +1,21 @@
 name: WiCAN Auto-Key CI
 
 on:
+  # Run on every branch push so work branches are checked before a PR exists.
   push:
-    branches: [ main ]
+    branches: [ '**' ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned so a new Flutter stable release can't change builds underneath us.
+  # flutter_foreground_task 11.x requires Flutter >= 3.44.
+  FLUTTER_VERSION: '3.50.3'
 
 jobs:
   berry-and-tools:
@@ -37,6 +48,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
       - name: Install dependencies
         working-directory: flutter_app
@@ -61,6 +73,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
       - name: Install dependencies
         working-directory: flutter_app

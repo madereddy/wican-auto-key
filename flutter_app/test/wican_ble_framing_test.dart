@@ -81,6 +81,9 @@ void main() {
     });
 
     test('Extracts battery voltage across common WiCAN status JSON keys', () {
+      // WiCAN PRO v6 GET /api/battery format (docs.meatpi.com)
+      expect(WicanBleHttpClient.extractVoltageFromJson({'voltage': 13.5}), 13.5);
+      expect(WicanBleHttpClient.extractVoltageFromJson({'voltage': null}), isNull);
       expect(WicanBleHttpClient.extractVoltageFromJson({'batt_voltage': 12.6}), 12.6);
       expect(WicanBleHttpClient.extractVoltageFromJson({'vbatt': '13.8V'}), 13.8);
       expect(WicanBleHttpClient.extractVoltageFromJson({'vbat': '12.4 V'}), 12.4);

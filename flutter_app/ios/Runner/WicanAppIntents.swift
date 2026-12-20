@@ -2,6 +2,19 @@ import Foundation
 
 #if canImport(AppIntents)
 import AppIntents
+import UIKit
+
+/// Refuses to run while the iPhone is locked (passcode-protected data unavailable).
+/// Defense in depth for iOS 16, where `authenticationPolicy` does not exist.
+@available(iOS 16.0, *)
+private func requireUnlockedDevice(_ action: String) async throws {
+  let unlocked = await MainActor.run { UIApplication.shared.isProtectedDataAvailable }
+  guard unlocked else {
+    throw NSError(domain: "WicanAutoKey", code: 20, userInfo: [
+      NSLocalizedDescriptionKey: "Unlock your iPhone to \(action)."
+    ])
+  }
+}
 
 @available(iOS 16.0, *)
 private func executeNativeScriptIntent(scriptName: String, label: String) async throws -> String {
@@ -32,7 +45,14 @@ struct UnlockCarSafelyIntent: AppIntent {
   )
   static var openAppWhenRun: Bool = false
 
+  /// Unlocking the car must never be possible from a locked iPhone (Siri,
+  /// Lock Screen, Control Center, Action Button). Lock / lights / panic stay
+  /// available while locked on purpose.
+  @available(iOS 17.0, *)
+  static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
+
   func perform() async throws -> some IntentResult & ProvidesDialog {
+    try await requireUnlockedDevice("unlock your car")
     let msg = try await executeNativeScriptIntent(scriptName: "veh_unlock_safe", label: "Safe Unlock")
     return .result(dialog: IntentDialog(stringLiteral: msg))
   }

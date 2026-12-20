@@ -180,14 +180,6 @@ class WicanBleHttpClient {
       timeout: const Duration(seconds: 15),
     );
 
-    _connSub = device.connectionState.listen((state) {
-      if (state == BluetoothConnectionState.disconnected) {
-        _log('BLE link disconnected.');
-        _failPending(StateError('BLE link disconnected'));
-        _cleanupRefs();
-      }
-    });
-
     // Android requires explicit createBond(); iOS prompts for passkey automatically
     // on first encrypted GATT access (FFF3/FFF4).
     var newlyBonded = false;
@@ -220,12 +212,26 @@ class WicanBleHttpClient {
     }
 
     if (!found) {
+      _device = device; // ensure disconnect() actually drops the link
       await disconnect();
       throw StateError(
         'HTTP-over-BLE characteristics (FFF3/FFF4) not found. '
         'Verify WiCAN PRO is running v6 firmware with BLE enabled.',
       );
     }
+
+    // Watch for link loss only once the final link is up. Subscribing earlier
+    // meant the deliberate disconnect during the post-bond GATT refresh ran
+    // _cleanupRefs() (nulling _device), so the first command after pairing
+    // failed with "Not connected".
+    _device = device;
+    _connSub = device.connectionState.listen((state) {
+      if (state == BluetoothConnectionState.disconnected) {
+        _log('BLE link disconnected.');
+        _failPending(StateError('BLE link disconnected'));
+        _cleanupRefs();
+      }
+    });
 
     _rxSub = _httpOutChar!.onValueReceived.listen(_onRawChunk);
     await _httpOutChar!.setNotifyValue(
@@ -362,22 +368,20 @@ class WicanBleHttpClient {
         body: Uint8List.fromList(utf8.encode(jsonEncode(payload))),
       );
 
-  /// Convenience helper for WiCAN PRO v6 Berry scripts.
-  /// Set [asyncRun] to true on firmware 6.0.0-beta.19+ for multi-second scripts
-  /// (e.g. welcome lights or panic) so HTTP returns immediately while WiCAN executes.
-  Future<WicanHttpResponse> runBerryScript(
-    String scriptName, {
-    bool asyncRun = false,
-  }) =>
-      postJson('/api/scripts/run', {
-        'name': scriptName,
-        if (asyncRun) 'async': true,
-      });
+  /// Runs a stored Berry script (`POST /api/scripts/run {"name": ...}`).
+  ///
+  /// Synchronous on WiCAN PRO v6: the response arrives when the script ends
+  /// (its output, up to 4 KB). Only one script runs at a time; a second run
+  /// is answered 409 (busy or scripting disabled).
+  Future<WicanHttpResponse> runBerryScript(String scriptName) =>
+      postJson('/api/scripts/run', {'name': scriptName});
 
-  /// Reads 12V battery voltage from /api/status if available (returns null on error).
+  /// Reads the averaged 12V battery voltage from `GET /api/battery`
+  /// (`{"voltage": 13.5}`; `null` before the first sample). Returns null on
+  /// any error. Note: `/api/status` carries NO battery voltage.
   Future<double?> readBatteryVoltage() async {
     try {
-      final res = await get('/api/status');
+      final res = await get('/api/battery');
       if (!res.isOk) return null;
       return extractVoltageFromJson(jsonDecode(res.bodyText));
     } catch (_) {
@@ -387,7 +391,7 @@ class WicanBleHttpClient {
 
   static double? extractVoltageFromJson(dynamic json) {
     if (json is! Map) return null;
-    for (final key in const ['batt_voltage', 'vbatt', 'battery_voltage', 'voltage', 'vbat']) {
+    for (final key in const ['voltage', 'batt_voltage', 'vbatt', 'battery_voltage', 'vbat']) {
       final val = json[key];
       if (val is num) return val.toDouble();
       if (val is String) {
@@ -459,6 +463,12 @@ class WicanBleHttpClient {
         _log('RX [seq=${frame.seq}] HTTP $_rspStatus');
       } catch (e) {
         _failPending(FormatException('Malformed RSP header: $e'));
+        return;
+      }
+      // A response with no body may be signalled by LAST on the RSP head
+      // itself; complete now instead of waiting for the request timeout.
+      if (frame.isLast) {
+        _completePending(Uint8List(0));
       }
       return;
     }
@@ -485,19 +495,24 @@ class WicanBleHttpClient {
       }
 
       if (frame.isLast) {
-        final elapsed = _pendingStopwatch?.elapsed ?? Duration.zero;
-        final bytes = _rspBodyBuilder.takeBytes();
-        _log('RX [seq=${frame.seq}] DONE (${bytes.length}B in ${elapsed.inMilliseconds} ms)');
-        _pendingCompleter?.complete(
-          WicanHttpResponse(
-            statusCode: _rspStatus ?? 0,
-            contentType: _rspContentType,
-            bodyBytes: bytes,
-            latency: elapsed,
-          ),
-        );
+        _completePending(_rspBodyBuilder.takeBytes());
       }
     }
+  }
+
+  void _completePending(Uint8List bytes) {
+    final completer = _pendingCompleter;
+    if (completer == null || completer.isCompleted) return;
+    final elapsed = _pendingStopwatch?.elapsed ?? Duration.zero;
+    _log('RX [seq=$_activeSeq] DONE (${bytes.length}B in ${elapsed.inMilliseconds} ms)');
+    completer.complete(
+      WicanHttpResponse(
+        statusCode: _rspStatus ?? 0,
+        contentType: _rspContentType,
+        bodyBytes: bytes,
+        latency: elapsed,
+      ),
+    );
   }
 
   void _failPending(Object error) {
