@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/drive_settings.dart';
 import '../models/telemetry_models.dart';
 import '../models/vehicle_profile.dart';
+import 'battery_drain_tracker.dart';
 import 'bringup/bringup_session.dart';
 
 class StorageService {
@@ -14,6 +15,7 @@ class StorageService {
   static const String _unitSystemKey = 'wican_unit_system_v1';
   static const String _driveSettingsKey = 'wican_drive_settings_v1';
   static const String _bringupKeyPrefix = 'wican_bringup_v1_';
+  static const String _batteryKeyPrefix = 'wican_battery_log_v1_';
 
   Future<List<VehicleProfile>> loadVehicles() async {
     final prefs = await SharedPreferences.getInstance();
@@ -110,5 +112,26 @@ class StorageService {
   Future<void> clearBringupSession(String vehicleId) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('$_bringupKeyPrefix$vehicleId');
+  }
+
+  Future<BatteryLog> loadBatteryLog(String vehicleId) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('$_batteryKeyPrefix$vehicleId');
+    if (raw == null || raw.isEmpty) return const BatteryLog();
+    try {
+      return BatteryLog.fromJson(jsonDecode(raw));
+    } catch (_) {
+      return const BatteryLog();
+    }
+  }
+
+  Future<void> saveBatteryLog(String vehicleId, BatteryLog log) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('$_batteryKeyPrefix$vehicleId', jsonEncode(log.toJson()));
+  }
+
+  Future<void> clearBatteryLog(String vehicleId) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('$_batteryKeyPrefix$vehicleId');
   }
 }

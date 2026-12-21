@@ -20,14 +20,17 @@ import '../../services/alert_notifier.dart';
 import '../../services/bringup/bringup_plan.dart';
 import '../../services/capability_enforcement.dart';
 import '../../services/capability_service.dart';
+import '../../services/battery_drain_tracker.dart';
 import '../../services/ble_wican_link.dart';
 import '../../services/engine_mode_detector.dart';
 import '../../services/proximity_coordinator.dart';
+import '../../services/proximity_foreground_service.dart';
 import '../../services/screen_wakelock_service.dart';
 import '../../services/vehicle_command_runner.dart';
 import '../../services/storage_service.dart';
 import '../../services/vehicle_share_codec.dart';
 import '../../services/telemetry_service.dart';
+import '../sheets/battery_health_sheet.dart';
 import '../sheets/berry_scripts_sheet.dart';
 import '../sheets/bluetooth_pairing_sheet.dart';
 import '../sheets/diagnostics_sheet.dart';
@@ -114,7 +117,13 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
   bool _lockMeInDismissed = false;
   Timer? _lockMeInTimer;
 
+  /// 12 V readings per vehicle id (battery_drain_tracker.dart).
+  final Map<String, BatteryLog> _batteryLogs = {};
+
   VehicleProfile get _vehicle => _vehicles[_selectedIndex];
+
+  BatteryReport get _battery =>
+      analyzeBattery(_batteryLogs[_vehicle.id] ?? const BatteryLog(), DateTime.now());
 
   VehicleCapabilities get _caps => _catalog.forPack(_vehicle.berryPack);
 
@@ -205,8 +214,10 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     final autoDisc = await _storage.loadAutoDisconnect();
     final settings = await _storage.loadDriveSettings();
     final catalog = await CapabilityCatalog.load();
+    final logs = {for (final v in loaded) v.id: await _storage.loadBatteryLog(v.id)};
     if (!mounted) return;
     setState(() {
+      _batteryLogs.addAll(logs);
       _catalog = catalog;
       _vehicles = loaded;
       _selectedIndex = idx;
@@ -218,6 +229,37 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     }
     if (_vehicles.any((v) => v.proximity.enabled && v.bleDeviceId != null)) {
       await _syncProximity();
+    }
+    await _takeBackgroundBatteryReadings();
+  }
+
+  /// Logs a 12 V reading for [vehicleId]; warns once when the battery report
+  /// for the selected car turns into a warning.
+  void _recordVoltage(String vehicleId, double volts, VoltageSource source, {DateTime? at}) {
+    if (!mounted) return;
+    final now = DateTime.now();
+    final before = _batteryLogs[vehicleId] ?? const BatteryLog();
+    final after = before.add(VoltageSample(at ?? now, volts, source), now: now);
+    if (identical(before, after)) return;
+    final wasWarn = analyzeBattery(before, now).warn;
+    setState(() => _batteryLogs[vehicleId] = after);
+    unawaited(_storage.saveBatteryLog(vehicleId, after));
+    final report = analyzeBattery(after, now);
+    if (vehicleId == _vehicle.id && report.warn && !wasWarn) {
+      _setToast('12V battery: ${report.headline}', ok: false);
+    }
+  }
+
+  /// Readings the Android walk-up guard took while the app was closed.
+  Future<void> _takeBackgroundBatteryReadings() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final readings = await ProximityServiceController.takeBufferedBatteryReadings();
+      for (final r in readings) {
+        _recordVoltage(r.vehicleId, r.sample.volts, VoltageSource.walkUp, at: r.sample.at);
+      }
+    } catch (e) {
+      _appendLog('Battery readings from the walk-up guard: $e');
     }
   }
 
@@ -283,6 +325,8 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         _vehicle.lastVoltage = snap.batteryVoltage;
       }
     });
+    final v = snap.batteryVoltage;
+    if (v != null && !snap.isSimulated) _recordVoltage(_vehicle.id, v, VoltageSource.telemetry);
   }
 
   void _setActiveView(_ActiveView next) {
@@ -324,6 +368,8 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     final eventIndex =
         vehicleId == null ? -1 : _vehicles.indexWhere((v) => v.id == vehicleId);
     final eventCarName = eventIndex >= 0 ? _vehicles[eventIndex].name : null;
+    // The guard buffers its 12 V readings; collect them while we are here.
+    unawaited(_takeBackgroundBatteryReadings());
 
     if (type == 'proximity_status') {
       final msg = data['message'] as String?;
@@ -592,6 +638,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     final vbat = await _client.readBatteryVoltage();
     if (vbat != null && mounted) {
       setState(() => _vehicle.lastVoltage = vbat);
+      _recordVoltage(_vehicle.id, vbat, VoltageSource.connect);
     }
   }
 
@@ -856,7 +903,10 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     if (_busy) return (volts: null, notRunReason: 'Another command is running. Try again in a moment.');
     final read = await _runner.readBattery();
     final v = read.volts;
-    if (v != null && mounted) setState(() => _vehicle.lastVoltage = v);
+    if (v != null && mounted) {
+      setState(() => _vehicle.lastVoltage = v);
+      _recordVoltage(_vehicle.id, v, VoltageSource.bringup);
+    }
     return (volts: v, notRunReason: read.outcome.ran ? null : read.outcome.reason);
   }
 
@@ -869,6 +919,19 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       connected: _isCurrentVehicleConnected,
       installedScripts: _installedScripts,
       onRunScript: (name) => _runBerryScript(name, label: name),
+    );
+  }
+
+  void _openBatterySheet() {
+    final vehicle = _vehicle;
+    showBatteryHealthSheet(
+      context: context,
+      vehicleName: vehicle.name,
+      log: _batteryLogs[vehicle.id] ?? const BatteryLog(),
+      onClear: () async {
+        setState(() => _batteryLogs[vehicle.id] = const BatteryLog());
+        await _storage.clearBatteryLog(vehicle.id);
+      },
     );
   }
 
@@ -1348,20 +1411,16 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     final coolant = _snapshot?[CanonicalSensor.coolantTempC];
     final running = _snapshot?.isEngineRunning == true;
 
-    String batteryCaption;
-    Color? batteryAccent;
-    if (voltage == null) {
+    final battery = _battery;
+    final String batteryCaption;
+    if (battery.level != BatteryLevel.unknown) {
+      batteryCaption = battery.headline;
+    } else if (voltage == null) {
       batteryCaption = connected ? 'Reading…' : 'Connect to read';
-    } else if (voltage >= 13.4) {
-      batteryCaption = 'Charging';
-      batteryAccent = AppColors.link;
-    } else if (voltage < 12.0) {
-      batteryCaption = 'Low — start soon';
-      batteryAccent = AppColors.amber;
     } else {
-      batteryCaption = 'Healthy';
-      batteryAccent = AppColors.armed;
+      batteryCaption = 'Tap for history';
     }
+    final batteryCardAccent = battery.level == BatteryLevel.unknown ? null : batteryAccent(battery);
 
     String signalCaption;
     if (rssi == null) {
@@ -1388,8 +1447,8 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         title: '12V Battery',
         value: voltage == null ? '—' : '${voltage.toStringAsFixed(1)} V',
         caption: batteryCaption,
-        accent: batteryAccent,
-        onTap: () => _setActiveView(_ActiveView.sensorsMatrix),
+        accent: batteryCardAccent,
+        onTap: _openBatterySheet,
       ),
       StatusCard(
         icon: Icons.shield_outlined,

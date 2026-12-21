@@ -132,6 +132,7 @@ wican-auto-key/
 │   │   │   ├── capability_service.dart      # Loads bundled assets/packs manifests
 │   │   │   ├── proximity_engine.dart        # Pure-Dart deterministic safety state machine
 │   │   │   ├── walk_away_relock.dart        # Pure-Dart relock-after-unlock watcher
+│   │   │   ├── battery_drain_tracker.dart   # Pure 12 V log + resting level / drain rate / days to WiCAN sleep
 │   │   │   ├── vehicle_command_runner.dart  # Foreground run path: gate/connect/identity/run/lock state/release (no UI)
 │   │   │   ├── ble_wican_link.dart          # WicanLink over the real BLE client
 │   │   │   ├── multi_vehicle_proximity_router.dart # Pure-Dart per-car routing for the multi-car Android guard
@@ -279,4 +280,10 @@ python3 tools/ble_ping_test.py --run-script veh_lights
 - `mock_wican_server.py --sim-car <pack> [--preload]` runs uploaded scripts in the Berry simulator against a `SimCar` (power `asleep`/`awake`/`idling`/`moving`, doors, trunk, lights, horn, alarm, `alarm_on_can_unlock`, `obd_11bit`, `body_refuses`) and applies the frames the script really sent. Test-only routes `GET/POST /sim/state`, `POST /sim/fob` (same auth); `/api/battery` follows the car; one run at a time (409).
 - Frame effects are modelled from the pack's own (unverified) layout, and the Corolla lock-state data the sim reports is invented: the simulator proves the app, scripts, provisioning and Home Assistant agree with each other, never that the real car behaves this way.
 - `tools/test_sim_car.py` (CI): provision_wican deploys every pack; engine running/moving leaves the car untouched; lights/horn/panic end off; the alarm question; lock-state probe; placeholders inert; auth; every HA `rest_command` call runs a real script. `tools/gen_sim_car_fixtures.py` records real answers + what the car did into `flutter_app/test/fixtures/sim_car_runs.json`; `test/sim_car_e2e_test.dart` checks the app's reading of each one. When a script's output changes, regenerate (never hand-edit) and fix the app if a test fails.
+
+## 15. 12 V Drain Tracker (`lib/services/battery_drain_tracker.dart`)
+
+- Walk-up keeps the WiCAN awake while parked (sleep voltage ~12.2 V), which costs battery. Every 12 V reading the app already gets is logged per vehicle id (`StorageService.loadBatteryLog`): on connect, live telemetry (never simulated data), bring-up battery checks, and the Android walk-up guard's voltage interlock. The guard buffers its readings in `kStoreBatteryReadings` (it may run while the app is closed); the dashboard moves them into the log at start-up and on every guard event. Never add BLE traffic just to read the battery.
+- `analyzeBattery` (pure, `test/battery_drain_tracker_test.dart`): >= 13.2 V is charging (not a rest reading); the parked period starts after the last charging reading; readings in the first 2 h after the engine stopped (surface charge) are left out of the drain rate; a rate needs >= 3 readings over >= 6 h. Levels at rest: good >= 12.45, fair >= 12.3, low below, critical < 12.0. Warn on low/critical, a drain >= 0.15 V/day, or WiCAN sleep expected within 3 days. The 12V status card opens `battery_health_sheet.dart`; the dashboard toasts once when the selected car's report turns into a warning.
+- iOS does not feed walk-up readings into the log yet (no Swift change).
 

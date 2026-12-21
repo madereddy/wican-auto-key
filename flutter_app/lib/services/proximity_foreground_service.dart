@@ -10,6 +10,7 @@ import '../protocol/wican_ble_http.dart';
 import 'multi_vehicle_proximity_router.dart';
 import 'proximity_engine.dart';
 import 'walk_away_relock.dart';
+import 'battery_drain_tracker.dart';
 import 'script_run_result.dart';
 
 const String kNotifBtnUnlock = 'btn_quick_unlock';
@@ -32,6 +33,46 @@ NotificationButtonKind? notificationButtonKindFor(String id) => switch (id) {
 
 /// Persisted list of paired cars with the walk-up guard (JSON array).
 const String kStoreVehiclesJson = 'vehicles_json';
+
+/// 12 V readings the guard took (voltage interlock) while the app may not be
+/// running: `[{"id": vehicleId, "t": iso8601, "v": volts}]`. The dashboard
+/// moves them into each car's battery log ([takeBufferedBatteryReadings]).
+const String kStoreBatteryReadings = 'battery_readings_json';
+const int kMaxBufferedBatteryReadings = 200;
+
+/// Parses [kStoreBatteryReadings]; junk entries are skipped.
+List<({String vehicleId, VoltageSample sample})> parseBufferedBatteryReadings(String? raw) {
+  if (raw == null || raw.isEmpty) return const [];
+  try {
+    final list = jsonDecode(raw);
+    if (list is! List) return const [];
+    final out = <({String vehicleId, VoltageSample sample})>[];
+    for (final e in list) {
+      if (e is! Map || e['id'] is! String) continue;
+      final s = VoltageSample.fromJson({'t': e['t'], 'v': e['v'], 's': VoltageSource.walkUp.name});
+      if (s != null) out.add((vehicleId: e['id'] as String, sample: s));
+    }
+    return out;
+  } catch (_) {
+    return const [];
+  }
+}
+
+/// [raw] with one more reading, keeping the newest [kMaxBufferedBatteryReadings].
+String appendBufferedBatteryReading(String? raw, String vehicleId, DateTime at, double volts) {
+  List<dynamic> list;
+  try {
+    final d = raw == null || raw.isEmpty ? const [] : jsonDecode(raw);
+    list = d is List ? List<dynamic>.of(d) : <dynamic>[];
+  } catch (_) {
+    list = <dynamic>[];
+  }
+  list.add({'id': vehicleId, 't': at.toUtc().toIso8601String(), 'v': volts});
+  if (list.length > kMaxBufferedBatteryReadings) {
+    list = list.sublist(list.length - kMaxBufferedBatteryReadings);
+  }
+  return jsonEncode(list);
+}
 
 /// Legacy single-vehicle key; read once as a fallback, then removed.
 const String kStoreLegacyVehicleJson = 'active_vehicle_json';
@@ -121,6 +162,14 @@ class ProximityServiceController {
       callback: startProximityCallback,
     );
     return result is ServiceRequestSuccess;
+  }
+
+  /// Takes (and clears) the 12 V readings the guard buffered.
+  static Future<List<({String vehicleId, VoltageSample sample})>> takeBufferedBatteryReadings() async {
+    final raw = await FlutterForegroundTask.getData<String>(key: kStoreBatteryReadings);
+    if (raw == null) return const [];
+    await FlutterForegroundTask.removeData(key: kStoreBatteryReadings);
+    return parseBufferedBatteryReadings(raw);
   }
 
   static Future<void> stop() async {
@@ -480,6 +529,17 @@ class ProximityBleTaskHandler extends TaskHandler {
 
       if (checkVoltage) {
         final vbat = await client.readBatteryVoltage();
+        if (vbat != null) {
+          // The walk-up moment is the best resting reading there is (parked
+          // for hours): keep it for the 12 V drain tracker.
+          try {
+            final raw = await FlutterForegroundTask.getData<String>(key: kStoreBatteryReadings);
+            await FlutterForegroundTask.saveData(
+              key: kStoreBatteryReadings,
+              value: appendBufferedBatteryReading(raw, vehicle.id, DateTime.now(), vbat),
+            );
+          } catch (_) {}
+        }
         if (voltageBlocksRun(vbat, vehicle.proximity.runningVoltageCutoff)) {
           _pushStatusToUi(
             vehicle.id,
