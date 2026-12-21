@@ -246,6 +246,19 @@ class VehicleProfile {
   /// Cached result of the `veh_info` identity check (persisted).
   final PackIdentity packIdentity;
 
+  /// The sleep voltage set on this car's WiCAN (its web UI). Below it the
+  /// WiCAN sleeps and walk-up stops; the 12 V drain tracker counts down to it.
+  /// Only a record of the WiCAN's setting: the app never changes the WiCAN.
+  final double wicanSleepVolts;
+
+  static const double defaultWicanSleepVolts = 12.2;
+  /// WiCAN sleeps below 11.9 V whatever its setting (battery protection).
+  static const double minWicanSleepVolts = 11.9;
+  static const double maxWicanSleepVolts = 13.5;
+
+  static double clampWicanSleepVolts(double v) =>
+      v.isFinite ? v.clamp(minWicanSleepVolts, maxWicanSleepVolts).toDouble() : defaultWicanSleepVolts;
+
   /// Runtime-only telemetry (not persisted)
   double? lastVoltage;
   int? lastRssi;
@@ -265,9 +278,10 @@ class VehicleProfile {
     this.berryPack,
     this.drivewayTestConfirmed = false,
     this.packIdentity = PackIdentity.unknown,
+    double wicanSleepVolts = defaultWicanSleepVolts,
     this.lastVoltage,
     this.lastRssi,
-  });
+  }) : wicanSleepVolts = clampWicanSleepVolts(wicanSleepVolts);
 
   Map<String, VehicleQuickAction> get quickActionCatalog => {
         'lock': const VehicleQuickAction(
@@ -342,6 +356,7 @@ class VehicleProfile {
     bool clearBerryPack = false,
     bool? drivewayTestConfirmed,
     PackIdentity? packIdentity,
+    double? wicanSleepVolts,
     double? lastVoltage,
     int? lastRssi,
   }) {
@@ -368,6 +383,7 @@ class VehicleProfile {
           drivewayTestConfirmed ?? (packChanged ? false : this.drivewayTestConfirmed),
       packIdentity: packIdentity ??
           ((packChanged || deviceChanged) ? PackIdentity.unknown : this.packIdentity),
+      wicanSleepVolts: wicanSleepVolts ?? this.wicanSleepVolts,
       lastVoltage: lastVoltage ?? this.lastVoltage,
       lastRssi: lastRssi ?? this.lastRssi,
     );
@@ -388,6 +404,7 @@ class VehicleProfile {
         'berryPack': berryPack,
         'drivewayTestConfirmed': drivewayTestConfirmed,
         'packIdentity': packIdentity.toJson(),
+        'wicanSleepVolts': wicanSleepVolts,
       };
 
   factory VehicleProfile.fromJson(Map<String, dynamic> json) {
@@ -421,6 +438,9 @@ class VehicleProfile {
           ),
       drivewayTestConfirmed: (json['drivewayTestConfirmed'] as bool?) ?? false,
       packIdentity: PackIdentity.fromJson(json['packIdentity']),
+      wicanSleepVolts: json['wicanSleepVolts'] is num
+          ? (json['wicanSleepVolts'] as num).toDouble()
+          : defaultWicanSleepVolts,
     );
   }
 

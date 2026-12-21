@@ -48,11 +48,19 @@ void main() {
     expect((await storage.loadBatteryLog('corolla')).isEmpty, isTrue);
   });
 
-  Future<void> pump(WidgetTester tester, BatteryLog log, {Future<void> Function()? onClear}) async {
+  Future<void> pump(WidgetTester tester, BatteryLog log,
+      {Future<void> Function()? onClear, double sleepV = 12.2, ValueChanged<double>? onSleep}) async {
     await tester.pumpWidget(MaterialApp(
       theme: buildAppTheme(),
       home: Scaffold(
-        body: BatteryHealthSheet(vehicleName: 'Corolla', log: log, onClear: onClear ?? () async {}, now: now),
+        body: BatteryHealthSheet(
+          vehicleName: 'Corolla',
+          log: log,
+          wicanSleepVolts: sleepV,
+          onSleepVoltsChanged: onSleep ?? (_) {},
+          onClear: onClear ?? () async {},
+          now: now,
+        ),
       ),
     ));
   }
@@ -71,6 +79,8 @@ void main() {
   testWidgets('sheet: empty log', (tester) async {
     await pump(tester, const BatteryLog());
     expect(find.text('No reading yet'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Not enough readings yet'), 200,
+        scrollable: find.byType(Scrollable).first);
     expect(find.text('Not enough readings yet'), findsOneWidget);
   });
 
@@ -82,4 +92,27 @@ void main() {
     await tester.pump();
     expect(cleared, isTrue);
   });
+
+  testWidgets('sheet: changing the WiCAN sleep voltage re-reads the battery and reports it', (tester) async {
+    // Parked at 12.6 V: healthy, and walk-up stays awake at the usual 12.2 V.
+    final log = const BatteryLog().add(VoltageSample(now.subtract(h), 12.6, VoltageSource.walkUp), now: now);
+    double? saved;
+    await pump(tester, log, onSleep: (v) => saved = v);
+    expect(find.textContaining('This WiCAN is set to sleep'), findsNothing);
+    expect(find.text('WiCAN sleep voltage: 12.2 V'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('wican_sleep_volts')));
+    await tester.pumpAndSettle();
+    // Drag to the right end (13.5 V), then save.
+    await tester.drag(find.byKey(const Key('sleep_volts_slider')), const Offset(600, 0));
+    await tester.pump();
+    expect(find.text('13.5 V'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('sleep_volts_save')));
+    await tester.pumpAndSettle();
+
+    expect(saved, 13.5);
+    expect(find.text('WiCAN sleep voltage: 13.5 V'), findsOneWidget);
+    expect(find.textContaining('This WiCAN is set to sleep below 13.50 V'), findsOneWidget);
+  });
 }
+

@@ -44,6 +44,15 @@ void main() {
     expect(r.drivewayTestConfirmed, isFalse);
   });
 
+  test('carries the WiCAN sleep voltage, clamped', () {
+    final r = VehicleShareCodec.decode(VehicleShareCodec.encode(_source().copyWith(wicanSleepVolts: 12.4))).profile;
+    expect(r.wicanSleepVolts, 12.4);
+    expect(VehicleShareCodec.decode(_forge({'v': 1, 'name': 'X', 'sleepV': 3})).profile.wicanSleepVolts,
+        VehicleProfile.minWicanSleepVolts);
+    expect(VehicleShareCodec.decode(_forge({'v': 1, 'name': 'X', 'sleepV': 'x'})).profile.wicanSleepVolts,
+        VehicleProfile.defaultWicanSleepVolts);
+  });
+
   test('rejects a malformed pack name', () {
     final r = VehicleShareCodec.decode(_forge({'v': 1, 'name': 'X', 'pack': '../etc'})).profile;
     expect(r.berryPack, isNull);

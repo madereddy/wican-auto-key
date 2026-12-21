@@ -4,6 +4,7 @@
 // WiCAN sleeps, and the last 14 days of readings.
 import 'package:flutter/material.dart';
 
+import '../../models/vehicle_profile.dart';
 import '../../services/battery_drain_tracker.dart';
 import '../theme/app_theme.dart';
 
@@ -11,6 +12,8 @@ Future<void> showBatteryHealthSheet({
   required BuildContext context,
   required String vehicleName,
   required BatteryLog log,
+  required double wicanSleepVolts,
+  required ValueChanged<double> onSleepVoltsChanged,
   required Future<void> Function() onClear,
   DateTime? now,
 }) {
@@ -20,6 +23,8 @@ Future<void> showBatteryHealthSheet({
     builder: (ctx) => BatteryHealthSheet(
       vehicleName: vehicleName,
       log: log,
+      wicanSleepVolts: wicanSleepVolts,
+      onSleepVoltsChanged: onSleepVoltsChanged,
       onClear: onClear,
       now: now ?? DateTime.now(),
     ),
@@ -34,9 +39,13 @@ Color batteryAccent(BatteryReport r) {
   return AppColors.armed;
 }
 
-class BatteryHealthSheet extends StatelessWidget {
+class BatteryHealthSheet extends StatefulWidget {
   final String vehicleName;
   final BatteryLog log;
+
+  /// This car's WiCAN sleep voltage ([VehicleProfile.wicanSleepVolts]).
+  final double wicanSleepVolts;
+  final ValueChanged<double> onSleepVoltsChanged;
   final Future<void> Function() onClear;
   final DateTime now;
 
@@ -44,6 +53,8 @@ class BatteryHealthSheet extends StatelessWidget {
     super.key,
     required this.vehicleName,
     required this.log,
+    this.wicanSleepVolts = VehicleProfile.defaultWicanSleepVolts,
+    required this.onSleepVoltsChanged,
     required this.onClear,
     required this.now,
   });
@@ -51,13 +62,31 @@ class BatteryHealthSheet extends StatelessWidget {
   static const chartDays = 14;
 
   @override
+  State<BatteryHealthSheet> createState() => _BatteryHealthSheetState();
+}
+
+class _BatteryHealthSheetState extends State<BatteryHealthSheet> {
+  late double _sleepV = widget.wicanSleepVolts;
+
+  BatteryLog get log => widget.log;
+  DateTime get now => widget.now;
+  static const chartDays = BatteryHealthSheet.chartDays;
+
+  Future<void> _editSleepVolts() async {
+    final picked = await showWicanSleepVoltsDialog(context, _sleepV);
+    if (picked == null || !mounted) return;
+    setState(() => _sleepV = picked);
+    widget.onSleepVoltsChanged(picked);
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final r = analyzeBattery(log, now);
+    final t = BatteryThresholds(wicanSleep: _sleepV);
+    final r = analyzeBattery(log, now, t: t);
     final accent = batteryAccent(r);
     final shown = r.level == BatteryLevel.charging ? r.latest : (r.resting ?? r.latest);
     final from = now.subtract(const Duration(days: chartDays));
     final points = log.samples.where((s) => s.at.isAfter(from)).toList();
-    const t = BatteryThresholds();
 
     return DraggableScrollableSheet(
       expand: false,
@@ -67,7 +96,7 @@ class BatteryHealthSheet extends StatelessWidget {
         controller: scroll,
         padding: const EdgeInsets.all(20),
         children: [
-          Text('$vehicleName · 12V battery',
+          Text('${widget.vehicleName} · 12V battery',
               style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
           const SizedBox(height: 16),
           Row(
@@ -110,6 +139,16 @@ class BatteryHealthSheet extends StatelessWidget {
             ),
             _Stat(label: 'Last drive', value: r.lastCharging == null ? 'Not seen' : _ago(r.lastCharging!)),
           ]),
+          const SizedBox(height: 12),
+          ListTile(
+            key: const Key('wican_sleep_volts'),
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.bedtime_outlined),
+            title: Text('WiCAN sleep voltage: ${_sleepV.toStringAsFixed(1)} V'),
+            subtitle: const Text('Must match the setting on this car\'s WiCAN. The app only reads it.'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _editSleepVolts,
+          ),
           const SizedBox(height: 20),
           const Text('Last $chartDays days', style: TextStyle(fontSize: 13, color: AppColors.textSecondary)),
           const SizedBox(height: 8),
@@ -139,7 +178,7 @@ class BatteryHealthSheet extends StatelessWidget {
               onPressed: log.isEmpty
                   ? null
                   : () async {
-                      await onClear();
+                      await widget.onClear();
                       if (context.mounted) Navigator.of(context).pop();
                     },
               child: const Text('Clear history (after a new battery)'),
@@ -237,5 +276,44 @@ class _VoltageChartPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _VoltageChartPainter old) =>
-      old.points != points || old.from != from || old.to != to;
+      old.points != points || old.from != from || old.to != to || old.t.wicanSleep != t.wicanSleep;
+}
+
+/// Picks a WiCAN sleep voltage (0.1 V steps); null when cancelled.
+Future<double?> showWicanSleepVoltsDialog(BuildContext context, double current) {
+  var v = VehicleProfile.clampWicanSleepVolts(current);
+  return showDialog<double>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setLocal) => AlertDialog(
+        title: const Text('WiCAN sleep voltage'),
+        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('${v.toStringAsFixed(1)} V',
+              key: const Key('sleep_volts_value'), style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w300)),
+          Slider(
+            key: const Key('sleep_volts_slider'),
+            value: v,
+            min: VehicleProfile.minWicanSleepVolts,
+            max: VehicleProfile.maxWicanSleepVolts,
+            divisions: ((VehicleProfile.maxWicanSleepVolts - VehicleProfile.minWicanSleepVolts) * 10).round(),
+            onChanged: (x) => setLocal(() => v = (x * 10).round() / 10),
+          ),
+          const Text(
+            'Copy the sleep voltage from the WiCAN\'s settings page. Walk-up needs it awake while parked, '
+            'so around 12.2 V is usual; the WiCAN default is 13.1 V, which sleeps soon after parking. '
+            'This only changes what the app expects; it does not change the WiCAN.',
+            style: TextStyle(fontSize: 12, color: AppColors.textSecondary, height: 1.4),
+          ),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
+          TextButton(
+            key: const Key('sleep_volts_save'),
+            onPressed: () => Navigator.of(ctx).pop(v),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    ),
+  );
 }

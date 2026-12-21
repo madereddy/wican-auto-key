@@ -122,8 +122,15 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
 
   VehicleProfile get _vehicle => _vehicles[_selectedIndex];
 
-  BatteryReport get _battery =>
-      analyzeBattery(_batteryLogs[_vehicle.id] ?? const BatteryLog(), DateTime.now());
+  BatteryReport get _battery => analyzeBattery(
+      _batteryLogs[_vehicle.id] ?? const BatteryLog(), DateTime.now(),
+      t: _batteryThresholdsFor(_vehicle.id));
+
+  /// Battery thresholds with this car's own WiCAN sleep voltage.
+  BatteryThresholds _batteryThresholdsFor(String vehicleId) {
+    final v = _vehicles.where((x) => x.id == vehicleId).firstOrNull;
+    return BatteryThresholds(wicanSleep: v?.wicanSleepVolts ?? VehicleProfile.defaultWicanSleepVolts);
+  }
 
   VehicleCapabilities get _caps => _catalog.forPack(_vehicle.berryPack);
 
@@ -241,10 +248,11 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     final before = _batteryLogs[vehicleId] ?? const BatteryLog();
     final after = before.add(VoltageSample(at ?? now, volts, source), now: now);
     if (identical(before, after)) return;
-    final wasWarn = analyzeBattery(before, now).warn;
+    final t = _batteryThresholdsFor(vehicleId);
+    final wasWarn = analyzeBattery(before, now, t: t).warn;
     setState(() => _batteryLogs[vehicleId] = after);
     unawaited(_storage.saveBatteryLog(vehicleId, after));
-    final report = analyzeBattery(after, now);
+    final report = analyzeBattery(after, now, t: t);
     if (vehicleId == _vehicle.id && report.warn && !wasWarn) {
       _setToast('12V battery: ${report.headline}', ok: false);
     }
@@ -928,6 +936,13 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       context: context,
       vehicleName: vehicle.name,
       log: _batteryLogs[vehicle.id] ?? const BatteryLog(),
+      wicanSleepVolts: vehicle.wicanSleepVolts,
+      onSleepVoltsChanged: (volts) {
+        final i = _vehicles.indexWhere((x) => x.id == vehicle.id);
+        if (i < 0 || !mounted) return;
+        setState(() => _vehicles[i] = _vehicles[i].copyWith(wicanSleepVolts: volts));
+        unawaited(_storage.saveVehicles(_vehicles));
+      },
       onClear: () async {
         setState(() => _batteryLogs[vehicle.id] = const BatteryLog());
         await _storage.clearBatteryLog(vehicle.id);

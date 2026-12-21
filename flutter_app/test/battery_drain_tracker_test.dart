@@ -131,6 +131,30 @@ void main() {
       expect(r.detail, contains('parked for a few hours'));
     });
 
+    test('the car\'s own WiCAN sleep voltage drives the countdown and the walk-up note', () {
+      final log = logOf([
+        s(Duration.zero, 14.0),
+        for (var i = 3; i <= 51; i += 6) s(h * i, 12.62 - 0.04 * (i - 3) / 24),
+      ]);
+      final at12 = analyzeBattery(log, t0.add(h * 51));
+      final at12_5 = analyzeBattery(log, t0.add(h * 51), t: const BatteryThresholds(wicanSleep: 12.5));
+      expect(at12_5.daysToWicanSleep!, lessThan(at12.daysToWicanSleep!));
+      expect(at12_5.daysToWicanSleep!, lessThan(BatteryDrain.warnDays));
+      expect(at12_5.warn, isTrue);
+      expect(at12.warn, isFalse);
+      // Left at the 13.1 V default: healthy battery, but walk-up sleeps.
+      final at13 = analyzeBattery(log, t0.add(h * 51), t: const BatteryThresholds(wicanSleep: 13.1));
+      expect(at13.level, BatteryLevel.good);
+      expect(at13.detail, contains('set to sleep below 13.10 V'));
+      expect(at13.daysToWicanSleep, 0);
+    });
+
+    test('critical text only claims the WiCAN sleeps when it does', () {
+      final r = analyzeBattery(logOf([s(Duration.zero, 11.95)]), t0, t: const BatteryThresholds(wicanSleep: 11.9));
+      expect(r.level, BatteryLevel.critical);
+      expect(r.detail, isNot(contains('asleep')));
+    });
+
     test('a drive resets the parked period', () {
       final log = logOf([
         for (var i = 0; i <= 24; i += 6) s(h * i, 12.6 - 0.3 * i / 24), // fast drain...

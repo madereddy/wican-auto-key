@@ -248,8 +248,8 @@ BatteryReport analyzeBattery(BatteryLog log, DateTime now,
   switch (level) {
     case BatteryLevel.critical:
       headline = 'Very low — may not start';
-      parts.add('${_v(rest)} at rest is about a quarter charged or less. Start the car or charge the battery; '
-          'the WiCAN is asleep below ${_v(t.wicanSleep)}, so walk-up is off.');
+      parts.add('${_v(rest)} at rest is about a quarter charged or less. Start the car or charge the battery'
+          '${rest < t.wicanSleep ? '; the WiCAN is asleep below ${_v(t.wicanSleep)}, so walk-up is off.' : '.'}');
     case BatteryLevel.low:
       headline = rest < t.wicanSleep ? 'Low — walk-up asleep' : 'Low — drive soon';
       parts.add(rest < t.wicanSleep
@@ -264,6 +264,10 @@ BatteryReport analyzeBattery(BatteryLog log, DateTime now,
     case BatteryLevel.unknown:
     case BatteryLevel.charging:
       headline = '';
+  }
+  if (rest < t.wicanSleep && (level == BatteryLevel.good || level == BatteryLevel.fair)) {
+    parts.add('This WiCAN is set to sleep below ${_v(t.wicanSleep)}, so it sleeps (and walk-up stops) at this '
+        'voltage. For walk-up, set its sleep voltage near 12.2 V.');
   }
   if (rate != null) parts.add('Resting voltage is $rate.');
   if (daysToSleep != null && rest > t.wicanSleep) {

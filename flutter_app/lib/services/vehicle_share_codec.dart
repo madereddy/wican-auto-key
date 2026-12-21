@@ -58,6 +58,7 @@ class VehicleShareCodec {
       'trunk': p.trunkLabel,
       'oil': p.supportsFactoryOilTemp,
       'pack': ?pack,
+      'sleepV': p.wicanSleepVolts,
       'prox': {
         'unlock': px.unlockRssiDbm,
         'stage1': px.stage1WelcomeLights,
@@ -202,6 +203,9 @@ class VehicleShareCodec {
         trunkLabel: text(json['trunk'], style == VehicleBodyStyle.sedan ? 'Trunk' : 'Tailgate'),
         supportsFactoryOilTemp: json['oil'] is bool ? json['oil'] as bool : true,
         proximity: proximity,
+        // Same WiCAN setting on every phone that drives this car (clamped).
+        wicanSleepVolts: dblIn(json['sleepV'], VehicleProfile.defaultWicanSleepVolts,
+            VehicleProfile.minWicanSleepVolts, VehicleProfile.maxWicanSleepVolts),
         // Identity is re-checked (veh_info) and the driveway test re-confirmed
         // on the receiving phone: both default to unknown / false.
         berryPack: pack.isEmpty ? null : pack,
