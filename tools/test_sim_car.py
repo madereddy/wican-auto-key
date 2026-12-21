@@ -7,10 +7,10 @@ the scripts change. Covers: provision_wican.py deploying a pack, the safety
 interlocks seen from outside (engine running / moving -> nothing happens to the
 car), lock/trunk/lights/horn/panic effects, the OEM-alarm question, the lock-
 state probe, one-script-at-a-time (409), auth, and the Home Assistant package's
-rest_command calls.
+rest_command calls and how its checked runner reads each answer.
 
-Needs the simulator (tools/berry_sim/build_berry.sh) and PyYAML for the Home
-Assistant tests. Run: python3 tools/test_sim_car.py
+Needs the simulator (tools/berry_sim/build_berry.sh), and PyYAML + Jinja2 for the
+Home Assistant tests (they render the package's own templates). Run: python3 tools/test_sim_car.py
 """
 import json
 import re
@@ -277,13 +277,14 @@ def _walk(node):
 
 
 try:
+    import jinja2  # noqa: F401
     import yaml  # noqa: F401
     HAVE_YAML = True
 except ImportError:
     HAVE_YAML = False
 
 
-@unittest.skipUnless(HAVE_YAML, "PyYAML not installed (CI installs it)")
+@unittest.skipUnless(HAVE_YAML, "PyYAML / Jinja2 not installed (CI installs both)")
 class HomeAssistantTests(unittest.TestCase):
     """Fires every rest_command call in the HA package at a simulated car."""
 
@@ -295,12 +296,130 @@ class HomeAssistantTests(unittest.TestCase):
         cls.dash = _load_ha(ha / "dashboards" / "wican_vehicles_lovelace.yaml")
 
     def calls(self):
+        """(rest_command name, script) for every command the package's scripts send."""
         out = []
-        for d in _walk(self.pkg):
+        for d in _walk(self.pkg.get("script", {})):
+            svc = d.get("service", "")
+            m = re.fullmatch(r"script\.wican_(\w+)_run_checked", svc) if isinstance(svc, str) else None
+            if m:
+                out.append((f"wican_{m.group(1)}_run_script", (d.get("data") or {}).get("script_name")))
+        return out
+
+    def checkers(self):
+        return {k: v for k, v in self.pkg["script"].items() if re.fullmatch(r"wican_\w+_run_checked", k)}
+
+    def classify(self, checker, run):
+        """Render the checker's own `wican_run` template like Home Assistant would."""
+        from jinja2.sandbox import ImmutableSandboxedEnvironment
+        tmpl = None
+        for step in self.pkg["script"][checker]["sequence"]:
+            if "wican_run" in (step.get("variables") or {}):
+                tmpl = step["variables"]["wican_run"]
+        self.assertIsNotNone(tmpl, checker)
+        ctx = {} if run is None else {"run": run}
+        return json.loads(ImmutableSandboxedEnvironment().from_string(tmpl).render(**ctx))
+
+    @staticmethod
+    def ha_response(status, body):
+        """What rest_command hands back: JSON bodies are parsed (WiCAN sends application/json)."""
+        try:
+            content = json.loads(body) if isinstance(body, str) else body
+        except ValueError:
+            content = body
+        return {"status": status, "content": content}
+
+    def test_only_the_checked_runner_talks_to_the_wican(self):
+        checkers = self.checkers()
+        self.assertEqual(set(checkers), {"wican_primary_run_checked", "wican_secondary_run_checked"})
+        for name, d in ((n, d) for n, sc in self.pkg["script"].items() for d in _walk(sc)):
             svc = d.get("service", "")
             if isinstance(svc, str) and svc.startswith("rest_command."):
-                out.append((svc.split(".", 1)[1], (d.get("data") or {}).get("script_name")))
-        return out
+                self.assertIn(name, checkers, f"{name} calls the WiCAN without reading the answer")
+                self.assertEqual(d.get("response_variable"), "run", name)
+                self.assertTrue(d.get("continue_on_error"), name)
+        for d in _walk(self.pkg.get("automation", [])):
+            svc = d.get("service", "")
+            self.assertFalse(isinstance(svc, str) and svc.startswith("rest_command."),
+                             "automations must go through a vehicle_* / checked script")
+        for name, sc in self.pkg["script"].items():
+            if name.startswith("vehicle_"):
+                svcs = [d.get("service") for d in _walk(sc) if d.get("service")]
+                self.assertEqual(len(svcs), 1, name)
+                self.assertRegex(svcs[0], r"^script\.wican_\w+_run_checked$", name)
+
+    def test_checked_runner_reads_every_recorded_answer_like_the_app(self):
+        # Same kinds test/sim_car_e2e_test.dart expects from ScriptRunResult.
+        expected = {
+            "busy": "failed", "health_awake": "done", "horn_asleep": "done", "info": "done",
+            "lights_asleep": "done", "lock_idling": "done", "lock_unlocked": "done",
+            "not_installed": "failed", "panic_asleep": "done", "pilot_info": "done",
+            "pilot_lock": "failed", "pilot_unlock_safe_idling": "failed", "script_error": "failed",
+            "trunk_awake": "done", "trunk_body_refuses": "refused", "trunk_idling": "blocked",
+            "unlock_awake": "done", "unlock_idling": "done", "unlock_safe_asleep": "done",
+            "unlock_safe_awake": "done", "unlock_safe_body_refuses": "refused",
+            "unlock_safe_idling": "blocked", "unlock_safe_moving": "blocked",
+        }
+        runs = json.loads((REPO / "flutter_app/test/fixtures/sim_car_runs.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(runs), set(expected), "new recording: add its expected kind here")
+        for checker in self.checkers():
+            for key, rec in runs.items():
+                with self.subTest(checker=checker, run=key):
+                    got = self.classify(checker, self.ha_response(rec["status"], rec["body"]))
+                    self.assertEqual(got["kind"], expected[key], got)
+                    self.assertEqual(got["status"], rec["status"])
+                    if got["kind"] == "blocked":
+                        self.assertTrue(got["reason"].startswith("engine running"), got)
+                        self.assertEqual(rec["car_after"], rec["car_before"])
+                    if got["kind"] == "refused":
+                        self.assertIn("body_refused", rec["car_events"])
+                    if got["kind"] == "done":
+                        self.assertEqual(got["reason"], "")
+                    else:
+                        self.assertTrue(got["reason"], got)
+            lock = runs["pilot_lock"]
+            self.assertIn("placeholder", self.classify(checker, self.ha_response(lock["status"], lock["body"]))["reason"])
+            self.assertIn("busy", self.classify(checker, self.ha_response(409, runs["busy"]["body"]))["reason"])
+
+    def test_checked_runner_handles_no_answer_and_odd_bodies(self):
+        for checker in self.checkers():
+            with self.subTest(checker=checker):
+                none = self.classify(checker, None)
+                self.assertEqual((none["kind"], none["status"]), ("failed", None))
+                self.assertIn("did not answer", none["reason"])
+                self.assertEqual(self.classify(checker, {"status": 401, "content": "no"})["kind"], "failed")
+                self.assertIn("App Token", self.classify(checker, {"status": 401, "content": "no"})["reason"])
+                self.assertEqual(self.classify(checker, {"status": 500, "content": ""})["reason"], "HTTP 500")
+                # A text (non-JSON) body is read as the log, like the app does.
+                self.assertEqual(self.classify(checker, {"status": 200, "content": "BLOCKED: moving"}),
+                                 {"kind": "blocked", "reason": "moving", "status": 200})
+                self.assertEqual(self.classify(checker, {"status": 200, "content": {"ok": True}})["kind"], "done")
+                # Not every "veh_x: ..." line is a placeholder notice.
+                ok = {"status": 200, "content": {"ok": True, "output": "veh_lock: sent\nveh_lock: placeholders cleared"}}
+                self.assertEqual(self.classify(checker, ok)["kind"], "done")
+
+    def test_checked_runner_on_the_simulated_car(self):
+        """Live: the real scripts' answers, read by the package's own template."""
+        cases = [
+            (COROLLA, {"power": "asleep"}, "veh_lock", "done"),
+            (COROLLA, {"power": "idling"}, "veh_unlock_safe", "blocked"),
+            (COROLLA, {"power": "moving"}, "veh_trunk", "blocked"),
+            (PILOT, {}, "veh_lock", "failed"),
+            (COROLLA, {}, "veh_nope", "failed"),
+        ]
+        for pack, state, script, kind in cases:
+            with self.subTest(pack=pack, state=state, script=script):
+                c = Car(pack)
+                try:
+                    if state:
+                        c.set(**state)
+                    before = c.car()
+                    code, body = c.call("POST", "/api/scripts/run", {"name": script})
+                    got = self.classify("wican_primary_run_checked", self.ha_response(code, body))
+                    self.assertEqual(got["kind"], kind, (code, body))
+                    if kind != "done":
+                        self.assertEqual(c.car()["doors"], before["doors"], "a declined run moved the doors")
+                finally:
+                    c.close()
 
     def test_every_rest_command_runs_a_real_script_on_the_car(self):
         calls = self.calls()

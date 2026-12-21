@@ -46,9 +46,9 @@ jobs:
         run: python3 tools/test_berry_behaviour.py
       - name: Bring-up wizard fixtures match the real probe output
         run: python3 tools/gen_bringup_fixtures.py --check
-      - name: Install PyYAML & verify Home Assistant YAML package
+      - name: Install PyYAML + Jinja2 & verify Home Assistant YAML package
         run: |
-          pip install --quiet pyyaml
+          pip install --quiet pyyaml jinja2
           python3 tools/verify_ha_yaml.py
       - name: End-to-end tests against the simulated car (mock WiCAN + real scripts + HA package)
         run: python3 tools/test_sim_car.py

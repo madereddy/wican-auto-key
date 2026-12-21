@@ -6,6 +6,16 @@
 # Welcome Lights, Horn, Panic, DTC Health Check) plus 12V battery watchdog
 # automations for two vehicles (`primary` and `secondary`).
 #
+# Every command goes through `script.wican_<car>_run_checked`, which reads the
+# run's log: WiCAN answers HTTP 200 even when the script DECLINED (the car-side
+# RPM/speed interlock logs `BLOCKED: <reason>`, an inactive script logs
+# `veh_x: placeholder ...`, the body ECU answering an error logs `NEGATIVE`).
+# Those runs raise a persistent notification instead of passing as "sent", and
+# every run fires the `wican_auto_key_script_result` event (hook your phone
+# notifications to it). Same rules as the app (flutter_app/lib/services/
+# script_run_result.dart); tools/test_sim_car.py checks both read the simulated
+# car's answers alike. Needs Home Assistant 2024.1+ (rest_command responses).
+#
 # Live telemetry sensors (12V battery, Coolant, Trans/CVT temp, Fuel, Drive logs)
 # come automatically from the `jay-oswald/ha-wican` HACS integration (> 2.0.0-beta3).
 # =============================================================================
@@ -43,116 +53,336 @@ script:
   # ===========================================================================
   # Primary Vehicle — Standardized Berry Script Contract
   # ===========================================================================
+  # Runs one veh_* script on the primary WiCAN and reads what really happened.
+  wican_primary_run_checked:
+    alias: "Primary Vehicle: Run WiCAN Script (checked)"
+    icon: mdi:car-cog
+    # WiCAN runs one script at a time (a second one answers 409): wait in line.
+    mode: queued
+    max: 4
+    fields:
+      script_name:
+        description: "Contract script to run, e.g. veh_lock"
+        example: veh_lock
+      label:
+        description: "Name used in the notification, e.g. Lock"
+        example: Lock
+    sequence:
+      - service: rest_command.wican_primary_run_script
+        data:
+          script_name: "{{ script_name }}"
+        response_variable: run
+        # A timeout / unreachable WiCAN raises: report it instead of aborting.
+        continue_on_error: true
+      - variables:
+          vehicle: primary
+          vehicle_name: "Primary vehicle"
+          wican_run: >-
+            {%- set ns = namespace(kind='done', reason='', output='', blocked='', placeholder=false, negative=false) -%}
+            {%- if run is not defined or run is none or run.status is not defined -%}
+              {%- set ns.kind = 'failed' -%}
+              {%- set ns.reason = 'WiCAN did not answer (out of Wi-Fi range, asleep, or wrong address in secrets.yaml); it may or may not have run' -%}
+            {%- else -%}
+              {%- set c = run.content -%}
+              {%- if c is mapping -%}
+                {%- set ns.output = c.output if c.output is string else '' -%}
+              {%- elif c is string -%}
+                {%- set ns.output = c -%}
+              {%- endif -%}
+              {%- if run.status == 404 -%}
+                {%- set ns.kind = 'failed' -%}{%- set ns.reason = 'script not installed on this WiCAN' -%}
+              {%- elif run.status == 409 -%}
+                {%- set ns.kind = 'failed' -%}{%- set ns.reason = 'WiCAN is busy running another script' -%}
+              {%- elif run.status in [401, 403] -%}
+                {%- set ns.kind = 'failed' -%}{%- set ns.reason = 'WiCAN refused the App Token (check secrets.yaml)' -%}
+              {%- elif run.status < 200 or run.status >= 300 -%}
+                {%- set ns.kind = 'failed' -%}{%- set ns.reason = 'HTTP ' ~ run.status -%}
+              {%- elif c is mapping and c.ok is defined and c.ok == false -%}
+                {%- set ns.kind = 'failed' -%}
+                {%- set ns.reason = c.error if c.error is string else 'the script stopped with an error' -%}
+              {%- else -%}
+                {%- for raw in ns.output.split('\n') -%}
+                  {%- set l = raw | trim -%}
+                  {%- set parts = l.split(': ', 1) -%}
+                  {%- if l.startswith('BLOCKED') and ns.blocked == '' -%}
+                    {%- set why = l[7:] | trim -%}
+                    {%- set why = why[1:] | trim if why.startswith(':') else why -%}
+                    {%- set ns.blocked = why if why else 'blocked by the car-side safety check' -%}
+                  {%- elif parts | length == 2 and parts[0].startswith('veh_') and ' ' not in parts[0]
+                         and (parts[1].split(' ')[0] in ['placeholder', 'unsupported']) -%}
+                    {%- set ns.placeholder = true -%}
+                  {%- elif 'NEGATIVE' in l -%}
+                    {%- set ns.negative = true -%}
+                  {%- endif -%}
+                {%- endfor -%}
+                {%- if ns.blocked -%}
+                  {%- set ns.kind = 'blocked' -%}{%- set ns.reason = ns.blocked -%}
+                {%- elif ns.placeholder -%}
+                  {%- set ns.kind = 'failed' -%}{%- set ns.reason = 'the script on this WiCAN is a placeholder and sent nothing' -%}
+                {%- elif ns.negative -%}
+                  {%- set ns.kind = 'refused' -%}{%- set ns.reason = 'the car answered a command with an error' -%}
+                {%- endif -%}
+              {%- endif -%}
+            {%- endif -%}
+            {{ {'kind': ns.kind, 'reason': ns.reason, 'status': run.status if run is defined and run is not none and run.status is defined else none} | tojson }}
+      - event: wican_auto_key_script_result
+        event_data:
+          vehicle: "{{ vehicle }}"
+          script: "{{ script_name }}"
+          kind: "{{ wican_run.kind }}"
+          reason: "{{ wican_run.reason }}"
+          status: "{{ wican_run.status }}"
+      - if:
+          - condition: template
+            value_template: "{{ wican_run.kind == 'done' }}"
+        then:
+          - service: persistent_notification.dismiss
+            data:
+              notification_id: "wican_{{ vehicle }}_script_result"
+        else:
+          - service: persistent_notification.create
+            data:
+              notification_id: "wican_{{ vehicle }}_script_result"
+              title: >-
+                {{ vehicle_name }}: {{ label | default(script_name) }}
+                {{ {'blocked': 'blocked', 'refused': '- check the car', 'failed': 'failed'}[wican_run.kind] }}
+              message: >-
+                {%- if wican_run.kind == 'blocked' -%}
+                The car-side safety check stopped it: {{ wican_run.reason }}. Nothing was sent.
+                {%- elif wican_run.kind == 'refused' -%}
+                The frames went out but {{ wican_run.reason }}. It may or may not have acted.
+                {%- else -%}
+                {{ wican_run.reason[:1] | upper }}{{ wican_run.reason[1:] }}.
+                {%- endif %}
+      - stop: "{{ script_name }}: {{ wican_run.kind }}"
+        response_variable: wican_run
+
   vehicle_primary_lock:
     alias: "Primary Vehicle: Lock Doors"
     icon: mdi:car-door-lock
     mode: single
     sequence:
-      - service: rest_command.wican_primary_run_script
+      - service: script.wican_primary_run_checked
         data:
           script_name: "veh_lock"
+          label: "Lock"
 
   vehicle_primary_unlock:
     alias: "Primary Vehicle: Unlock Doors"
     icon: mdi:car-door-lock-open
     mode: single
     sequence:
-      - service: rest_command.wican_primary_run_script
+      - service: script.wican_primary_run_checked
         data:
           script_name: "veh_unlock"
+          label: "Unlock"
 
   vehicle_primary_safe_unlock:
     alias: "Primary Vehicle: Safe Unlock + Welcome Lights"
     icon: mdi:shield-car
     mode: single
     sequence:
-      - service: rest_command.wican_primary_run_script
+      - service: script.wican_primary_run_checked
         data:
           script_name: "veh_unlock_safe"
+          label: "Safe unlock"
 
   vehicle_primary_trunk:
     alias: "Primary Vehicle: Pop Trunk / Tailgate"
     icon: mdi:car-back
     mode: single
     sequence:
-      - service: rest_command.wican_primary_run_script
+      - service: script.wican_primary_run_checked
         data:
           script_name: "veh_trunk"
+          label: "Trunk"
 
   vehicle_primary_welcome_lights:
     alias: "Primary Vehicle: Welcome Lights"
     icon: mdi:car-light-high
     mode: single
     sequence:
-      - service: rest_command.wican_primary_run_script
+      - service: script.wican_primary_run_checked
         data:
           script_name: "veh_lights"
+          label: "Welcome lights"
 
   vehicle_primary_horn:
     alias: "Primary Vehicle: Horn Chirp"
     icon: mdi:bugle
     mode: single
     sequence:
-      - service: rest_command.wican_primary_run_script
+      - service: script.wican_primary_run_checked
         data:
           script_name: "veh_horn"
+          label: "Horn"
 
   vehicle_primary_panic:
     alias: "Primary Vehicle: Emergency Panic"
     icon: mdi:alarm-light
     mode: single
     sequence:
-      - service: rest_command.wican_primary_run_script
+      - service: script.wican_primary_run_checked
         data:
           script_name: "veh_panic"
+          label: "Panic"
 
   vehicle_primary_dtc_scan:
     alias: "Primary Vehicle: OBD DTC Health Scan"
     icon: mdi:car-wrench
     mode: single
     sequence:
-      - service: rest_command.wican_primary_run_script
+      - service: script.wican_primary_run_checked
         data:
           script_name: "veh_health_check"
+          label: "DTC scan"
 
   # ===========================================================================
   # Secondary Vehicle — Standardized Berry Script Contract
   # ===========================================================================
+  # Runs one veh_* script on the secondary WiCAN and reads what really happened.
+  wican_secondary_run_checked:
+    alias: "Secondary Vehicle: Run WiCAN Script (checked)"
+    icon: mdi:car-cog
+    # WiCAN runs one script at a time (a second one answers 409): wait in line.
+    mode: queued
+    max: 4
+    fields:
+      script_name:
+        description: "Contract script to run, e.g. veh_lock"
+        example: veh_lock
+      label:
+        description: "Name used in the notification, e.g. Lock"
+        example: Lock
+    sequence:
+      - service: rest_command.wican_secondary_run_script
+        data:
+          script_name: "{{ script_name }}"
+        response_variable: run
+        # A timeout / unreachable WiCAN raises: report it instead of aborting.
+        continue_on_error: true
+      - variables:
+          vehicle: secondary
+          vehicle_name: "Secondary vehicle"
+          wican_run: >-
+            {%- set ns = namespace(kind='done', reason='', output='', blocked='', placeholder=false, negative=false) -%}
+            {%- if run is not defined or run is none or run.status is not defined -%}
+              {%- set ns.kind = 'failed' -%}
+              {%- set ns.reason = 'WiCAN did not answer (out of Wi-Fi range, asleep, or wrong address in secrets.yaml); it may or may not have run' -%}
+            {%- else -%}
+              {%- set c = run.content -%}
+              {%- if c is mapping -%}
+                {%- set ns.output = c.output if c.output is string else '' -%}
+              {%- elif c is string -%}
+                {%- set ns.output = c -%}
+              {%- endif -%}
+              {%- if run.status == 404 -%}
+                {%- set ns.kind = 'failed' -%}{%- set ns.reason = 'script not installed on this WiCAN' -%}
+              {%- elif run.status == 409 -%}
+                {%- set ns.kind = 'failed' -%}{%- set ns.reason = 'WiCAN is busy running another script' -%}
+              {%- elif run.status in [401, 403] -%}
+                {%- set ns.kind = 'failed' -%}{%- set ns.reason = 'WiCAN refused the App Token (check secrets.yaml)' -%}
+              {%- elif run.status < 200 or run.status >= 300 -%}
+                {%- set ns.kind = 'failed' -%}{%- set ns.reason = 'HTTP ' ~ run.status -%}
+              {%- elif c is mapping and c.ok is defined and c.ok == false -%}
+                {%- set ns.kind = 'failed' -%}
+                {%- set ns.reason = c.error if c.error is string else 'the script stopped with an error' -%}
+              {%- else -%}
+                {%- for raw in ns.output.split('\n') -%}
+                  {%- set l = raw | trim -%}
+                  {%- set parts = l.split(': ', 1) -%}
+                  {%- if l.startswith('BLOCKED') and ns.blocked == '' -%}
+                    {%- set why = l[7:] | trim -%}
+                    {%- set why = why[1:] | trim if why.startswith(':') else why -%}
+                    {%- set ns.blocked = why if why else 'blocked by the car-side safety check' -%}
+                  {%- elif parts | length == 2 and parts[0].startswith('veh_') and ' ' not in parts[0]
+                         and (parts[1].split(' ')[0] in ['placeholder', 'unsupported']) -%}
+                    {%- set ns.placeholder = true -%}
+                  {%- elif 'NEGATIVE' in l -%}
+                    {%- set ns.negative = true -%}
+                  {%- endif -%}
+                {%- endfor -%}
+                {%- if ns.blocked -%}
+                  {%- set ns.kind = 'blocked' -%}{%- set ns.reason = ns.blocked -%}
+                {%- elif ns.placeholder -%}
+                  {%- set ns.kind = 'failed' -%}{%- set ns.reason = 'the script on this WiCAN is a placeholder and sent nothing' -%}
+                {%- elif ns.negative -%}
+                  {%- set ns.kind = 'refused' -%}{%- set ns.reason = 'the car answered a command with an error' -%}
+                {%- endif -%}
+              {%- endif -%}
+            {%- endif -%}
+            {{ {'kind': ns.kind, 'reason': ns.reason, 'status': run.status if run is defined and run is not none and run.status is defined else none} | tojson }}
+      - event: wican_auto_key_script_result
+        event_data:
+          vehicle: "{{ vehicle }}"
+          script: "{{ script_name }}"
+          kind: "{{ wican_run.kind }}"
+          reason: "{{ wican_run.reason }}"
+          status: "{{ wican_run.status }}"
+      - if:
+          - condition: template
+            value_template: "{{ wican_run.kind == 'done' }}"
+        then:
+          - service: persistent_notification.dismiss
+            data:
+              notification_id: "wican_{{ vehicle }}_script_result"
+        else:
+          - service: persistent_notification.create
+            data:
+              notification_id: "wican_{{ vehicle }}_script_result"
+              title: >-
+                {{ vehicle_name }}: {{ label | default(script_name) }}
+                {{ {'blocked': 'blocked', 'refused': '- check the car', 'failed': 'failed'}[wican_run.kind] }}
+              message: >-
+                {%- if wican_run.kind == 'blocked' -%}
+                The car-side safety check stopped it: {{ wican_run.reason }}. Nothing was sent.
+                {%- elif wican_run.kind == 'refused' -%}
+                The frames went out but {{ wican_run.reason }}. It may or may not have acted.
+                {%- else -%}
+                {{ wican_run.reason[:1] | upper }}{{ wican_run.reason[1:] }}.
+                {%- endif %}
+      - stop: "{{ script_name }}: {{ wican_run.kind }}"
+        response_variable: wican_run
+
   vehicle_secondary_lock:
     alias: "Secondary Vehicle: Lock Doors"
     icon: mdi:car-door-lock
     mode: single
     sequence:
-      - service: rest_command.wican_secondary_run_script
+      - service: script.wican_secondary_run_checked
         data:
           script_name: "veh_lock"
+          label: "Lock"
 
   vehicle_secondary_unlock:
     alias: "Secondary Vehicle: Unlock Doors"
     icon: mdi:car-door-lock-open
     mode: single
     sequence:
-      - service: rest_command.wican_secondary_run_script
+      - service: script.wican_secondary_run_checked
         data:
           script_name: "veh_unlock"
+          label: "Unlock"
 
   vehicle_secondary_trunk:
     alias: "Secondary Vehicle: Tailgate / Trunk"
     icon: mdi:car-back
     mode: single
     sequence:
-      - service: rest_command.wican_secondary_run_script
+      - service: script.wican_secondary_run_checked
         data:
           script_name: "veh_trunk"
+          label: "Tailgate"
 
   vehicle_secondary_dtc_scan:
     alias: "Secondary Vehicle: OBD DTC Health Scan"
     icon: mdi:car-wrench
     mode: single
     sequence:
-      - service: rest_command.wican_secondary_run_script
+      - service: script.wican_secondary_run_checked
         data:
           script_name: "veh_health_check"
+          label: "DTC scan"
 
 automation:
   - id: wican_primary_low_12v_battery_alert
