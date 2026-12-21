@@ -305,3 +305,11 @@ python3 tools/ble_ping_test.py --run-script veh_lights
 - **Warning while the app is closed (Android):** after the guard's voltage interlock buffers a reading, it calls `_warnIfBatteryLow` (unawaited, serialized; never delays the unlock and never adds BLE traffic): stored log (`loadBatteryLog(id, fresh: true)`, the guard isolate must re-read prefs) + this car's buffered readings → `analyzeBattery` with the car's sleep voltage → `decideBackgroundBatteryWarning` (`lib/services/background_battery_warning.dart`, pure): warn on `report.warn`, not again for the same severity within 20 h (critical > low > draining/sleep soon; worse shows at once), memo kept while charging, cleared once healthy (`kStoreBatteryWarned`). Posted as its OWN notification (`WicanAlerts.showBatteryWarning`, channel `wican_battery`, in the local `wican_device_lock` plugin), never in place of the guard notification and its Lock me in button; not remembered when notifications are off. Tests: `test/background_battery_warning_test.dart`.
 - iOS does not feed walk-up readings into the log or warn yet (no Swift change).
 
+
+## 16. App Updates (`android/app/build.gradle.kts`, README "Updating the app")
+
+- Android installs an APK over the old one only with the **same signing key** and a **versionCode that is not lower**; otherwise the user must uninstall and loses every car, calibration and battery log. Never go back to unconditional debug signing: release builds use `android/key.properties` or the `WICAN_UPLOAD_*` environment variables (CI: repository secrets), and fall back to the debug key only with a warning. Never commit a keystore, `key.properties` or a key password.
+- `versionCode = max(pubspec build number, git commit count)`, so laptop and CI builds of `main` only go up. CI's APK job needs `fetch-depth: 0`. iOS/TestFlight builds pass `--build-number=$(git rev-list --count HEAD)`.
+- Saved data must survive updates: never rename a `StorageService` key or a guard store key without reading the old one; new JSON fields get safe defaults (`fromJson` of the first build's data is tested).
+- The Android guard restarts after an update (`autoRunOnMyPackageReplaced: true`, like `autoRunOnBoot`) from its stored config; every car starts in away-cooldown. Re-check the plugin's `RebootReceiver` when upgrading flutter_foreground_task.
+- Tests: `test/app_update_test.dart`.

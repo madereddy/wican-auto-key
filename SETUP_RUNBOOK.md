@@ -9,6 +9,7 @@ Follow this sequence to flash, lock down, provision, and calibrate a **MeatPi Wi
 chmod +x tools/init_repo.sh
 ./tools/init_repo.sh wican-auto-key --public
 ```
+- **Before the first install on a phone**, create the release signing key and `flutter_app/android/key.properties` (README → *Updating the app*), and back the keystore up. An APK signed with any other key can never update that install without wiping it.
 - Build the Android release APK (`cd flutter_app && flutter build apk --release`) and test **Drive Cockpit → Demo** immediately.
 - Test the provisioning script offline against the included mock server:
   ```bash

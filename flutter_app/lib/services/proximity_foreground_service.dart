@@ -173,6 +173,10 @@ class ProximityServiceController {
         // Sampling cadence over ONE long-running filtered scan (see ProximityBleTaskHandler).
         eventAction: ForegroundTaskEventAction.repeat(ProximityBleTaskHandler.kSampleIntervalMs),
         autoRunOnBoot: true,
+        // Installing an update kills the guard's process. Restart it from the
+        // stored config, as after a reboot: every car gets a NEW engine that
+        // starts in away-cooldown, so an update never arms it at the door.
+        autoRunOnMyPackageReplaced: true,
         allowWakeLock: true,
         allowWifiLock: false,
         // Walk-up must survive Android killing the service or the user
