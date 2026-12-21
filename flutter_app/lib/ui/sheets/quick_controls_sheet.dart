@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../models/drive_settings.dart';
 import '../../models/vehicle_profile.dart';
+import '../widgets/sheet_chrome.dart';
 
 /// Lets the user pick 4 or 5 monochrome quick-control icons displayed directly
 /// beneath the vehicle silhouette—matching the Tesla app's Customize Quick Controls UX.
@@ -71,16 +72,7 @@ class _QuickControlsSheetBodyState extends State<_QuickControlsSheetBody> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Center(
-              child: Container(
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: Colors.white24,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
+            const SheetGrabber(),
             const SizedBox(height: 16),
             const Text(
               'Customize Quick Controls',

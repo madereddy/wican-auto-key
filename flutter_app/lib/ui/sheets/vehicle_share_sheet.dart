@@ -7,6 +7,7 @@ import 'package:share_plus/share_plus.dart';
 import '../../models/vehicle_profile.dart';
 import '../../services/vehicle_share_codec.dart';
 import '../theme/app_theme.dart';
+import '../widgets/sheet_chrome.dart';
 
 /// Shows a QR code (deep link), share-as-text and copy for a vehicle setup.
 /// The payload never contains BLE ids, pairing state or secrets.
@@ -25,6 +26,8 @@ Future<void> showShareSetupSheet({
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            const SheetGrabber(),
+            const SizedBox(height: 16),
             Text('Share ${vehicle.name}',
                 style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
             const SizedBox(height: 6),

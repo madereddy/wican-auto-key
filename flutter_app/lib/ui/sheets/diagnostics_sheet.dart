@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../widgets/sheet_chrome.dart';
 
 Future<void> showDiagnosticsSheet({
   required BuildContext context,
@@ -67,23 +68,18 @@ class _DiagnosticsSheetBodyState extends State<_DiagnosticsSheetBody> {
       maxChildSize: 0.92,
       builder: (ctx, scrollCtrl) => ListView(
         controller: scrollCtrl,
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
         children: [
-          Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  'Diagnostics & BLE Frame Log',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
-                ),
-              ),
-              if (_loading)
-                const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-            ],
+          SheetHeader(
+            title: 'Diagnostics',
+            subtitle: 'WiCAN API probes & Bluetooth frame log',
+            trailing: _loading
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : null,
           ),
           const SizedBox(height: 12),
           Wrap(

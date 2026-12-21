@@ -69,7 +69,8 @@ class _SensorsMatrixTabState extends State<SensorsMatrixTab> {
 
   @override
   Widget build(BuildContext context) {
-    final allSensors = (widget.snapshot?.sensors.values.toList() ?? const <SensorReading>[])
+    // A growable copy: sorting the empty const list (no snapshot yet) throws.
+    final allSensors = <SensorReading>[...?widget.snapshot?.sensors.values]
       ..sort((a, b) => a.category.index.compareTo(b.category.index));
 
     final filtered = allSensors.where((s) {

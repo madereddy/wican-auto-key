@@ -659,7 +659,7 @@ BringupPlan _corollaPlan() => BringupPlan(
           why: 'The real thing, with the safety checks above passed.',
           kind: StepKind.manual,
           instructions: [
-            'Do Phase 3 calibration in SAFETY_AND_CALIBRATION.md (Walk-Up & Security sheet).',
+            'Do Phase 3 calibration in SAFETY_AND_CALIBRATION.md (Home → Walk-Up Unlock).',
             'Walk out of range, wait at least 90 s, walk back. Repeat with both phones.',
           ],
           observation: 'Did walk-up unlock only at the door, on both phones?',

@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../../models/vehicle_profile.dart';
 import '../../services/battery_drain_tracker.dart';
 import '../theme/app_theme.dart';
+import '../widgets/sheet_chrome.dart';
 
 Future<void> showBatteryHealthSheet({
   required BuildContext context,
@@ -94,10 +95,9 @@ class _BatteryHealthSheetState extends State<BatteryHealthSheet> {
       maxChildSize: 0.92,
       builder: (ctx, scroll) => ListView(
         controller: scroll,
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
         children: [
-          Text('${widget.vehicleName} · 12V battery',
-              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+          SheetHeader(title: '12V Battery', subtitle: widget.vehicleName),
           const SizedBox(height: 16),
           Row(
             crossAxisAlignment: CrossAxisAlignment.end,

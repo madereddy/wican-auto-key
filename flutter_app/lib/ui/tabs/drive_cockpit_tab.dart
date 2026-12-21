@@ -9,6 +9,7 @@ import '../../services/trip_tracker.dart';
 import '../widgets/accel_timer_card.dart';
 import '../widgets/radial_cluster_gauge.dart';
 import '../widgets/thermal_hero_card.dart';
+import '../theme/app_theme.dart';
 
 class DriveCockpitTab extends StatelessWidget {
   final VehicleProfile vehicle;
@@ -85,121 +86,123 @@ class DriveCockpitTab extends StatelessWidget {
 
   Widget _buildHeader(BuildContext context, {required bool landscape}) {
     final snap = snapshot;
-    return Row(
-      children: [
-        if (onBack != null)
-          IconButton(
-            onPressed: onBack,
-            icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
-            visualDensity: VisualDensity.compact,
+    final statusText = isSimulating
+        ? 'Demo data'
+        : (connected
+            ? (snap?.autopidPauseReason != null
+                ? 'AutoPID: ${snap!.autopidPauseReason}'
+                : 'Live from WiCAN')
+            : 'Not connected');
+    final statusColor = isSimulating
+        ? AppColors.amber
+        : (connected ? AppColors.armed : AppColors.textTertiary);
+
+    Widget pill(String label, {required VoidCallback onTap, Color? color, String? tooltip}) {
+      final c = color ?? AppColors.textPrimary;
+      return Tooltip(
+        message: tooltip ?? label,
+        child: Material(
+          color: color == null ? AppColors.glassFill : c.withValues(alpha: 0.14),
+          shape: StadiumBorder(
+            side: BorderSide(color: color == null ? AppColors.glassBorder : c.withValues(alpha: 0.45)),
           ),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Flexible(
-                    child: Text(
-                      '${vehicle.name} Drive',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: landscape ? 18 : 21,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.4,
-                      ),
-                    ),
-                  ),
-                  if (settings.keepScreenAwakeInDrive) ...[
-                    const SizedBox(width: 6),
-                    const Icon(Icons.wb_sunny_outlined,
-                        size: 13, color: Color(0xFF38BDF8)),
-                  ],
-                ],
+          child: InkWell(
+            customBorder: const StadiumBorder(),
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Text(label,
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c)),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            if (onBack != null)
+              IconButton(
+                tooltip: 'Back',
+                onPressed: onBack,
+                icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
+                visualDensity: VisualDensity.compact,
               ),
-              Row(
-                children: [
-                  Container(
-                    width: 7,
-                    height: 7,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: isSimulating
-                          ? const Color(0xFFF59E0B)
-                          : (connected ? const Color(0xFF22C55E) : Colors.white24),
-                    ),
+            Expanded(
+              child: Text(
+                '${vehicle.name} Drive',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: landscape ? 18 : 21,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.4,
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Cockpit & Alert Settings',
+              visualDensity: VisualDensity.compact,
+              onPressed: onOpenSettings,
+              icon: const Icon(Icons.tune_rounded, size: 20, color: AppColors.textSecondary),
+            ),
+          ],
+        ),
+        Padding(
+          padding: EdgeInsets.only(left: onBack != null ? 14 : 0, top: 2),
+          child: Row(
+            children: [
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(shape: BoxShape.circle, color: statusColor),
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  statusText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                ),
+              ),
+              if (settings.keepScreenAwakeInDrive)
+                const Padding(
+                  padding: EdgeInsets.only(right: 4),
+                  child: Tooltip(
+                    message: 'Screen stays awake',
+                    child: Icon(Icons.light_mode_outlined, size: 15, color: AppColors.textTertiary),
                   ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      isSimulating
-                          ? 'Live Drive Simulator'
-                          : (connected
-                              ? (snap?.autopidPauseReason != null
-                                  ? 'AutoPID: ${snap!.autopidPauseReason}'
-                                  : 'Live WiCAN /api/autopid/data')
-                              : 'Disconnected — Tap Demo or Connect'),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 11, color: Colors.white60),
-                    ),
-                  ),
-                ],
+                ),
+              IconButton(
+                tooltip: alertsMuted ? 'Unmute Alert Chimes' : 'Mute Alert Chimes',
+                visualDensity: VisualDensity.compact,
+                onPressed: onToggleMuteAlerts,
+                icon: Icon(
+                  alertsMuted ? Icons.notifications_off_outlined : Icons.notifications_active_outlined,
+                  size: 19,
+                  color: alertsMuted ? AppColors.textTertiary : AppColors.textSecondary,
+                ),
+              ),
+              pill(
+                units == UnitSystem.imperial ? '°F' : '°C',
+                tooltip: 'Switch units',
+                onTap: () => onToggleUnits(
+                  units == UnitSystem.imperial ? UnitSystem.metric : UnitSystem.imperial,
+                ),
+              ),
+              const SizedBox(width: 6),
+              pill(
+                isSimulating ? 'Stop' : 'Demo',
+                tooltip: isSimulating ? 'Stop demo data' : 'Preview with demo data',
+                color: isSimulating ? AppColors.amber : null,
+                onTap: onToggleSimulation,
               ),
             ],
           ),
-        ),
-        IconButton(
-          tooltip: alertsMuted ? 'Unmute Alert Chimes' : 'Mute Alert Chimes',
-          visualDensity: VisualDensity.compact,
-          onPressed: onToggleMuteAlerts,
-          icon: Icon(
-            alertsMuted
-                ? Icons.notifications_off_outlined
-                : Icons.notifications_active_outlined,
-            size: 19,
-            color: alertsMuted ? Colors.white38 : Colors.white70,
-          ),
-        ),
-        ActionChip(
-          visualDensity: VisualDensity.compact,
-          label: Text(
-            units == UnitSystem.imperial ? '°F' : '°C',
-            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
-          ),
-          backgroundColor: const Color(0xFF171A23),
-          side: const BorderSide(color: Color(0xFF282D3C)),
-          onPressed: () => onToggleUnits(
-            units == UnitSystem.imperial ? UnitSystem.metric : UnitSystem.imperial,
-          ),
-        ),
-        const SizedBox(width: 4),
-        ActionChip(
-          visualDensity: VisualDensity.compact,
-          label: Text(
-            isSimulating ? 'Stop' : 'Demo',
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-              color: isSimulating ? const Color(0xFFFBBF24) : const Color(0xFF38BDF8),
-            ),
-          ),
-          backgroundColor: isSimulating
-              ? const Color.fromRGBO(245, 158, 11, 0.16)
-              : const Color(0xFF171A23),
-          side: BorderSide(
-            color: isSimulating
-                ? const Color.fromRGBO(245, 158, 11, 0.5)
-                : const Color(0xFF282D3C),
-          ),
-          onPressed: onToggleSimulation,
-        ),
-        IconButton(
-          tooltip: 'Cockpit & Alert Settings',
-          visualDensity: VisualDensity.compact,
-          onPressed: onOpenSettings,
-          icon: const Icon(Icons.tune_rounded, size: 19, color: Colors.white70),
         ),
       ],
     );
