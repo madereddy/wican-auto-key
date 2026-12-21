@@ -124,3 +124,71 @@ final class WicanBleFrameCodec {
     return nil
   }
 }
+
+// MARK: - Script run outcome
+
+/// What a `POST /api/scripts/run` answer means. Mirrors
+/// lib/services/script_run_result.dart (keep the two in step). WiCAN answers
+/// HTTP 200 whenever the script ran to its end, INCLUDING when the script
+/// declined to actuate: the shared OBD interlock logs `BLOCKED: <reason>`
+/// (engine running, moving, unreadable reply) and returns. Only `log()` lines
+/// reach the run output, so the output decides, never the status code alone.
+enum WicanScriptRunKind: String {
+  case done, blocked, refused, failed
+}
+
+struct WicanScriptRun: Equatable {
+  let kind: WicanScriptRunKind
+  let reason: String
+
+  static func classify(status: Int, body: Data) -> WicanScriptRun {
+    var output = String(data: body, encoding: .utf8) ?? ""
+    var okFlag = true
+    var error: String?
+    if let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
+      if let o = obj["output"] as? String { output = o }
+      if let ok = obj["ok"] as? Bool, !ok { okFlag = false }
+      if let e = obj["error"] as? String { error = e }
+    }
+    if status == 404 { return WicanScriptRun(kind: .failed, reason: "script not installed on this WiCAN") }
+    if status == 409 { return WicanScriptRun(kind: .failed, reason: "WiCAN is busy running another script") }
+    if !(200..<300).contains(status) { return WicanScriptRun(kind: .failed, reason: "HTTP \(status)") }
+    if !okFlag { return WicanScriptRun(kind: .failed, reason: error ?? "the script stopped with an error") }
+    let lines = output.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+    for line in lines where line.hasPrefix("BLOCKED") {
+      var why = String(line.dropFirst("BLOCKED".count))
+      if why.hasPrefix(":") { why.removeFirst() }
+      why = why.trimmingCharacters(in: .whitespaces)
+      return WicanScriptRun(kind: .blocked, reason: why.isEmpty ? "blocked by the car-side safety check" : why)
+    }
+    // Inactive scripts must say so (verify_berry_scripts.py rule 7): an old
+    // placeholder still on the WiCAN answers 200 but did nothing.
+    let inert = try! NSRegularExpression(pattern: "^veh_\\w+: (placeholder|unsupported)\\b")
+    if lines.contains(where: { inert.firstMatch(in: $0, range: NSRange($0.startIndex..., in: $0)) != nil }) {
+      return WicanScriptRun(kind: .failed, reason: "the script on this WiCAN is a placeholder and sent nothing")
+    }
+    if lines.contains(where: { $0.contains("NEGATIVE") }) {
+      return WicanScriptRun(kind: .refused, reason: "the car answered a command with an error")
+    }
+    return WicanScriptRun(kind: .done, reason: "")
+  }
+
+  func summary(_ label: String) -> String {
+    switch kind {
+    case .done: return "\(label) sent"
+    case .blocked: return "\(label) blocked: \(reason)"
+    case .refused: return "\(label): \(reason). Check the car."
+    case .failed: return "\(label) failed: \(reason)"
+    }
+  }
+
+  /// Lock state to record ("last command sent"), or nil to leave it. A lock
+  /// counts only when done; an unlock when done or refused (frames went out,
+  /// the car may be open: offer Lock Me In, arm relock). A BLOCKED unlock sent
+  /// nothing.
+  static func lockStateAfter(isLock: Bool, isUnlock: Bool, kind: WicanScriptRunKind) -> Bool? {
+    if isLock { return kind == .done ? true : nil }
+    if isUnlock { return (kind == .done || kind == .refused) ? false : nil }
+    return nil
+  }
+}

@@ -37,7 +37,8 @@ Enforces AGENTS.md invariants for EVERY pack under berry_scripts/:
    which contains no can_tx( / uds( at all. Scripts listed in the manifest's
    `interlocked_scripts` get the same checks, and any extra script (e.g. a probe)
    that calls can_tx( must be listed there.
-7. `placeholder`/`unsupported` scripts never contain can_tx(.
+7. `placeholder`/`unsupported` scripts never contain can_tx(, and log
+   `<name>: placeholder ...` / `<name>: unsupported ...` (the app reads it).
 8. `veh_info` is read-only (no can_tx(, no uds() and embeds this pack's id and
    contract_version.
 9. `veh_probe_body.be`, when present, ships with ARMED = false.
@@ -573,6 +574,13 @@ def verify_pack(pack: str, vdir: Path, manifest: dict) -> tuple[list[str], list[
         # --- placeholder / unsupported never transmit ---
         if status in INACTIVE_STATUSES and actuates:
             failures.append(f"{where}: status '{status}' but script actuates (can_tx( or an actuating diagnostic request)")
+        # --- ...and say so in their output: WiCAN answers HTTP 200 either way, so
+        # the app reads `<name>: placeholder` / `<name>: unsupported` to know
+        # nothing happened (lib/services/script_run_result.dart).
+        if status in INACTIVE_STATUSES and not re.search(
+                rf"log\(\s*'{re.escape(name)}: (placeholder|unsupported)\b", src):
+            failures.append(f"{where}: status '{status}' script must log '{name}: {status} ...' "
+                            "so the app can tell it did nothing")
 
         # --- read-only identity script ---
         if name == "veh_info":

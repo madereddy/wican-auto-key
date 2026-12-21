@@ -22,6 +22,7 @@ import '../../services/capability_enforcement.dart';
 import '../../services/capability_service.dart';
 import '../../services/engine_mode_detector.dart';
 import '../../services/proximity_coordinator.dart';
+import '../../services/script_run_result.dart';
 import '../../services/screen_wakelock_service.dart';
 import '../../services/storage_service.dart';
 import '../../services/vehicle_share_codec.dart';
@@ -352,27 +353,25 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       }
       _appendLog('BG: $summary');
       _setToast(summary, ok: ok);
-      if (ok) {
-        _triggerLightFlash();
-        // The background guard (or iOS native bridge) already knows; only
-        // mirror the state here.
-        final locked = _lockedStateAfter(script);
-        if (locked != null) _recordLockCommand(locked);
+      if (ok) _triggerLightFlash();
+      // The background guard (or iOS native bridge) already recorded the lock
+      // state from the run's output; only mirror it here.
+      final lockState = data['lockState'] as String?;
+      if (script != null && (lockState == 'locked' || lockState == 'unlocked')) {
+        _recordLockCommand(lockState == 'locked');
       }
     }
   }
 
-  /// `true`/`false` if [script] locks/unlocks the doors, else `null`.
-  bool? _lockedStateAfter(String? script) {
-    if (script == null) return null;
-    if (script == 'veh_lock') return true;
-    if (script == 'veh_unlock' ||
-        script == 'veh_unlock_safe' ||
-        script == _vehicle.proximity.unlockScriptName) {
-      return false;
-    }
-    return null;
-  }
+  /// Lock state to record after running [script] ("last command sent"), or
+  /// null. A BLOCKED unlock sent nothing; a refused lock is not "locked".
+  bool? _lockedStateAfterRun(String script, ScriptRunResult result) => lockStateAfterRun(
+        isLockScript: script == 'veh_lock',
+        isUnlockScript: script == 'veh_unlock' ||
+            script == 'veh_unlock_safe' ||
+            script == _vehicle.proximity.unlockScriptName,
+        result: result,
+      );
 
   void _recordLockCommand(bool locked) {
     if (!mounted) return;
@@ -688,12 +687,10 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       }
 
       final res = await _client.runBerryScript(scriptName);
-      _setToast(
-        res.isOk
-            ? '${label ?? scriptName} sent (${res.latency.inMilliseconds} ms)'
-            : '${label ?? scriptName} HTTP ${res.statusCode}',
-        ok: res.isOk,
-      );
+      // HTTP 200 also when the script declined (BLOCKED): read its log.
+      final run = ScriptRunResult.fromResponse(res.statusCode, res.bodyText);
+      _setToast(run.summary(label ?? scriptName, latency: res.latency), ok: run.done);
+      if (!run.done) _appendLog('$scriptName: ${run.kind.name}: ${run.reason}');
 
       if (scriptName == 'veh_health_check') {
         setState(() {
@@ -705,15 +702,15 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         });
       }
 
+      final locked = _lockedStateAfterRun(scriptName, run);
+      if (locked != null) {
+        _recordLockCommand(locked);
+        // Arms / cancels walk-away relock in the background guard.
+        unawaited(_coordinator.notifyLockCommanded(
+            locked: locked, vehicleId: _vehicle.id));
+      }
       if (res.isOk) {
-        final locked = _lockedStateAfter(scriptName);
-        if (locked != null) {
-          _recordLockCommand(locked);
-          // Arms / cancels walk-away relock in the background guard.
-          unawaited(_coordinator.notifyLockCommanded(
-              locked: locked, vehicleId: _vehicle.id));
-        }
-        _triggerLightFlash();
+        if (run.done) _triggerLightFlash();
         final keepAlive =
             _activeView == _ActiveView.driveCockpit || _activeView == _ActiveView.sensorsMatrix;
         if (_autoDisconnect && !keepAlive) {
@@ -964,12 +961,10 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
           await _syncProximity();
         }
       }
-      if (res.isOk) {
-        final locked = _lockedStateAfter(name);
-        if (locked != null) {
-          _recordLockCommand(locked);
-          unawaited(_coordinator.notifyLockCommanded(locked: locked, vehicleId: _vehicle.id));
-        }
+      final locked = _lockedStateAfterRun(name, ScriptRunResult.fromResponse(res.statusCode, res.bodyText));
+      if (locked != null) {
+        _recordLockCommand(locked);
+        unawaited(_coordinator.notifyLockCommanded(locked: locked, vehicleId: _vehicle.id));
       }
       return BringupRunOutcome(httpStatus: res.statusCode, output: scriptOutputOf(res.bodyText));
     }, (reason) => BringupRunOutcome(notRunReason: reason));

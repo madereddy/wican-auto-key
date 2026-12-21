@@ -24,11 +24,14 @@ private func executeNativeScriptIntent(scriptName: String, label: String) async 
       checkVoltage: false
     ) { result in
       switch result {
-      case .success(let (status, _)):
-        if (200..<300).contains(status) {
+      case .success(let (status, body)):
+        // HTTP 200 also when the car-side interlock declined: say so, never "sent".
+        let run = WicanScriptRun.classify(status: status, body: Data(body.utf8))
+        switch run.kind {
+        case .done:
           continuation.resume(returning: "\(label) sent to car.")
-        } else {
-          continuation.resume(returning: "\(label) returned HTTP \(status).")
+        default:
+          continuation.resume(returning: run.summary(label) + ".")
         }
       case .failure(let err):
         continuation.resume(throwing: err)

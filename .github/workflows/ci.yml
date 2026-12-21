@@ -50,9 +50,13 @@ jobs:
         run: |
           pip install --quiet pyyaml
           python3 tools/verify_ha_yaml.py
+      - name: End-to-end tests against the simulated car (mock WiCAN + real scripts + HA package)
+        run: python3 tools/test_sim_car.py
+      - name: App fixtures recorded from the simulated car are up to date
+        run: python3 tools/gen_sim_car_fixtures.py --check
       - name: Check Python tool syntax & self-tests
         run: |
-          python3 -m py_compile tools/ble_ping_test.py tools/verify_berry_scripts.py tools/provision_wican.py tools/mock_wican_server.py tools/parse_techstream_log.py tools/sync_pack_manifests.py tools/test_verify_berry_scripts.py tools/build_berry_packs.py tools/new_pack.py tools/test_new_pack.py tools/test_berry_behaviour.py tools/parse_hds_log.py tools/gen_bringup_fixtures.py
+          python3 -m py_compile tools/ble_ping_test.py tools/verify_berry_scripts.py tools/provision_wican.py tools/mock_wican_server.py tools/parse_techstream_log.py tools/sync_pack_manifests.py tools/test_verify_berry_scripts.py tools/build_berry_packs.py tools/new_pack.py tools/test_new_pack.py tools/test_berry_behaviour.py tools/parse_hds_log.py tools/gen_bringup_fixtures.py tools/sim_car.py tools/test_sim_car.py tools/gen_sim_car_fixtures.py
           python3 tools/parse_techstream_log.py --self-test
           python3 tools/parse_hds_log.py --self-test
           python3 tools/provision_wican.py --vehicle toyota_2015_main_body --dry-run

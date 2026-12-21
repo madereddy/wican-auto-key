@@ -54,6 +54,7 @@ All vehicle-specific CAN/UDS logic lives on the WiCAN PRO. Every platform templa
    python3 tools/mock_wican_server.py --port 18080 --token demo123 &
    python3 tools/provision_wican.py --host http://127.0.0.1:18080 --token demo123 --vehicle toyota_2015_main_body --backup --deploy-scripts --verify
    ```
+   Add `--sim-car toyota_2015_main_body` (after `tools/berry_sim/build_berry.sh` once) and uploaded scripts really run, against a simulated car: `curl -X POST localhost:18080/sim/state -H 'Authorization: Bearer demo123' -d '{"power":"idling"}'`, run `veh_unlock_safe`, and `GET /sim/state` shows the doors stayed locked. `python3 tools/test_sim_car.py` runs the end-to-end suite.
 3. **Provision Your WiCAN PRO & Calibrate in the Driveway:** Follow [`SETUP_RUNBOOK.md`](SETUP_RUNBOOK.md) and [`SAFETY_AND_CALIBRATION.md`](SAFETY_AND_CALIBRATION.md).
 4. **iPhone (iOS) Build & Home Assistant Setup:** See [`IOS_SETUP.md`](IOS_SETUP.md) and [`home_assistant/README.md`](home_assistant/README.md).
 

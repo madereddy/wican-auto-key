@@ -46,6 +46,7 @@ Do **NOT** weaken, bypass, or remove any of these invariants during refactors or
 3. **Defense-in-Depth Moving/Running Interlocks:**
    - **Phone side:** Check 12V battery voltage via `GET /api/battery` (`{"voltage": 12.6}`; `/api/status` has no voltage) and abort auto-unlock if `>= 13.4 V` (alternator charging / engine running).
    - **WiCAN Berry side:** `veh_unlock_safe.be` and `veh_trunk.be` MUST check OBD-II RPM (`01 0C`) and Speed (`01 0D`) on `0x7E0`/`0x7E8` and abort if `RPM > 0` or `Speed > 0`.
+   - **A declined run still answers HTTP 200.** Only `log()` lines reach the run output (`emit()` does not), so the interlock logs `BLOCKED: <reason>` and placeholder/unsupported scripts log `<name>: placeholder|unsupported ...` (linter rule 7). The app MUST classify every run with `ScriptRunResult.fromResponse` (`lib/services/script_run_result.dart`; Swift twin `WicanScriptRun` in `WicanBleFrameCodec.swift`) and record lock state only via `lockStateAfterRun`: a lock counts only when `done`; an unlock when `done` or `refused` (a `NEGATIVE` body-ECU answer: frames went out); a `blocked`/`failed` run never shows "sent", never records a lock state, never arms walk-away relock. Background `script_triggered` events carry the recorded `lockState`; the dashboard mirrors it and never re-derives it.
 4. **Shared Berry helpers are generated; behaviour tests must pass:**
    - `compact_hex`, `obd_pid_value`, `is_safe_to_actuate` exist once, in `berry_scripts/_lib/obd_interlock.be`, and are inlined between `# >>> lib:obd_interlock` / `# <<< lib:obd_interlock` markers by `tools/build_berry_packs.py`. NEVER edit a generated region by hand (edit the lib, then rebuild); never hand-roll another copy of the interlock. Uploaded scripts stay standalone (WiCAN does not document importing user modules).
    - `tools/test_berry_behaviour.py` must pass for every pack: interlocked scripts fail closed (engine running, moving, NRC, unreadable reply send no frame) and transmit when the ECM is asleep; lights/horn end OFF; worst-case runtime <= 8.5 s; placeholders and read-only scripts never actuate. If a scenario fails, fix the script, never weaken the test. Folders starting with `_` are not packs and never ship in the app.
@@ -152,6 +153,9 @@ wican-auto-key/
     ├── sync_pack_manifests.py               # Copies berry_scripts/*/vehicle.json -> flutter_app/assets/packs/
     ├── parse_hds_log.py                     # Honda 29-bit i-HDS / CAN Monitor capture parser (+ --self-test)
     ├── gen_bringup_fixtures.py              # Real probe output -> flutter_app/test/fixtures (--check in CI)
+    ├── sim_car.py                           # Simulated car: real scripts in the Berry sim change doors/trunk/lights/alarm
+    ├── test_sim_car.py                      # End-to-end: mock WiCAN --sim-car + provision_wican + HA package
+    ├── gen_sim_car_fixtures.py              # Recorded sim-car answers -> flutter_app/test/fixtures/sim_car_runs.json (--check in CI)
     ├── test_verify_berry_scripts.py         # Linter unit tests (fixture packs that must fail)
     ├── verify_berry_scripts.py              # Static safety & contract linter for Berry scripts
     ├── ble_ping_test.py                     # Laptop Python Bleak tester for WiCAN HTTP-over-BLE
@@ -172,6 +176,8 @@ python3 tools/test_verify_berry_scripts.py && python3 tools/test_new_pack.py
 python3 tools/sync_pack_manifests.py --check
 tools/berry_sim/build_berry.sh                  # once: pinned upstream Berry into tools/berry_sim/.build (gitignored)
 python3 tools/test_berry_behaviour.py           # behaviour tests in a real Berry interpreter
+python3 tools/gen_bringup_fixtures.py --check && python3 tools/gen_sim_car_fixtures.py --check
+python3 tools/test_sim_car.py                   # end-to-end against the simulated car (needs PyYAML for the HA part)
 
 # 2. Flutter analyze + full Dart test suite (6 test files covering safety engine, coordinator, storage, framing, widgets)
 cd flutter_app
@@ -262,4 +268,10 @@ python3 tools/ble_ping_test.py --run-script veh_lights
 - **Report privacy:** the report never includes `bleDeviceId`, `bleDeviceName`, RSSI or secrets.
 - **Real lock state (`veh_probe_lockstate`, both packs):** read-only reads (Toyota KWP `21 <LID>` on `0x750`, gated by the interlock because it uses `can_tx`; Honda `22 <DID>` via `uds_ext`, unconfigured until `BODY_TX` + DIDs come from bring-up). The wizard runs it locked / unlocked / locked again; the third step's `compareRule` (`compareWith` the first two) uses `diffLockProbe`: a byte equal in both locked reads and different unlocked is a candidate, bytes that changed between the locked reads are noise. Until a candidate is confirmed and wired in, `_lockedState` stays "last command sent".
 - **Fixtures:** `test/fixtures/bringup_probe_outputs.json` is the REAL output of the pack scripts in the Berry simulator (`tools/gen_bringup_fixtures.py`; CI `--check`). When a probe's log text changes, regenerate it and fix the rule, never hand-edit the fixture.
+
+## 14. Simulated Car End-to-End Tests (`tools/sim_car.py`)
+
+- `mock_wican_server.py --sim-car <pack> [--preload]` runs uploaded scripts in the Berry simulator against a `SimCar` (power `asleep`/`awake`/`idling`/`moving`, doors, trunk, lights, horn, alarm, `alarm_on_can_unlock`, `obd_11bit`, `body_refuses`) and applies the frames the script really sent. Test-only routes `GET/POST /sim/state`, `POST /sim/fob` (same auth); `/api/battery` follows the car; one run at a time (409).
+- Frame effects are modelled from the pack's own (unverified) layout, and the Corolla lock-state data the sim reports is invented: the simulator proves the app, scripts, provisioning and Home Assistant agree with each other, never that the real car behaves this way.
+- `tools/test_sim_car.py` (CI): provision_wican deploys every pack; engine running/moving leaves the car untouched; lights/horn/panic end off; the alarm question; lock-state probe; placeholders inert; auth; every HA `rest_command` call runs a real script. `tools/gen_sim_car_fixtures.py` records real answers + what the car did into `flutter_app/test/fixtures/sim_car_runs.json`; `test/sim_car_e2e_test.dart` checks the app's reading of each one. When a script's output changes, regenerate (never hand-edit) and fix the app if a test fails.
 

@@ -12,9 +12,18 @@ workflows right from your laptop without the WiCAN PRO or car handy.
 
 Usage:
     python3 tools/mock_wican_server.py --port 18080 --token test-token
+
+Simulated car (runs the REAL uploaded Berry scripts, see tools/sim_car.py;
+needs the simulator: tools/berry_sim/build_berry.sh):
+    python3 tools/mock_wican_server.py --sim-car toyota_2015_main_body --preload
+  Test-only control routes (not part of WiCAN's API, same auth):
+    GET  /sim/state                       the car: doors, trunk, lights, alarm, events
+    POST /sim/state {"power": "idling"}   asleep | awake | idling | moving, doors, alarm_*, obd_11bit
+    POST /sim/fob   {"action": "lock"}    key fob lock / unlock (arms / disarms the alarm)
 """
 import re
 import argparse
+import threading
 import base64
 import json
 import math
@@ -24,8 +33,10 @@ from urllib.parse import urlparse
 
 
 class MockWicanState:
-    def __init__(self, token: str = "", basic_user: str = "admin", basic_pass: str = ""):
+    def __init__(self, token: str = "", basic_user: str = "admin", basic_pass: str = "", car=None):
         self.token = token
+        self.car = car  # tools/sim_car.SimCar, or None for canned script output
+        self.run_lock = threading.Lock()
         self.basic_user = basic_user
         self.basic_pass = basic_pass
         self.started_at = time.time()
@@ -107,7 +118,12 @@ def make_handler(state: MockWicanState):
                 return
 
             if path == "/api/battery":
-                self._send_json(200, {"voltage": state.battery_voltage})
+                volts = state.car.battery_voltage() if state.car else state.battery_voltage
+                self._send_json(200, {"voltage": volts})
+                return
+
+            if path == "/sim/state" and state.car:
+                self._send_json(200, state.car.state())
                 return
 
             if path == "/api/scripts":
@@ -200,6 +216,18 @@ def make_handler(state: MockWicanState):
                 if name not in state.scripts:
                     self._send_json(404, {"error": f"Script '{name}' not installed"})
                     return
+                if state.car is not None:
+                    # Synchronous like WiCAN; one script at a time (409 while busy).
+                    if not state.run_lock.acquire(blocking=False):
+                        self._send_json(409, {"error": "busy: another script is running"})
+                        return
+                    try:
+                        state.run_history.append(name)
+                        code, body = state.car.run(name, state.scripts[name])
+                    finally:
+                        state.run_lock.release()
+                    self._send_json(code, body)
+                    return
                 state.run_history.append(name)
                 output = f"{name}: mock ok"
                 if name == "veh_info":
@@ -207,6 +235,18 @@ def make_handler(state: MockWicanState):
                     lines = re.findall(r"^\s*log\('((?:[^'\\]|\\.)*)'\)", state.scripts[name], re.M)
                     output = "\n".join(lines) or output
                 self._send_json(200, {"ok": True, "name": name, "output": output})
+                return
+
+            if path in ("/sim/state", "/sim/fob") and state.car is not None:
+                try:
+                    if path == "/sim/fob":
+                        state.car.fob(str(payload.get("action", "")))
+                    else:
+                        state.car.set(**payload)
+                except (ValueError, TypeError) as e:
+                    self._send_json(400, {"error": str(e)})
+                    return
+                self._send_json(200, state.car.state())
                 return
 
             if path in ("/api/scripts", "/api/scripts/save"):
@@ -248,16 +288,39 @@ def make_handler(state: MockWicanState):
     return Handler
 
 
+def make_state(token: str = "", sim_car: str | None = None, preload: bool = False) -> MockWicanState:
+    car = None
+    if sim_car:
+        from sim_car import SimCar, load_pack_scripts  # needs the Berry simulator
+        car = SimCar(pack=sim_car)
+    state = MockWicanState(token=token, car=car)
+    if preload:
+        if not sim_car:
+            raise ValueError("--preload needs --sim-car <pack>")
+        state.scripts.update(load_pack_scripts(sim_car))
+    return state
+
+
+def start_server(state: MockWicanState, host: str = "127.0.0.1", port: int = 0) -> ThreadingHTTPServer:
+    """Starts the mock in a daemon thread (port 0 = any free port); for tests."""
+    server = ThreadingHTTPServer((host, port), make_handler(state))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
 def main():
     parser = argparse.ArgumentParser(description="Offline Mock WiCAN PRO v6 HTTP server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18080)
     parser.add_argument("--token", default="", help="Optional Bearer token to require (mimics v6 beta.19+)")
+    parser.add_argument("--sim-car", metavar="PACK", help="Run uploaded scripts against a simulated car (tools/sim_car.py)")
+    parser.add_argument("--preload", action="store_true", help="With --sim-car: install the pack's veh_*.be scripts at start")
     args = parser.parse_args()
 
-    state = MockWicanState(token=args.token)
+    state = make_state(args.token, args.sim_car, args.preload)
     server = ThreadingHTTPServer((args.host, args.port), make_handler(state))
-    print(f"Mock WiCAN PRO v6 listening on http://{args.host}:{args.port} (auth={'Bearer' if args.token else 'open'})")
+    car = f", simulated car {args.sim_car}" if args.sim_car else ""
+    print(f"Mock WiCAN PRO v6 listening on http://{args.host}:{args.port} (auth={'Bearer' if args.token else 'open'}{car})")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

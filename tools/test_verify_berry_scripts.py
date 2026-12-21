@@ -126,7 +126,17 @@ class LinterTests(unittest.TestCase):
 
     def test_placeholder_interlocked_script_exempt_when_inert(self):
         m = good_manifest(); m["capabilities"]["veh_trunk"] = cap("placeholder"); m["support_tier"] = "partial"
-        s = good_scripts(); s["veh_trunk"] = "log('placeholder')\n"
+        s = good_scripts(); s["veh_trunk"] = "log('veh_trunk: placeholder — nothing yet')\n"
+        self.assertEqual(self.build(m, s), [])
+
+    def test_inactive_script_must_say_so_in_its_output(self):
+        # WiCAN answers 200 either way; the app reads '<name>: placeholder'.
+        m = good_manifest(); m["capabilities"]["veh_horn"] = cap("placeholder"); m["support_tier"] = "partial"
+        s = good_scripts(); s["veh_horn"] = "log('nothing to do here')\n"
+        self.assertFails(self.build(m, s), "must log 'veh_horn: placeholder")
+        self.setUp()
+        m["capabilities"]["veh_horn"] = cap("unsupported")
+        s["veh_horn"] = "log('veh_horn: unsupported on this car')\n"
         self.assertEqual(self.build(m, s), [])
 
     def test_telemetry_only_cannot_have_active_actuation(self):
@@ -296,7 +306,7 @@ class LinterTests(unittest.TestCase):
         m["support_tier"] = "partial"
         s = good_scripts()
         s["veh_trunk"] = ("# >>> lib:obd_interlock (generated from berry_scripts/_lib/obd_interlock.be — do not edit)\ndef h()\n  return uds(0x7E0, 0x7E8, '01 0C')\nend\n"
-                          "# <<< lib:obd_interlock\nlog('placeholder')\n")
+                          "# <<< lib:obd_interlock\nlog('veh_trunk: placeholder')\n")
         self.assertEqual(self.build(m, s), [])
 
     def test_repo_as_checked_in_passes(self):

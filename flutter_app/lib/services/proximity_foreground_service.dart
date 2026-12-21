@@ -10,6 +10,7 @@ import '../protocol/wican_ble_http.dart';
 import 'multi_vehicle_proximity_router.dart';
 import 'proximity_engine.dart';
 import 'walk_away_relock.dart';
+import 'script_run_result.dart';
 
 const String kNotifBtnUnlock = 'btn_quick_unlock';
 const String kNotifBtnLockMeIn = 'btn_lock_me_in';
@@ -469,10 +470,10 @@ class ProximityBleTaskHandler extends TaskHandler {
 
       if (checkVoltage) {
         final vbat = await client.readBatteryVoltage();
-        if (vbat != null && vbat >= vehicle.proximity.runningVoltageCutoff) {
+        if (voltageBlocksRun(vbat, vehicle.proximity.runningVoltageCutoff)) {
           _pushStatusToUi(
             vehicle.id,
-            'Blocked $scriptName: engine running (${vbat.toStringAsFixed(1)} V)',
+            'Blocked $scriptName: engine running (${vbat!.toStringAsFixed(1)} V)',
             null,
           );
           return;
@@ -481,22 +482,37 @@ class ProximityBleTaskHandler extends TaskHandler {
 
       final res = await client.runBerryScript(scriptName);
       reachedCar = true;
-      final ok = res.isOk;
+      // HTTP 200 also when the script declined (BLOCKED: engine running /
+      // moving): the log decides, never the status code alone.
+      final run = ScriptRunResult.fromResponse(res.statusCode, res.bodyText);
+      final ok = run.done;
       final summary = ok
           ? (isRelock
               ? 'Walk-away lock sent (${res.latency.inMilliseconds} ms)'
               : 'Auto-ran $scriptName (${res.latency.inMilliseconds} ms)')
-          : '$scriptName HTTP ${res.statusCode}';
+          : run.summary(scriptName);
 
       final cfg = vehicle.proximity;
-      if (ok && WalkAwayRelockGuard.isLockScript(scriptName)) {
+      final locked = lockStateAfterRun(
+        isLockScript: WalkAwayRelockGuard.isLockScript(scriptName),
+        isUnlockScript: WalkAwayRelockGuard.isUnlockScript(scriptName, cfg),
+        result: run,
+      );
+      if (locked == true) {
         await _onLockStateCommanded(vehicle.id, locked: true);
         await FlutterForegroundTask.updateService(
           notificationTitle: '${vehicle.name} locked',
           notificationText: summary,
         );
-      } else if (ok && WalkAwayRelockGuard.isUnlockScript(scriptName, cfg)) {
+      } else if (locked == false) {
         await _onLockStateCommanded(vehicle.id, locked: false);
+        if (!ok) {
+          await FlutterForegroundTask.updateService(
+            notificationTitle: 'Auto-Key • ${vehicle.name}',
+            notificationText: summary,
+            notificationButtons: _kButtonsUnlocked,
+          );
+        }
       } else if (isRelock) {
         await FlutterForegroundTask.updateService(
           notificationTitle: '${vehicle.name} may still be UNLOCKED',
@@ -516,6 +532,8 @@ class ProximityBleTaskHandler extends TaskHandler {
         'script': scriptName,
         'ok': ok,
         'summary': summary,
+        // What was recorded, mirrored by the dashboard: never re-derived there.
+        'lockState': locked == null ? null : (locked ? 'locked' : 'unlocked'),
       });
     } catch (e) {
       _pushStatusToUi(vehicle.id, 'Trigger $scriptName failed: $e', null);

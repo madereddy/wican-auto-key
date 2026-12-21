@@ -660,14 +660,16 @@ final class WicanIosProximityBridge: NSObject {
     DispatchQueue.main.async { self.onEvent?(payload) }
   }
 
-  func emitScriptResult(vehicleId: String, script: String, ok: Bool, summary: String) {
-    let payload: [String: Any] = [
+  func emitScriptResult(vehicleId: String, script: String, ok: Bool, summary: String, lockState: Bool? = nil) {
+    var payload: [String: Any] = [
       "type": "script_triggered",
       "vehicleId": vehicleId,
       "script": script,
       "ok": ok,
       "summary": summary,
     ]
+    // What was recorded natively; the dashboard mirrors it, never re-derives it.
+    if let locked = lockState { payload["lockState"] = locked ? "locked" : "unlocked" }
     DispatchQueue.main.async { self.onEvent?(payload) }
   }
 }
@@ -880,8 +882,8 @@ final class WicanVehicleLink: NSObject {
     owner.emitStatus(vehicleId: vehicleId, state: state, message: message, rssi: rssi)
   }
 
-  private func emitScriptResult(script: String, ok: Bool, summary: String) {
-    owner.emitScriptResult(vehicleId: vehicleId, script: script, ok: ok, summary: summary)
+  private func emitScriptResult(script: String, ok: Bool, summary: String, lockState: Bool? = nil) {
+    owner.emitScriptResult(vehicleId: vehicleId, script: script, ok: ok, summary: summary, lockState: lockState)
   }
 
   // MARK: Configuration
@@ -1078,7 +1080,8 @@ final class WicanVehicleLink: NSObject {
       executeScript(scriptName: "veh_lock", checkVoltage: false) { [weak self] res in
         guard let self = self else { return }
         switch res {
-        case .success(let (status, _)) where (200..<300).contains(status):
+        case .success(let (status, body))
+          where WicanScriptRun.classify(status: status, body: Data(body.utf8)).kind == .done:
           self.owner.postSimpleNotification(
             vehicleId: vid,
             id: "wican_walk_away_locked_\(vid)",
@@ -1421,17 +1424,23 @@ final class WicanVehicleLink: NSObject {
       self.enqueueHttp(method: "POST", path: "/api/scripts/run", jsonBody: ["name": scriptName]) { result in
         switch result {
         case .success(let (status, data)):
-          let ok = (200..<300).contains(status)
+          // HTTP 200 also when the script declined (BLOCKED): read its log.
+          let run = WicanScriptRun.classify(status: status, body: data)
+          let ok = run.kind == .done
           let text = String(data: data, encoding: .utf8) ?? ""
-          if ok && scriptName == "veh_lock" {
-            self.handleLockStateCommanded(locked: true)
-          } else if ok && self.isUnlockScript(scriptName) {
-            self.handleLockStateCommanded(locked: false)
+          let locked = WicanScriptRun.lockStateAfter(
+            isLock: scriptName == "veh_lock",
+            isUnlock: self.isUnlockScript(scriptName),
+            kind: run.kind
+          )
+          if let locked = locked {
+            self.handleLockStateCommanded(locked: locked)
           }
           self.emitScriptResult(
             script: scriptName,
             ok: ok,
-            summary: ok ? "iOS ran \(scriptName) (HTTP \(status))" : "\(scriptName) HTTP \(status)"
+            summary: ok ? "iOS ran \(scriptName) (HTTP \(status))" : run.summary(scriptName),
+            lockState: locked
           )
           completion?(.success((status, text)))
         case .failure(let err):
