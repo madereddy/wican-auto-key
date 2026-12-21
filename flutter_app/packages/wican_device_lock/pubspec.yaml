@@ -1,5 +1,5 @@
 name: wican_device_lock
-description: "Tells the app (and the Android walk-up guard's background isolate) whether the phone is locked."
+description: "Android helpers for the app and the walk-up guard's background isolate: is the phone locked, and the guard's low-12 V notification."
 version: 0.1.0
 publish_to: none
 

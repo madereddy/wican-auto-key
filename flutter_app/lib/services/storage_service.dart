@@ -114,8 +114,11 @@ class StorageService {
     await prefs.remove('$_bringupKeyPrefix$vehicleId');
   }
 
-  Future<BatteryLog> loadBatteryLog(String vehicleId) async {
+  /// [fresh]: re-read from disk first. The Android walk-up guard runs in its
+  /// own isolate, whose cached copy does not see what the app saved since.
+  Future<BatteryLog> loadBatteryLog(String vehicleId, {bool fresh = false}) async {
     final prefs = await SharedPreferences.getInstance();
+    if (fresh) await prefs.reload();
     final raw = prefs.getString('$_batteryKeyPrefix$vehicleId');
     if (raw == null || raw.isEmpty) return const BatteryLog();
     try {

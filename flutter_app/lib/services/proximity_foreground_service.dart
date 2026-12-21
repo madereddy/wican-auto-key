@@ -11,8 +11,10 @@ import '../protocol/wican_ble_http.dart';
 import 'multi_vehicle_proximity_router.dart';
 import 'proximity_engine.dart';
 import 'walk_away_relock.dart';
+import 'background_battery_warning.dart';
 import 'battery_drain_tracker.dart';
 import 'script_run_result.dart';
+import 'storage_service.dart';
 
 const String kNotifBtnUnlock = 'btn_quick_unlock';
 const String kNotifBtnLockMeIn = 'btn_lock_me_in';
@@ -603,6 +605,43 @@ class ProximityBleTaskHandler extends TaskHandler {
     });
   }
 
+  /// Posts the low-12 V notification for [vehicle] when its log (stored +
+  /// buffered, including the reading just taken) calls for one.
+  Future<void> _batteryWarnChain = Future<void>.value();
+
+  // One at a time: two cars' checks must not overwrite each other's memo.
+  Future<void> _warnIfBatteryLow(VehicleProfile vehicle) =>
+      _batteryWarnChain = _batteryWarnChain.then((_) => _checkBatteryAndWarn(vehicle));
+
+  Future<void> _checkBatteryAndWarn(VehicleProfile vehicle) async {
+    try {
+      final now = DateTime.now();
+      final stored = await StorageService().loadBatteryLog(vehicle.id, fresh: true);
+      final buffered =
+          parseBufferedBatteryReadings(await FlutterForegroundTask.getData<String>(key: kStoreBatteryReadings));
+      final log = guardBatteryLog(stored, vehicle.id, buffered, now);
+      final report = analyzeBattery(log, now, t: BatteryThresholds(wicanSleep: vehicle.wicanSleepVolts));
+      final memos = parseBatteryWarnMemos(await FlutterForegroundTask.getData<String>(key: kStoreBatteryWarned));
+      final d = decideBackgroundBatteryWarning(vehicle, report, memos[vehicle.id], now);
+      final notice = d.notice;
+      if (notice != null) {
+        final posted = await WicanAlerts.showBatteryWarning(
+            id: batteryNotificationId(vehicle.id), title: notice.title, text: notice.text);
+        // Not posted (notifications off): don't remember it, try next walk-up.
+        if (posted != true) return;
+        _pushStatusToUi(vehicle.id, notice.title, null);
+      }
+      if (d.memo == null) {
+        memos.remove(vehicle.id);
+      } else {
+        memos[vehicle.id] = d.memo!;
+      }
+      await FlutterForegroundTask.saveData(key: kStoreBatteryWarned, value: encodeBatteryWarnMemos(memos));
+    } catch (_) {
+      // A warning is a courtesy: never let it disturb the walk-up guard.
+    }
+  }
+
   Future<void> _executeScriptImmediate(
     VehicleProfile vehicle,
     String scriptName, {
@@ -630,6 +669,9 @@ class ProximityBleTaskHandler extends TaskHandler {
               value: appendBufferedBatteryReading(raw, vehicle.id, DateTime.now(), vbat),
             );
           } catch (_) {}
+          // The app may be closed: warn here if this reading shows a low or
+          // draining battery. Not awaited, so the unlock is never delayed.
+          unawaited(_warnIfBatteryLow(vehicle));
         }
         if (voltageBlocksRun(vbat, vehicle.proximity.runningVoltageCutoff)) {
           _pushStatusToUi(

@@ -115,7 +115,7 @@ wican-auto-key/
 │   ├── pubspec.yaml
 │   ├── android/app/src/main/AndroidManifest.xml
 │   ├── android/app/src/main/kotlin/.../tiles/CarActionTileService.kt # Quick Settings Lock/Unlock/Panic tiles
-│   ├── packages/wican_device_lock/          # Local Android plugin: is the phone locked? (guards lock-screen Unlock)
+│   ├── packages/wican_device_lock/          # Local Android plugin: is the phone locked? (lock-screen Unlock) + low-12 V notification
 │   ├── ios/
 │   │   ├── Runner/
 │   │   │   ├── AppDelegate.swift            # MethodChannel + EventChannel + Notification Actions
@@ -136,6 +136,7 @@ wican-auto-key/
 │   │   │   ├── proximity_engine.dart        # Pure-Dart deterministic safety state machine
 │   │   │   ├── walk_away_relock.dart        # Pure-Dart relock-after-unlock watcher
 │   │   │   ├── battery_drain_tracker.dart   # Pure 12 V log + resting level / drain rate / days to WiCAN sleep
+│   │   │   ├── background_battery_warning.dart # Pure: when the Android guard posts the low-12 V notification
 │   │   │   ├── vehicle_command_runner.dart  # Foreground run path: gate/connect/identity/run/lock state/release (no UI)
 │   │   │   ├── ble_wican_link.dart          # WicanLink over the real BLE client
 │   │   │   ├── multi_vehicle_proximity_router.dart # Pure-Dart per-car routing for the multi-car Android guard
@@ -290,5 +291,6 @@ python3 tools/ble_ping_test.py --run-script veh_lights
 - Walk-up keeps the WiCAN awake while parked (sleep voltage ~12.2 V), which costs battery. Every 12 V reading the app already gets is logged per vehicle id (`StorageService.loadBatteryLog`): on connect, live telemetry (never simulated data), bring-up battery checks, and the Android walk-up guard's voltage interlock. The guard buffers its readings in `kStoreBatteryReadings` (it may run while the app is closed); the dashboard moves them into the log at start-up and on every guard event. Never add BLE traffic just to read the battery.
 - `analyzeBattery` (pure, `test/battery_drain_tracker_test.dart`): >= 13.2 V is charging (not a rest reading); the parked period starts after the last charging reading; readings in the first 2 h after the engine stopped (surface charge) are left out of the drain rate; a rate needs >= 3 readings over >= 6 h. Levels at rest: good >= 12.45, fair >= 12.3, low below, critical < 12.0. Warn on low/critical, a drain >= 0.15 V/day, or WiCAN sleep expected within 3 days. The 12V status card opens `battery_health_sheet.dart`; the dashboard toasts once when the selected car's report turns into a warning.
 - **WiCAN sleep voltage is per car** (`VehicleProfile.wicanSleepVolts`, default 12.2 V, clamped 11.9–13.5 V: the WiCAN always sleeps below 11.9 V). It is only the app's copy of the WiCAN's own setting (battery sheet → *WiCAN sleep voltage*); the app never writes it to the WiCAN. `analyzeBattery` gets it via `BatteryThresholds(wicanSleep: …)`: the countdown runs to it, "walk-up asleep" is judged against it, and a healthy battery resting below it (e.g. left at the 13.1 V default) gets a note to lower it. Persisted with the vehicle and carried in shared setups (`sleepV`, clamped on import).
-- iOS does not feed walk-up readings into the log yet (no Swift change).
+- **Warning while the app is closed (Android):** after the guard's voltage interlock buffers a reading, it calls `_warnIfBatteryLow` (unawaited, serialized; never delays the unlock and never adds BLE traffic): stored log (`loadBatteryLog(id, fresh: true)`, the guard isolate must re-read prefs) + this car's buffered readings → `analyzeBattery` with the car's sleep voltage → `decideBackgroundBatteryWarning` (`lib/services/background_battery_warning.dart`, pure): warn on `report.warn`, not again for the same severity within 20 h (critical > low > draining/sleep soon; worse shows at once), memo kept while charging, cleared once healthy (`kStoreBatteryWarned`). Posted as its OWN notification (`WicanAlerts.showBatteryWarning`, channel `wican_battery`, in the local `wican_device_lock` plugin), never in place of the guard notification and its Lock me in button; not remembered when notifications are off. Tests: `test/background_battery_warning_test.dart`.
+- iOS does not feed walk-up readings into the log or warn yet (no Swift change).
 

@@ -24,3 +24,22 @@ class WicanDeviceLock {
     }
   }
 }
+
+/// The walk-up guard's own notifications (Android only), on the same channel.
+class WicanAlerts {
+  WicanAlerts._();
+
+  /// Posts a low-12 V warning as a separate notification [id] (tapping it
+  /// opens the app). true: posted. false: notifications not allowed. null:
+  /// not Android / plugin missing / error.
+  static Future<bool?> showBatteryWarning({required int id, required String title, required String text}) async {
+    try {
+      return await WicanDeviceLock.channel
+          .invokeMethod<bool>('showBatteryWarning', {'id': id, 'title': title, 'text': text});
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+}
