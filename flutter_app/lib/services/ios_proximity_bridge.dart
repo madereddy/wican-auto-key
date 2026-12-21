@@ -37,7 +37,10 @@ class IosProximityBridge {
     final ok = await _methodChannel.invokeMethod<bool>(
       'configureProximity',
       {
-        'vehiclesJson': jsonEncode(vehicles.map((v) => v.toJson()).toList()),
+        // The native side only uses `name` to title notifications, so it gets
+        // the nickname when there is one (two "2015 Toyota Corolla"s stay apart).
+        'vehiclesJson': jsonEncode(
+            vehicles.map((v) => {...v.toJson(), 'name': v.displayName}).toList()),
         'selectedVehicleId': ?selectedVehicleId,
       },
     );

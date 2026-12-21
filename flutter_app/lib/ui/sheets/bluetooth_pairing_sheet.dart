@@ -80,7 +80,7 @@ class _BluetoothPairingSheetBodyState extends State<_BluetoothPairingSheetBody> 
           children: [
             SheetHeader(
               title: 'WiCAN Adapter',
-              subtitle: widget.vehicle.name,
+              subtitle: widget.vehicle.displayName,
               trailing: StreamBuilder<bool>(
                   stream: FlutterBluePlus.isScanning,
                   initialData: FlutterBluePlus.isScanningNow,

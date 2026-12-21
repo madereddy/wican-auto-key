@@ -56,7 +56,7 @@ bool mayRunButtonPress(NotificationButtonKind kind, {required bool? deviceLocked
   bool isRelock = false,
   bool pressed = false,
 }) {
-  final name = vehicle.name;
+  final name = vehicle.displayName;
   if (vehicle.proximity.guardScripts == null) {
     return (
       title: 'Open WiCAN Auto-Key once',
@@ -209,10 +209,10 @@ class ProximityServiceController {
     final result = await FlutterForegroundTask.startService(
       serviceId: 7501,
       notificationTitle:
-          single != null ? 'Auto-Key Active • ${single.name}' : 'Watching ${eligible.length} cars',
+          single != null ? 'Auto-Key Active • ${single.displayName}' : 'Watching ${eligible.length} cars',
       notificationText: single != null
-          ? 'Monitoring ${single.name} proximity...'
-          : eligible.map((v) => v.name).join(' · '),
+          ? 'Monitoring ${single.displayName} proximity...'
+          : eligible.map((v) => v.displayName).join(' · '),
       notificationButtons: _kButtonsLocked,
       callback: startProximityCallback,
     );
@@ -363,7 +363,7 @@ class ProximityBleTaskHandler extends TaskHandler {
     if (unlocked != null && unlocked.proximity.lockMeInPrompt) {
       final cfg = unlocked.proximity;
       await FlutterForegroundTask.updateService(
-        notificationTitle: '${unlocked.name} unlocked',
+        notificationTitle: '${unlocked.displayName} unlocked',
         notificationText: cfg.walkAwayRelock
             ? 'Tap "Lock me in" once seated. Relocks if you walk away.'
             : 'Tap "Lock me in" once seated.',
@@ -375,7 +375,7 @@ class ProximityBleTaskHandler extends TaskHandler {
     final tapCar = tapId == null ? null : _router.vehicle(tapId);
     if (tapCar != null) {
       await FlutterForegroundTask.updateService(
-        notificationTitle: 'At ${tapCar.name} — Tap Unlock',
+        notificationTitle: 'At ${tapCar.displayName} — Tap Unlock',
         notificationText: 'Tap "Unlock" below to unlock doors safely',
         notificationButtons: _kButtonsLocked,
       );
@@ -497,7 +497,7 @@ class ProximityBleTaskHandler extends TaskHandler {
             _pushStatusToUi(
                 vehicle.id, 'Walked away from unlocked car — locking', action.rssi);
             await FlutterForegroundTask.updateService(
-              notificationTitle: 'Auto-Key • ${vehicle.name}',
+              notificationTitle: 'Auto-Key • ${vehicle.displayName}',
               notificationText: 'You walked away — locking doors',
             );
             needsNotification = false;
@@ -679,7 +679,7 @@ class ProximityBleTaskHandler extends TaskHandler {
         _pushStatusToUi(vehicle.id, check.reason, check.averageDbm);
         if (!check.confirmed) {
           await FlutterForegroundTask.updateService(
-            notificationTitle: 'Auto-Key • ${vehicle.name}',
+            notificationTitle: 'Auto-Key • ${vehicle.displayName}',
             notificationText: check.reason,
           );
           return; // nothing sent; the finally block releases the link
@@ -742,34 +742,34 @@ class ProximityBleTaskHandler extends TaskHandler {
       if (locked == true) {
         await _onLockStateCommanded(vehicle.id, locked: true);
         await FlutterForegroundTask.updateService(
-          notificationTitle: '${vehicle.name} locked',
+          notificationTitle: '${vehicle.displayName} locked',
           notificationText: summary,
         );
       } else if (locked == false) {
         await _onLockStateCommanded(vehicle.id, locked: false);
         if (!ok) {
           await FlutterForegroundTask.updateService(
-            notificationTitle: 'Auto-Key • ${vehicle.name}',
+            notificationTitle: 'Auto-Key • ${vehicle.displayName}',
             notificationText: summary,
             notificationButtons: _kButtonsUnlocked,
           );
         }
       } else if (isRelock) {
         await FlutterForegroundTask.updateService(
-          notificationTitle: '${vehicle.name} may still be UNLOCKED',
+          notificationTitle: '${vehicle.displayName} may still be UNLOCKED',
           notificationText: 'Walk-away lock failed ($summary). Lock it from the app.',
           notificationButtons: _kButtonsUnlocked,
         );
       } else {
         await FlutterForegroundTask.updateService(
-          notificationTitle: 'Auto-Key • ${vehicle.name}',
+          notificationTitle: 'Auto-Key • ${vehicle.displayName}',
           notificationText: summary,
         );
       }
       FlutterForegroundTask.sendDataToMain({
         'type': 'script_triggered',
         'vehicleId': vehicle.id,
-        'vehicleName': vehicle.name,
+        'vehicleName': vehicle.displayName,
         'script': scriptName,
         'ok': ok,
         'summary': summary,
@@ -783,13 +783,13 @@ class ProximityBleTaskHandler extends TaskHandler {
         // (The car stays in the router's "unlocked" list, so the Lock me in
         // button still targets it; relock stays one-shot per unlock.)
         await FlutterForegroundTask.updateService(
-          notificationTitle: '${vehicle.name} may still be UNLOCKED',
+          notificationTitle: '${vehicle.displayName} may still be UNLOCKED',
           notificationText: 'Walk-away lock could not reach the car. Lock it when back in range.',
           notificationButtons: _kButtonsUnlocked,
         );
       } else if (pressed && !reachedCar) {
         await FlutterForegroundTask.updateService(
-          notificationTitle: 'Could not reach ${vehicle.name}',
+          notificationTitle: 'Could not reach ${vehicle.displayName}',
           notificationText: '$scriptName was not sent. Move closer and try again.',
         );
       }

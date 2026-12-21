@@ -180,7 +180,7 @@ class _CarShowroomScreenState extends State<CarShowroomScreen>
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            widget.vehicle.name,
+                            widget.vehicle.displayName,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(

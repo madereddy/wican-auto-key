@@ -256,6 +256,7 @@ python3 tools/ble_ping_test.py --run-script veh_lights
 - **HA reads every run's answer too:** only `script.wican_<car>_run_checked` calls a `rest_command` (with `response_variable: run` + `continue_on_error`); its `wican_run` template mirrors `ScriptRunResult` (404/409/401/other HTTP/`ok: false` failed, `BLOCKED` blocked, `veh_x: placeholder|unsupported` failed, `NEGATIVE` refused, a 2xx without the JSON `output` log `unconfirmed`). Non-`done` runs raise a persistent notification (never "sent"); every run fires `wican_auto_key_script_result`. `tools/test_sim_car.py` renders that template (Jinja2) against every `sim_car_runs.json` recording and live sim runs: when the app's rules change, change both.
 - **`home_assistant/dashboards/wican_vehicles_lovelace.yaml`**: Built-in Lovelace card (no custom frontend plugins required).
 - **Vehicle Editing & Paint Colors**: `showVehicleEditorDialog()` in `vehicle_switcher_sheet.dart` edits name, subtitle, body style, trunk label, and 6 metallic paint finishes while preserving `bleDeviceId`, `proximity`, and `securityHardened` invariants (covered by `vehicle_switcher_widget_test.dart`).
+- **Nicknames** (`VehicleProfile.nickname`, cleaned by `cleanNickname`: trimmed, max 32 chars, blank = none): `displayName` (nickname, else the model `name`) is what every screen, the Android guard's notifications and the iOS payload's `name` (notifications only) show; the model stays in `name` (3D shape lookup, header subtitle). Adding a preset whose model is already in the list offers a nickname. The bring-up report always uses the model name, never the nickname (it is pasted into issues). Covered by `test/vehicle_nickname_test.dart`.
 - **CI Verification**: `tools/verify_ha_yaml.py` validates all HA YAML files on every push in `.github/workflows/ci.yml`.
 
 ---
@@ -275,7 +276,7 @@ python3 tools/ble_ping_test.py --run-script veh_lights
 ## 12. Vehicle Setup Sharing (`lib/services/vehicle_share_codec.dart`)
 
 - `wak1:` + base64url(gzip(JSON)) payload, also as `wicanautokey://import?p=…` deep link (Android intent-filter; iOS `CFBundleURLTypes` in `Info.plist.snippet.xml`; handled via `app_links` in the dashboard).
-- MUST NEVER include `bleDeviceId`, `bleDeviceName`, `lastRssi`, `lastVoltage`, `securityHardened` or any secret. Import ALWAYS forces `proximity.enabled = false`, clamps thresholds (>= 3 confirm samples, >= 60 s cooldown), validates script names as `veh_*`, and always goes through the preview/confirm dialog (never auto-import). No camera-scanning plugin (ML Kit is proprietary) — rely on the system camera + deep link. Covered by `test/vehicle_share_test.dart`.
+- Carries the nickname (`nick`, cleaned on import like a typed one). MUST NEVER include `bleDeviceId`, `bleDeviceName`, `lastRssi`, `lastVoltage`, `securityHardened` or any secret. Import ALWAYS forces `proximity.enabled = false`, clamps thresholds (>= 3 confirm samples, >= 60 s cooldown), validates script names as `veh_*`, and always goes through the preview/confirm dialog (never auto-import). No camera-scanning plugin (ML Kit is proprietary) — rely on the system camera + deep link. Covered by `test/vehicle_share_test.dart`.
 
 ## 13. Bring-Up Wizard (`lib/services/bringup/`, `lib/ui/screens/bringup_wizard_screen.dart`)
 

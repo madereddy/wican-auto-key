@@ -28,7 +28,7 @@ Future<void> showShareSetupSheet({
           children: [
             const SheetGrabber(),
             const SizedBox(height: 16),
-            Text('Share ${vehicle.name}',
+            Text('Share ${vehicle.displayName}',
                 style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
             const SizedBox(height: 6),
             const Text(
@@ -56,8 +56,8 @@ Future<void> showShareSetupSheet({
                     icon: const Icon(Icons.ios_share, size: 18),
                     label: const Text('Share as text'),
                     onPressed: () => SharePlus.instance.share(ShareParams(
-                      text: 'WiCAN Auto-Key setup for ${vehicle.name}:\n$link\n\n$payload',
-                      subject: 'WiCAN Auto-Key: ${vehicle.name}',
+                      text: 'WiCAN Auto-Key setup for ${vehicle.displayName}:\n$link\n\n$payload',
+                      subject: 'WiCAN Auto-Key: ${vehicle.displayName}',
                     )),
                   ),
                 ),
@@ -150,7 +150,7 @@ Future<void> showImportSetupDialog({
                 ),
               if (p != null && px != null) ...[
                 const SizedBox(height: 14),
-                Text(p.name,
+                Text(p.displayName,
                     key: const Key('import_preview_name'),
                     style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
                 Text(p.subtitle, style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),

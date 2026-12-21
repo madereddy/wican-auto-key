@@ -103,7 +103,7 @@ Future<void> showVehicleSwitcherSheet({
                   children: [
                     Flexible(
                       child: Text(
-                        v.name,
+                        v.displayName,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -133,9 +133,10 @@ Future<void> showVehicleSwitcherSheet({
                   ],
                 ),
                 subtitle: Text(
-                  v.bleDeviceName != null
-                      ? '${v.subtitle} • ${v.bleDeviceName}'
-                      : '${v.subtitle} • Unpaired',
+                  [
+                    if (v.nickname != null) v.name else v.subtitle,
+                    v.bleDeviceName ?? 'Unpaired',
+                  ].join(' · '),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 12, color: AppColors.textTertiary),
@@ -146,7 +147,7 @@ Future<void> showVehicleSwitcherSheet({
                     if (selected)
                       const Icon(Icons.check_rounded, size: 20, color: Colors.white),
                     PopupMenuButton<String>(
-                      tooltip: 'More for ${v.name}',
+                      tooltip: 'More for ${v.displayName}',
                       icon: const Icon(Icons.more_horiz_rounded, color: AppColors.textSecondary),
                       color: AppColors.surfaceHigh,
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -221,11 +222,18 @@ Future<void> showVehicleSwitcherSheet({
                 Navigator.pop(ctx);
                 showVehicleTemplatePickerSheet(
                   context: context,
-                  onSelectTemplate: (tpl) => onAddVehicle(
-                    tpl.instantiate(
+                  onSelectTemplate: (tpl) async {
+                    var car = tpl.instantiate(
                       customId: '${tpl.templateId}_${DateTime.now().millisecondsSinceEpoch}',
-                    ),
-                  ),
+                    );
+                    // A second car of the same model: offer a nickname so the
+                    // two can be told apart (home, switcher, notifications).
+                    if (vehicles.any((v) => v.displayName == car.name) && context.mounted) {
+                      final nick = await promptNickname(context, car.name);
+                      if (nick != null) car = car.copyWith(nickname: nick);
+                    }
+                    onAddVehicle(car);
+                  },
                 );
               },
             ),
@@ -278,6 +286,7 @@ Future<void> showVehicleEditorDialog({
 }) {
   final isEdit = existing != null;
   final nameCtrl = TextEditingController(text: existing?.name ?? '');
+  final nickCtrl = TextEditingController(text: existing?.nickname ?? '');
   final subCtrl = TextEditingController(text: existing?.subtitle ?? '');
   final trunkCtrl = TextEditingController(
     text: existing?.trunkLabel ?? 'Tailgate',
@@ -298,7 +307,7 @@ Future<void> showVehicleEditorDialog({
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setDialogState) => AlertDialog(
-        title: Text(isEdit ? 'Edit ${existing.name}' : 'Add Vehicle'),
+        title: Text(isEdit ? 'Edit ${existing.displayName}' : 'Add Vehicle'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -309,6 +318,19 @@ Future<void> showVehicleEditorDialog({
                 decoration: const InputDecoration(
                   labelText: 'Vehicle Name',
                   hintText: 'e.g. 2015 Camry, 2025 Civic, or My Daily',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const ValueKey('nickname_field'),
+                controller: nickCtrl,
+                maxLength: VehicleProfile.maxNicknameLength,
+                textCapitalization: TextCapitalization.words,
+                decoration: const InputDecoration(
+                  labelText: 'Nickname (optional)',
+                  hintText: 'e.g. Sarah\'s Corolla, Work Car',
+                  helperText: 'Shown instead of the name on the home screen and in notifications',
+                  counterText: '',
                 ),
               ),
               const SizedBox(height: 10),
@@ -436,6 +458,8 @@ Future<void> showVehicleEditorDialog({
                 onSave(
                   existing.copyWith(
                     name: name,
+                    nickname: nickCtrl.text,
+                    clearNickname: VehicleProfile.cleanNickname(nickCtrl.text) == null,
                     subtitle: subtitle,
                     bodyStyle: bodyStyle,
                     paintColor: paintColor,
@@ -449,6 +473,7 @@ Future<void> showVehicleEditorDialog({
                   VehicleProfile(
                     id: 'veh_${DateTime.now().millisecondsSinceEpoch}',
                     name: name,
+                    nickname: nickCtrl.text,
                     subtitle: subtitle,
                     bodyStyle: bodyStyle,
                     paintColor: paintColor,
@@ -544,7 +569,7 @@ Future<bool> _confirmRemove(BuildContext context, VehicleProfile v) async {
   final ok = await showDialog<bool>(
     context: context,
     builder: (dctx) => AlertDialog(
-      title: Text('Remove ${v.name}?'),
+      title: Text('Remove ${v.displayName}?'),
       content: const Text(
         'Its WiCAN pairing, walk-up settings and battery history are removed from this phone. '
         'The WiCAN itself and its scripts are not changed.',
@@ -560,4 +585,45 @@ Future<bool> _confirmRemove(BuildContext context, VehicleProfile v) async {
     ),
   );
   return ok ?? false;
+}
+
+/// Asks for a nickname for another car of model [model]. Null = skipped.
+Future<String?> promptNickname(BuildContext context, String model) async {
+  final ctrl = TextEditingController();
+  final result = await showDialog<String>(
+    context: context,
+    builder: (dctx) => AlertDialog(
+      title: const Text('Nickname this car?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'You already have a $model. A nickname keeps the two apart on the home screen '
+            'and in unlock notifications.',
+            style: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const ValueKey('nickname_prompt_field'),
+            controller: ctrl,
+            autofocus: true,
+            maxLength: VehicleProfile.maxNicknameLength,
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(
+              labelText: 'Nickname',
+              hintText: 'e.g. Sarah\'s Corolla',
+              counterText: '',
+            ),
+            onSubmitted: (t) => Navigator.pop(dctx, t),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dctx), child: const Text('Skip')),
+        FilledButton(onPressed: () => Navigator.pop(dctx, ctrl.text), child: const Text('Save')),
+      ],
+    ),
+  );
+  return VehicleProfile.cleanNickname(result);
 }

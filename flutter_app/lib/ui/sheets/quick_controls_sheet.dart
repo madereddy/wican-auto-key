@@ -80,7 +80,7 @@ class _QuickControlsSheetBodyState extends State<_QuickControlsSheetBody> {
             ),
             const SizedBox(height: 4),
             Text(
-              'Choose 3 to 5 icons for the bar under ${widget.vehicle.name} (${_slots.length}/5 selected).',
+              'Choose 3 to 5 icons for the bar under ${widget.vehicle.displayName} (${_slots.length}/5 selected).',
               style: const TextStyle(fontSize: 12, color: Colors.white54),
             ),
             const SizedBox(height: 16),

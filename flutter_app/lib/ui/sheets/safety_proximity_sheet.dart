@@ -139,7 +139,7 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
           SheetHeader(
             leading: const Icon(Icons.shield_outlined, color: AppColors.armed),
             title: 'Walk-Up Unlock',
-            subtitle: '${widget.vehicle.name} · Built for dark parking lots: unlocks only at the '
+            subtitle: '${widget.vehicle.displayName} · Built for dark parking lots: unlocks only at the '
                 'door handle, after a full walk-away cooldown.',
           ),
           const SizedBox(height: 14),

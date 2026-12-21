@@ -111,7 +111,7 @@ BackgroundBatteryDecision decideBackgroundBatteryWarning(
   final rest = report.resting?.volts;
   return BackgroundBatteryDecision(
     (
-      title: '${vehicle.name} 12V battery: ${report.headline}'
+      title: '${vehicle.displayName} 12V battery: ${report.headline}'
           '${rest != null ? ' (${rest.toStringAsFixed(2)} V)' : ''}',
       text: report.detail,
     ),

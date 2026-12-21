@@ -133,7 +133,7 @@ class DriveCockpitTab extends StatelessWidget {
               ),
             Expanded(
               child: Text(
-                '${vehicle.name} Drive',
+                '${vehicle.displayName} Drive',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(

@@ -217,7 +217,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
 
   void _promptPairAfterImport(VehicleProfile v) {
     if (!mounted) return;
-    _setToast('Imported ${v.name}. Pair its WiCAN next.', ok: true);
+    _setToast('Imported ${v.displayName}. Pair its WiCAN next.', ok: true);
     _openBluetoothSheet();
   }
 
@@ -381,7 +381,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     final forSelected = vehicleId == null || vehicleId == _vehicle.id;
     final eventIndex =
         vehicleId == null ? -1 : _vehicles.indexWhere((v) => v.id == vehicleId);
-    final eventCarName = eventIndex >= 0 ? _vehicles[eventIndex].name : null;
+    final eventCarName = eventIndex >= 0 ? _vehicles[eventIndex].displayName : null;
     // The guard buffers its 12 V readings; collect them while we are here.
     unawaited(_takeBackgroundBatteryReadings());
 
@@ -538,7 +538,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         return;
       }
     }
-    _appendLog('Scanning FFF0 for ${_vehicle.name}...');
+    _appendLog('Scanning FFF0 for ${_vehicle.displayName}...');
     await FlutterBluePlus.startScan(
       withServices: [WicanBleUuids.service],
       timeout: const Duration(seconds: 8),
@@ -590,7 +590,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       setState(() => _vehicle.lastRssi = rssi);
     }
 
-    _setToast('Connected to ${_vehicle.name}');
+    _setToast('Connected to ${_vehicle.displayName}');
     await _runner.checkPackIdentity();
     await _checkBleSecurity();
     await _refreshTelemetrySilent();
@@ -944,6 +944,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     if (!mounted) return;
     await Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => BringupWizardScreen(
+        // The model, never the nickname: the report is pasted into issues and chats.
         vehicleName: vehicle.name,
         plan: plan,
         initialSession: session,
@@ -1002,7 +1003,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     final vehicle = _vehicle;
     showBatteryHealthSheet(
       context: context,
-      vehicleName: vehicle.name,
+      vehicleName: vehicle.displayName,
       log: _batteryLogs[vehicle.id] ?? const BatteryLog(),
       wicanSleepVolts: vehicle.wicanSleepVolts,
       onSleepVoltsChanged: (volts) {
@@ -1084,7 +1085,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
                           fit: BoxFit.scaleDown,
                           alignment: Alignment.centerLeft,
                           child: Text(
-                            _vehicle.name,
+                            _vehicle.displayName,
                             maxLines: 1,
                             style: const TextStyle(
                               fontSize: 28,
@@ -1099,6 +1100,13 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
                           color: AppColors.textSecondary, size: 24),
                     ],
                   ),
+                  if (_vehicle.nickname != null)
+                    Text(
+                      _vehicle.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
+                    ),
                   const SizedBox(height: 4),
                   Wrap(
                     crossAxisAlignment: WrapCrossAlignment.center,
@@ -1343,7 +1351,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
               child: FilledButton.icon(
                 onPressed: _busy ? null : _openBluetoothSheet,
                 icon: const Icon(Icons.bluetooth_rounded, size: 16),
-                label: Text('Pair ${_vehicle.name} WiCAN PRO'),
+                label: Text('Pair ${_vehicle.displayName} WiCAN PRO'),
               ),
             ),
           const SizedBox(height: 18),
@@ -1474,7 +1482,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('Confirm driveway test'),
         content: Text(
-          'Confirm that for ${_vehicle.name} you have: unlocked and locked it from the app in a '
+          'Confirm that for ${_vehicle.displayName} you have: unlocked and locked it from the app in a '
           'safe place, checked that the factory alarm stays silent when armed, and calibrated the '
           'doorstep range so it cannot unlock from across a parking lot.',
         ),
@@ -1591,7 +1599,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         _buildHeroStage(),
         if (_showLockMeIn)
           LockMeInCard(
-            vehicleName: _vehicle.name,
+            vehicleName: _vehicle.displayName,
             unlockedAt: _lockChangedAt!,
             busy: _busy,
             walkAwayRelockOn:
@@ -1748,7 +1756,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
               ),
               Flexible(
                 child: Text(
-                  _vehicle.name,
+                  _vehicle.displayName,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
