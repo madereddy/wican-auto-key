@@ -172,7 +172,7 @@ wican-auto-key/
     ├── test_verify_berry_scripts.py         # Linter unit tests (fixture packs that must fail)
     ├── verify_berry_scripts.py              # Static safety & contract linter for Berry scripts
     ├── ble_ping_test.py                     # Laptop Python Bleak tester for WiCAN HTTP-over-BLE
-    ├── gen_app_icons.py                     # Draws the app icon (Pillow) into Android mipmaps (adaptive + themed) and the iOS AppIcon set
+    ├── gen_app_icons.py                     # Draws the app logo (Pillow): Android/iOS launcher icons, black splash screens, status-bar icon (ic_stat_wican), in-app assets/branding (test/app_branding_test.dart)
     └── init_repo.sh                 # Git init + Flutter scaffold + tests + gh private push
 ```
 

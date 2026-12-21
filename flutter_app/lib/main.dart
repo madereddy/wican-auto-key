@@ -28,6 +28,8 @@ class WicanAutoKeyApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'WiCAN Auto-Key',
+      // Android Recents card colour, matching the app icon's dark canvas.
+      color: AppColors.canvas,
       debugShowCheckedModeBanner: false,
       theme: buildAppTheme(),
       home: const VehicleDashboardScreen(),

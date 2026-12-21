@@ -17,6 +17,13 @@ Writes:
            res/mipmap-anydpi-v26/ic_launcher.xml + ic_launcher_round.xml
            (adaptive icon; monochrome layer = Android 13+ themed icon)
   iOS      Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-*.png (opaque, no alpha)
+  Splash   the mark alone on black (AppColors.canvas), matching the icon:
+           Android res/drawable-*/splash_mark.png (used by launch_background.xml,
+           Android < 12; Android 12+ shows ic_launcher_foreground on black, see
+           values-v31/styles.xml) and iOS LaunchImage.imageset (LaunchScreen.storyboard)
+  Status   Android res/drawable-*/ic_stat_wican.png: white silhouette for the
+           status bar (walk-up guard + 12 V notifications)
+  In-app   flutter_app/assets/branding/app_icon.png (+ 2.0x/3.0x): AppLogo widget
 """
 
 from __future__ import annotations
@@ -210,6 +217,32 @@ def write_ios() -> None:
         img.save(IOS_SET / fname, optimize=True)
 
 
+SPLASH_MARK_DP = 120  # size of the mark on the launch screen (dp / pt)
+
+
+def write_splash() -> None:
+    for name, f in ANDROID_DENSITIES.items():
+        folder = RES / f"drawable-{name}"
+        folder.mkdir(parents=True, exist_ok=True)
+        _mark(round(SPLASH_MARK_DP * f)).save(folder / "splash_mark.png", optimize=True)
+    launch = APP / "ios/Runner/Assets.xcassets/LaunchImage.imageset"
+    for scale, fname in ((1, "LaunchImage.png"), (2, "LaunchImage@2x.png"), (3, "LaunchImage@3x.png")):
+        _mark(SPLASH_MARK_DP * scale).save(launch / fname, optimize=True)
+
+
+def write_status_and_branding() -> None:
+    for name, f in ANDROID_DENSITIES.items():
+        px = round(24 * f)  # status-bar icons are 24dp, artwork inside ~20dp
+        layer = Image.new("RGBA", (px, px), (0, 0, 0, 0))
+        inner = round(px * 0.84)
+        layer.alpha_composite(_mark(inner, mono=True), ((px - inner) // 2, (px - inner) // 2))
+        layer.save(RES / f"drawable-{name}" / "ic_stat_wican.png", optimize=True)
+    brand = APP / "assets/branding"
+    for scale, sub in ((1, ""), (2, "2.0x/"), (3, "3.0x/")):
+        (brand / sub).mkdir(parents=True, exist_ok=True)
+        full_icon(64 * scale, rounded=0.2).save(brand / sub / "app_icon.png", optimize=True)
+
+
 def preview(path: Path) -> None:
     tiles = [
         full_icon(512).convert("RGB"),
@@ -243,7 +276,9 @@ def main() -> None:
         return
     write_android()
     write_ios()
-    print("Android + iOS app icons written")
+    write_splash()
+    write_status_and_branding()
+    print("Android + iOS app icons, launch screens, status-bar and in-app logo written")
 
 
 if __name__ == "__main__":
