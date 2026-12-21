@@ -197,6 +197,8 @@ cd flutter_app
 flutter pub get
 flutter analyze
 flutter test
+# Screenshots of every screen (phone unpaired/paired, tablet) as PNGs; plain `flutter test` only checks they open:
+flutter test test/app_screens_test.dart --dart-define=SCREENSHOT_DIR=/tmp/shots
 
 # 2. Laptop BLE sanity test (requires: pip install bleak)
 python3 tools/ble_ping_test.py --path /api/info
@@ -267,6 +269,7 @@ python3 tools/ble_ping_test.py --run-script veh_lights
 - **Home:** `AmbientBackdrop` (time-of-day sky, status-tinted horizon glow), parallax multi-vehicle `PageView`, Rivian-style status rail (`StatusCard`: Doors / 12V / Walk-Up / Signal / Engine), grouped `MenuGroup` rows, floating `StatusToastPill` (auto-hides after 4 s).
 - **Lock state is "last command sent", never a sensor:** `_lockedState` only changes after a successful `veh_lock` / `veh_unlock` / `veh_unlock_safe`. Don't present it as door feedback.
 - **Controls sheet (`berry_scripts_sheet.dart`):** every row goes through `gateScript` (placeholder/unsupported/unknown-pack/identity-mismatch rows show *Not available* with no run button); `veh_trunk`, `veh_panic` and any non-contract script on the WiCAN need a full hold (`RunPillButton`), like the home bar. Covered by `test/controls_sheet_test.dart`.
+- **Every screen opens cleanly** (`test/app_screens_test.dart`): opens the real dashboard's home, sheets, Drive, Sensors, switcher and bring-up wizard (phone unpaired/paired, tablet) and fails on any error. Add a new screen or sheet there. With `--dart-define=SCREENSHOT_DIR=<dir>` it also writes PNGs (SDK Roboto + Material Icons); they are for looking at, never golden files.
 - **Sheets:** start with `SheetHeader` / `SheetGrabber` (`lib/ui/widgets/sheet_chrome.dart`); accents come from `AppColors`, selected chips/segments are white-on-black (theme).
 - **Removing a car** takes the switcher's overflow menu and a confirmation, keeps the car on screen selected, and clears that car's battery log and bring-up session.
 - **Hold-to-confirm:** `HoldActionButton` fires `requireLongPress` actions (trunk, panic) only when the ring completes (~0.9 s); an early release sends nothing. Don't wrap quick controls in an ancestor `onLongPress` (it would win the gesture arena and cancel the hold).
