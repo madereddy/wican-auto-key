@@ -86,7 +86,7 @@ class WicanBleFrameCodec {
 
     while (_buffer.length >= headerLen) {
       if (_buffer[0] != magic || _buffer[1] != version) {
-        _buffer.removeAt(0);
+        _skipToNextMagic();
         continue;
       }
 
@@ -96,6 +96,15 @@ class WicanBleFrameCodec {
       final flags = bd.getUint8(3);
       final seq = bd.getUint16(4, Endian.little);
       final len = bd.getUint16(6, Endian.little);
+
+      // The spec caps a frame payload at 4096 bytes. A bigger len is a false
+      // sync on a stray "W 0x02" (or a hostile peer): waiting for up to 64 KB
+      // would stall every later frame until the request times out. Resync.
+      if (len > maxFramePayload) {
+        _buffer.removeAt(0);
+        _skipToNextMagic();
+        continue;
+      }
 
       if (_buffer.length < headerLen + len) {
         break; // wait for next BLE PDU
@@ -109,6 +118,13 @@ class WicanBleFrameCodec {
     }
 
     return decoded;
+  }
+
+  /// Drops bytes up to the next possible frame start (spec: "skips forward
+  /// byte by byte to the next 0x57"), in one removal instead of one per byte.
+  void _skipToNextMagic() {
+    final next = _buffer.indexOf(magic, 1);
+    _buffer.removeRange(0, next < 0 ? _buffer.length : next);
   }
 }
 
@@ -144,8 +160,14 @@ class WicanBleHttpClient {
   int _nextSeq = 1;
   bool _inFlight = false;
 
+  /// Largest response body this client accepts. The app only reads small
+  /// JSON answers (a script run is at most 4 KB); a peer that streams more is
+  /// cut off instead of growing the buffer without limit.
+  final int maxResponseBytes;
+
   int? _activeSeq;
   int? _rspStatus;
+  int _rspAdvertisedLen = -1;
   String _rspContentType = '';
   int _expectedBodyCounter = 0;
   int _creditedBytes = 0;
@@ -156,7 +178,18 @@ class WicanBleHttpClient {
   WicanBleHttpClient({
     this.onLog,
     bool? useNotifications,
+    this.maxResponseBytes = 1024 * 1024,
   }) : useNotifications = useNotifications ?? Platform.isIOS;
+
+  /// Test seam: start a request's bookkeeping without a BLE link, so the
+  /// response state machine ([debugFeed]) can be unit-tested.
+  Future<WicanHttpResponse> debugBeginRequest(int seq) {
+    _resetResponseState(seq);
+    return _pendingCompleter!.future;
+  }
+
+  /// Test seam: feed raw FFF3 bytes as if they had been notified.
+  void debugFeed(List<int> chunk) => _onRawChunk(chunk);
 
   bool get isConnected =>
       _device != null && _httpOutChar != null && _httpInChar != null;
@@ -299,14 +332,7 @@ class WicanBleHttpClient {
     final seq = _nextSeq;
     _nextSeq = (_nextSeq % 65535) + 1;
 
-    _activeSeq = seq;
-    _rspStatus = null;
-    _rspContentType = '';
-    _expectedBodyCounter = 0;
-    _creditedBytes = 0;
-    _rspBodyBuilder.clear();
-    _pendingCompleter = Completer<WicanHttpResponse>();
-    _pendingStopwatch = Stopwatch()..start();
+    _resetResponseState(seq);
 
     try {
       final bodyBytes = body ?? Uint8List(0);
@@ -356,6 +382,18 @@ class WicanBleHttpClient {
       _pendingCompleter = null;
       _pendingStopwatch = null;
     }
+  }
+
+  void _resetResponseState(int seq) {
+    _activeSeq = seq;
+    _rspStatus = null;
+    _rspContentType = '';
+    _rspAdvertisedLen = -1;
+    _expectedBodyCounter = 0;
+    _creditedBytes = 0;
+    _rspBodyBuilder.clear();
+    _pendingCompleter = Completer<WicanHttpResponse>();
+    _pendingStopwatch = Stopwatch()..start();
   }
 
   Future<WicanHttpResponse> get(String path) => request(method: 'GET', path: path);
@@ -456,10 +494,17 @@ class WicanBleHttpClient {
     if (frame.seq != _activeSeq || _pendingCompleter == null) return;
 
     if (frame.type == WicanFrameType.rsp) {
+      if (_rspStatus != null) {
+        // One head per exchange: a second one could swap the status of a
+        // body already received (e.g. turn an error into a 200).
+        _failPending(const FormatException('Duplicate RSP head'));
+        return;
+      }
       try {
         final head = jsonDecode(utf8.decode(frame.payload)) as Map<String, dynamic>;
         _rspStatus = (head['s'] as num?)?.toInt() ?? 0;
         _rspContentType = (head['ct'] as String?) ?? '';
+        _rspAdvertisedLen = (head['len'] as num?)?.toInt() ?? -1;
         _log('RX [seq=${frame.seq}] HTTP $_rspStatus');
       } catch (e) {
         _failPending(FormatException('Malformed RSP header: $e'));
@@ -474,6 +519,11 @@ class WicanBleHttpClient {
     }
 
     if (frame.type == WicanFrameType.rspBody) {
+      if (_rspStatus == null) {
+        // A body with no head has no status: never let it read as an answer.
+        _failPending(const FormatException('RSP_BODY before RSP head'));
+        return;
+      }
       if (frame.counter != _expectedBodyCounter) {
         _failPending(
           StateError('Frame counter gap: expected $_expectedBodyCounter, got ${frame.counter}'),
@@ -483,6 +533,10 @@ class WicanBleHttpClient {
       _expectedBodyCounter = (_expectedBodyCounter + 1) & 0x0F;
 
       if (frame.payload.isNotEmpty) {
+        if (_rspBodyBuilder.length + frame.payload.length > maxResponseBytes) {
+          _failPending(StateError('Response body over $maxResponseBytes bytes'));
+          return;
+        }
         _rspBodyBuilder.add(frame.payload);
       }
 
@@ -495,6 +549,14 @@ class WicanBleHttpClient {
       }
 
       if (frame.isLast) {
+        final received = _rspBodyBuilder.length;
+        if (_rspAdvertisedLen > 0 && received < _rspAdvertisedLen) {
+          // WiCAN ends a stalled download with LAST and fewer bytes than the
+          // head's len: a cut-off answer, not a complete one (it could have
+          // lost the BLOCKED line of a script run).
+          _failPending(StateError('Truncated response: $received of $_rspAdvertisedLen bytes'));
+          return;
+        }
         _completePending(_rspBodyBuilder.takeBytes());
       }
     }

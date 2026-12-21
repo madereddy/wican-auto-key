@@ -68,6 +68,20 @@ final class WicanBleFrameCodecTests: XCTestCase {
     return WicanScriptRun.classify(status: status, body: body)
   }
 
+  func testOversizedLenIsAFalseSyncNotAStall() {
+    // A stray "W 0x02" whose len field says > 4096 (the spec's maximum) must
+    // not make the decoder wait for 64 KB: it resyncs to the real frame.
+    let codec = WicanBleFrameCodec()
+    var data = Data([0x57, 0x02, 0x04, 0x00, 0x01, 0x00, 0xFF, 0xFF])
+    data.append(WicanBleFrameCodec.encodeFrame(
+      type: .rspBody, flags: 0x01, seq: 1, payload: Data("{\"ok\":true}".utf8)
+    ))
+    let decoded = codec.addChunk(data)
+    XCTAssertEqual(decoded.count, 1)
+    XCTAssertEqual(decoded[0].type, WicanFrameType.rspBody.rawValue)
+    XCTAssertEqual(decoded[0].payload, Data("{\"ok\":true}".utf8))
+  }
+
   func testBlockedRunIsNotSentEvenWithHttp200() {
     let r = classifyRun(200, "OBD RPM: 750\nBLOCKED: engine running (RPM=750)")
     XCTAssertEqual(r.kind, .blocked)

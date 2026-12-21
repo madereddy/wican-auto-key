@@ -824,7 +824,11 @@ final class WicanVehicleLink: NSObject {
   private var nextSeq: UInt16 = 1
   private var activeSeq: UInt16?
   private var rspStatus: Int = 0
+  private var rspHeadSeen = false
+  private var rspAdvertisedLen = -1
   private var rspBody = Data()
+  /// The app only reads small JSON answers (a script run is at most 4 KB).
+  private static let maxResponseBytes = 1024 * 1024
   private var expectedCounter: UInt8 = 0
   private var creditedBytes: UInt32 = 0
   private var activeHttpHandler: ((Result<(Int, Data), Error>) -> Void)?
@@ -1497,6 +1501,8 @@ final class WicanVehicleLink: NSObject {
     nextSeq = nextSeq == UInt16.max ? 1 : nextSeq + 1
     activeSeq = seq
     rspStatus = 0
+    rspHeadSeen = false
+    rspAdvertisedLen = -1
     rspBody.removeAll()
     expectedCounter = 0
     creditedBytes = 0
@@ -1713,20 +1719,34 @@ extension WicanVehicleLink: CBPeripheralDelegate {
       guard let seq = activeSeq, frame.seq == seq else { continue }
 
       if frame.type == WicanFrameType.rsp.rawValue {
-        if let head = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any],
-           let status = head["s"] as? Int {
-          rspStatus = status
+        guard !rspHeadSeen else {
+          // One head per exchange: a second could swap the status of a body.
+          finishHttp(.failure(wicanError(4, "Duplicate RSP head")))
+          return
+        }
+        rspHeadSeen = true
+        if let head = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any] {
+          if let status = head["s"] as? Int { rspStatus = status }
+          if let len = head["len"] as? Int { rspAdvertisedLen = len }
         }
         // A body-less response may set LAST on the RSP head itself.
         if frame.isLast {
           finishHttp(.success((rspStatus, Data())))
         }
       } else if frame.type == WicanFrameType.rspBody.rawValue {
+        guard rspHeadSeen else {
+          finishHttp(.failure(wicanError(4, "RSP_BODY before RSP head")))
+          return
+        }
         guard frame.counter == expectedCounter else {
           finishHttp(.failure(wicanError(4, "BLE frame counter mismatch")))
           return
         }
         expectedCounter = (expectedCounter + 1) & 0x0F
+        guard rspBody.count + frame.payload.count <= Self.maxResponseBytes else {
+          finishHttp(.failure(wicanError(4, "Response body too large")))
+          return
+        }
         rspBody.append(frame.payload)
 
         if !frame.isLast {
@@ -1737,6 +1757,9 @@ extension WicanVehicleLink: CBPeripheralDelegate {
             let creditPayload = WicanBleFrameCodec.encodeCreditPayload(totalAcceptedBytes: total)
             writeFrame(peripheral: peripheral, char: inChar, type: .credit, flags: 0, seq: frame.seq, payload: creditPayload)
           }
+        } else if rspAdvertisedLen > 0 && rspBody.count < rspAdvertisedLen {
+          // WiCAN ends a stalled download with LAST and fewer bytes than len.
+          finishHttp(.failure(wicanError(4, "Truncated response: \(rspBody.count) of \(rspAdvertisedLen) bytes")))
         } else {
           finishHttp(.success((rspStatus, rspBody)))
         }

@@ -78,7 +78,7 @@ final class WicanBleFrameCodec {
     while buffer.count >= Self.headerLen {
       if buffer[buffer.startIndex] != Self.magic ||
          buffer[buffer.startIndex + 1] != Self.version {
-        buffer.removeFirst()
+        skipToNextMagic()
         continue
       }
 
@@ -87,6 +87,15 @@ final class WicanBleFrameCodec {
       let flags = buffer[base + 3]
       let seq = UInt16(buffer[base + 4]) | (UInt16(buffer[base + 5]) << 8)
       let len = Int(UInt16(buffer[base + 6]) | (UInt16(buffer[base + 7]) << 8))
+
+      // The spec caps a frame payload at 4096 bytes. A bigger len is a false
+      // sync on a stray "W 0x02" (or a hostile peer): waiting for up to 64 KB
+      // would stall every later frame until the request times out. Resync.
+      if len > Self.maxFramePayload {
+        buffer.removeFirst()
+        skipToNextMagic()
+        continue
+      }
 
       if buffer.count < Self.headerLen + len {
         break // wait for remaining BLE PDUs
@@ -101,6 +110,17 @@ final class WicanBleFrameCodec {
     }
 
     return frames
+  }
+
+  /// Drops bytes up to the next possible frame start, in one removal.
+  private func skipToNextMagic() {
+    guard !buffer.isEmpty else { return }
+    let from = buffer.index(after: buffer.startIndex)
+    if let next = buffer[from...].firstIndex(of: Self.magic) {
+      buffer.removeFirst(next - buffer.startIndex)
+    } else {
+      buffer.removeAll(keepingCapacity: false)
+    }
   }
 
   /// Extracts 12V battery voltage from WiCAN `GET /api/battery` ({"voltage": 13.5}),
