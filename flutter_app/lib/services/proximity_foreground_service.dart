@@ -16,6 +16,20 @@ const String kNotifBtnUnlock = 'btn_quick_unlock';
 const String kNotifBtnLockMeIn = 'btn_lock_me_in';
 const String kNotifBtnPanic = 'btn_panic';
 
+/// Quick Settings tiles (android/.../tiles/CarActionTileService.kt) press the
+/// guard's buttons with these ids; same car rules as the notification buttons.
+const String kTileBtnLock = 'tile_lock';
+const String kTileBtnUnlock = 'tile_unlock';
+const String kTileBtnPanic = 'tile_panic';
+
+/// Which button a notification action / Quick Settings tile id means.
+NotificationButtonKind? notificationButtonKindFor(String id) => switch (id) {
+      kNotifBtnPanic || kTileBtnPanic => NotificationButtonKind.panic,
+      kNotifBtnLockMeIn || kTileBtnLock => NotificationButtonKind.lockMeIn,
+      kNotifBtnUnlock || kTileBtnUnlock => NotificationButtonKind.unlock,
+      _ => null,
+    };
+
 /// Persisted list of paired cars with the walk-up guard (JSON array).
 const String kStoreVehiclesJson = 'vehicles_json';
 
@@ -272,16 +286,7 @@ class ProximityBleTaskHandler extends TaskHandler {
 
   @override
   void onNotificationButtonPressed(String id) {
-    final NotificationButtonKind? kind;
-    if (id == kNotifBtnPanic) {
-      kind = NotificationButtonKind.panic;
-    } else if (id == kNotifBtnLockMeIn) {
-      kind = NotificationButtonKind.lockMeIn;
-    } else if (id == kNotifBtnUnlock) {
-      kind = NotificationButtonKind.unlock;
-    } else {
-      kind = null;
-    }
+    final kind = notificationButtonKindFor(id);
     if (kind == null) return;
 
     final targetId = _router.resolveButtonTarget(kind);
@@ -290,14 +295,14 @@ class ProximityBleTaskHandler extends TaskHandler {
 
     switch (kind) {
       case NotificationButtonKind.panic:
-        _enqueueScript(v, 'veh_panic', checkVoltage: false);
+        _enqueueScript(v, 'veh_panic', checkVoltage: false, pressed: true);
         break;
       case NotificationButtonKind.lockMeIn:
-        _enqueueScript(v, 'veh_lock', checkVoltage: false);
+        _enqueueScript(v, 'veh_lock', checkVoltage: false, pressed: true);
         break;
       case NotificationButtonKind.unlock:
         _router.onManualUnlockPressed(v.id);
-        _enqueueScript(v, v.proximity.unlockScriptName, checkVoltage: false);
+        _enqueueScript(v, v.proximity.unlockScriptName, checkVoltage: false, pressed: true);
         break;
     }
   }
@@ -439,6 +444,7 @@ class ProximityBleTaskHandler extends TaskHandler {
     String scriptName, {
     required bool checkVoltage,
     bool isRelock = false,
+    bool pressed = false,
   }) {
     _scriptsInFlight += 1;
     _scriptChain = _scriptChain.then((_) async {
@@ -448,6 +454,7 @@ class ProximityBleTaskHandler extends TaskHandler {
           scriptName,
           checkVoltage: checkVoltage,
           isRelock: isRelock,
+          pressed: pressed,
         );
       } finally {
         _scriptsInFlight -= 1;
@@ -461,6 +468,9 @@ class ProximityBleTaskHandler extends TaskHandler {
     String scriptName, {
     required bool checkVoltage,
     bool isRelock = false,
+    // A notification button or Quick Settings tile: the user is looking at
+    // the notification for the answer, so a failure must show there too.
+    bool pressed = false,
   }) async {
     final client = WicanBleHttpClient();
     var reachedCar = false;
@@ -545,6 +555,11 @@ class ProximityBleTaskHandler extends TaskHandler {
           notificationTitle: '${vehicle.name} may still be UNLOCKED',
           notificationText: 'Walk-away lock could not reach the car. Lock it when back in range.',
           notificationButtons: _kButtonsUnlocked,
+        );
+      } else if (pressed && !reachedCar) {
+        await FlutterForegroundTask.updateService(
+          notificationTitle: 'Could not reach ${vehicle.name}',
+          notificationText: '$scriptName was not sent. Move closer and try again.',
         );
       }
     } finally {

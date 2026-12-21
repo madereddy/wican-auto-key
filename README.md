@@ -17,6 +17,7 @@ Includes starter vehicle templates for both **2015-era** and **2025-era** vehicl
 - **Welcome Lights & Driver-Door-Only Ready:** `veh_unlock_safe.be` turns on exterior headlights and supports optional 2-stage approach lighting (`-74 dBm` lights -> `-62 dBm` unlock) plus driver-door-only frames.
 - **Defense-in-Depth Moving/Running Interlocks:** Phone checks 12V battery voltage (`>= 13.4 V` blocks unlock) AND WiCAN PRO Berry scripts check OBD-II RPM (`01 0C`) and Speed (`01 0D`) directly on the bus before actuating.
 - **Two Trust Modes + Emergency Panic:** Switch between silent **Hands-Free Mode** and lock-screen **Tap-to-Confirm Mode**, with a quick **Panic** control (`veh_panic.be`) in the app and notification shade.
+- **Android Quick Settings tiles:** add *Lock car*, *Unlock car* and *Car panic* to the quick settings panel (edit the panel, drag them in). They work while the walk-up guard is on and pick the car the same way as the notification buttons. *Unlock car* asks you to unlock the phone first, and *Car panic* needs a second tap.
 - **Encrypted Bonded BLE (`LE Secure Connections`):** Uses WiCAN PRO's `sc_only` bonding and disconnects ~250 ms after each command to return the radio to Wi-Fi/advertising.
 
 ### 2. Live Driving Cockpit & OBD-II Sensors
