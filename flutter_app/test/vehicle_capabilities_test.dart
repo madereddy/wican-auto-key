@@ -184,10 +184,15 @@ void main() {
   });
 
   group('walk-up gate / effectiveProximityProfile', () {
-    test('verified: allowed, profile returned untouched', () {
+    test('verified: allowed, profile unchanged apart from the guard script list', () {
       final c = _caps('p', status: {'veh_unlock_safe': 'verified'});
       final v = _vehicle();
-      expect(identical(effectiveProximityProfile(v, c, PackIdentity.unknown), v), isTrue);
+      final eff = effectiveProximityProfile(v, c, PackIdentity.unknown);
+      final want = Map<String, dynamic>.from(v.proximity.toJson());
+      final got = Map<String, dynamic>.from(eff.proximity.toJson())..remove('guardScripts');
+      expect(got, want);
+      expect(eff.toJson()..remove('proximity'), v.toJson()..remove('proximity'));
+      expect(v.proximity.guardScripts, isNull); // stored profile not mutated
     });
 
     test('unverified needs per-car driveway confirmation; stored intent is kept', () {
@@ -230,6 +235,73 @@ void main() {
       expect(eff.proximity.stage1WelcomeLights, isFalse);
       final off = _vehicle(enabled: false);
       expect(effectiveProximityProfile(off, _caps('p'), PackIdentity.unknown).proximity.enabled, isFalse);
+    });
+  });
+
+  group('guard runnable scripts (placeholders skipped by the walk-up guard)', () {
+    test('placeholder lock / panic / lights are left out; unlock stays', () {
+      final c = _caps('p', fallback: 'verified', status: {
+        'veh_lock': 'placeholder',
+        'veh_panic': 'unsupported',
+        'veh_lights': 'placeholder',
+      });
+      final v = _vehicle(confirmed: true);
+      expect(guardRunnableScripts(v, c, PackIdentity.unknown), {'veh_unlock_safe'});
+      final eff = effectiveProximityProfile(v, c, PackIdentity.unknown);
+      expect(eff.proximity.guardMayRun('veh_unlock_safe'), isTrue);
+      for (final s in ['veh_lock', 'veh_panic', 'veh_lights', 'veh_trunk', 'veh_horn']) {
+        expect(eff.proximity.guardMayRun(s), isFalse, reason: s);
+      }
+    });
+
+    test('verified / unverified scripts are runnable', () {
+      final c = _caps('p', status: {'veh_unlock_safe': 'verified', 'veh_lock': 'verified'});
+      expect(
+        guardRunnableScripts(_vehicle(), c, PackIdentity.unknown),
+        {'veh_unlock_safe', 'veh_lock', 'veh_panic', 'veh_lights'},
+      );
+    });
+
+    test('nothing at all when walk-up is not allowed or the car is off', () {
+      final v = _vehicle(confirmed: true);
+      final bad = _id(PackIdentityState.mismatch, pack: 'honda_2025_cgw');
+      expect(guardRunnableScripts(v, _caps('p', fallback: 'verified'), bad), isEmpty);
+      expect(guardRunnableScripts(v, VehicleCapabilities.unknown(), PackIdentity.unknown), isEmpty);
+      expect(guardRunnableScripts(_vehicle(), _caps('p'), PackIdentity.unknown), isEmpty); // not confirmed
+      final off = effectiveProximityProfile(
+          _vehicle(enabled: false), _caps('p', fallback: 'verified'), PackIdentity.unknown);
+      expect(off.proximity.guardScripts, isEmpty);
+    });
+
+    test('a profile without the list (older build) runs nothing: fails closed', () {
+      expect(const ProximityConfig(enabled: true).guardMayRun('veh_lock'), isFalse);
+      final legacy = ProximityConfig.fromJson({'enabled': true});
+      expect(legacy.guardScripts, isNull);
+      expect(legacy.guardMayRun('veh_unlock_safe'), isFalse);
+    });
+
+    test('the list survives the JSON trip to the guard; stored profiles leave it out', () {
+      final eff = effectiveProximityProfile(
+          _vehicle(confirmed: true), _caps('p', fallback: 'verified', status: {'veh_panic': 'placeholder'}),
+          PackIdentity.unknown);
+      final back = VehicleProfile.fromJson(jsonDecode(jsonEncode(eff.toJson())) as Map<String, dynamic>);
+      expect(back.proximity.guardScripts, {'veh_unlock_safe', 'veh_lock', 'veh_lights'});
+      expect(_vehicle().proximity.toJson().containsKey('guardScripts'), isFalse);
+    });
+
+    test('bundled packs: Corolla runs everything; telemetry-only packs run nothing', () {
+      final corolla = VehicleCapabilities.tryParse(
+          File('assets/packs/toyota_2015_main_body.json').readAsStringSync())!;
+      expect(
+        guardRunnableScripts(_vehicle(confirmed: true, pack: 'toyota_2015_main_body'), corolla,
+            PackIdentity.unknown),
+        {'veh_unlock_safe', 'veh_lock', 'veh_panic', 'veh_lights'},
+      );
+      for (final pack in ['honda_2025_cgw', 'honda_2015_micu', 'toyota_2025_tnga']) {
+        final c = VehicleCapabilities.tryParse(File('assets/packs/$pack.json').readAsStringSync())!;
+        expect(guardRunnableScripts(_vehicle(confirmed: true, pack: pack), c, PackIdentity.unknown),
+            isEmpty, reason: pack);
+      }
     });
   });
 

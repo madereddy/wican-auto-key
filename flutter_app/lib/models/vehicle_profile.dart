@@ -65,6 +65,17 @@ class ProximityConfig {
   /// After an unlock, offer a one-tap "Lock me in" (notification + app).
   final bool lockMeInPrompt;
 
+  /// Scripts the background walk-up guard may run for this car (walk-up
+  /// unlock, welcome lights, Lock me in / walk-away relock, Panic, tiles).
+  /// Never set by the user: `effectiveProximityProfile` fills it in from the
+  /// pack manifest, so a `placeholder` / `unsupported` script is skipped
+  /// without opening a BLE link. `null` (a profile from an older build, or the
+  /// stored profile itself) means "not worked out": the guard runs nothing.
+  final Set<String>? guardScripts;
+
+  /// May the background guard run [script] for this car? Fails closed.
+  bool guardMayRun(String script) => guardScripts?.contains(script) ?? false;
+
   const ProximityConfig({
     this.enabled = false,
     this.unlockRssiDbm = -62,
@@ -82,6 +93,7 @@ class ProximityConfig {
     this.walkAwayLockRssiDbm = -78,
     this.walkAwayRelockWindowSeconds = 180,
     this.lockMeInPrompt = true,
+    this.guardScripts,
   });
 
   ProximityConfig copyWith({
@@ -101,6 +113,7 @@ class ProximityConfig {
     int? walkAwayLockRssiDbm,
     int? walkAwayRelockWindowSeconds,
     bool? lockMeInPrompt,
+    Set<String>? guardScripts,
   }) {
     return ProximityConfig(
       enabled: enabled ?? this.enabled,
@@ -120,6 +133,7 @@ class ProximityConfig {
       walkAwayRelockWindowSeconds:
           walkAwayRelockWindowSeconds ?? this.walkAwayRelockWindowSeconds,
       lockMeInPrompt: lockMeInPrompt ?? this.lockMeInPrompt,
+      guardScripts: guardScripts ?? this.guardScripts,
     );
   }
 
@@ -140,6 +154,7 @@ class ProximityConfig {
         'walkAwayLockRssiDbm': walkAwayLockRssiDbm,
         'walkAwayRelockWindowSeconds': walkAwayRelockWindowSeconds,
         'lockMeInPrompt': lockMeInPrompt,
+        if (guardScripts != null) 'guardScripts': (guardScripts!.toList()..sort()),
       };
 
   factory ProximityConfig.fromJson(Map<String, dynamic>? json) {
@@ -162,6 +177,9 @@ class ProximityConfig {
       walkAwayRelockWindowSeconds:
           (json['walkAwayRelockWindowSeconds'] as num?)?.toInt() ?? 180,
       lockMeInPrompt: (json['lockMeInPrompt'] as bool?) ?? true,
+      guardScripts: json['guardScripts'] is List
+          ? (json['guardScripts'] as List).whereType<String>().toSet()
+          : null,
     );
   }
 }

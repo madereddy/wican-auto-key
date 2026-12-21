@@ -43,6 +43,49 @@ const String kStoreVehiclesJson = 'vehicles_json';
 bool mayRunButtonPress(NotificationButtonKind kind, {required bool? deviceLocked}) =>
     kind != NotificationButtonKind.unlock || deviceLocked == false;
 
+/// What the guard shows when it skips [script] for [vehicle] because the app
+/// did not list it in `proximity.guardScripts` (a placeholder / unsupported
+/// script, or settings from an older build). Nothing is sent: no BLE link.
+/// `notify` is false for an automatic walk-up action nobody is waiting on.
+({String title, String text, bool notify, String status}) guardSkipNotice(
+  VehicleProfile vehicle,
+  String script, {
+  bool isRelock = false,
+  bool pressed = false,
+}) {
+  final name = vehicle.name;
+  if (vehicle.proximity.guardScripts == null) {
+    return (
+      title: 'Open WiCAN Auto-Key once',
+      text: '$name\'s settings need refreshing. $script was not sent.',
+      notify: true,
+      status: 'Skipped $script: open the app once to refresh car settings',
+    );
+  }
+  final status = 'Skipped $script: not available on this car (nothing sent)';
+  if (isRelock) {
+    return (
+      title: '$name may still be UNLOCKED',
+      text: 'This car cannot be locked from the app yet. Lock it with the key.',
+      notify: true,
+      status: status,
+    );
+  }
+  final what = switch (script) {
+    'veh_panic' => 'Panic',
+    'veh_lock' => 'Lock',
+    _ => script,
+  };
+  return (
+    title: '$what is not available on $name',
+    text: script == 'veh_panic'
+        ? 'Nothing was sent. In an emergency use your phone\'s Emergency SOS.'
+        : 'Its script does nothing on this car yet. Nothing was sent.',
+    notify: pressed,
+    status: status,
+  );
+}
+
 /// 12 V readings the guard took (voltage interlock) while the app may not be
 /// running: `[{"id": vehicleId, "t": iso8601, "v": volts}]`. The dashboard
 /// moves them into each car's battery log ([takeBufferedBatteryReadings]).
@@ -529,6 +572,20 @@ class ProximityBleTaskHandler extends TaskHandler {
     bool isRelock = false,
     bool pressed = false,
   }) {
+    if (!vehicle.proximity.guardMayRun(scriptName)) {
+      // A placeholder / unsupported script does nothing: don't open a link
+      // (it would take WiCAN off Wi-Fi) or report it as sent.
+      final n = guardSkipNotice(vehicle, scriptName, isRelock: isRelock, pressed: pressed);
+      _pushStatusToUi(vehicle.id, n.status, null);
+      if (n.notify) {
+        unawaited(FlutterForegroundTask.updateService(
+          notificationTitle: n.title,
+          notificationText: n.text,
+          notificationButtons: isRelock ? _kButtonsUnlocked : null,
+        ));
+      }
+      return;
+    }
     _scriptsInFlight += 1;
     _scriptChain = _scriptChain.then((_) async {
       try {
