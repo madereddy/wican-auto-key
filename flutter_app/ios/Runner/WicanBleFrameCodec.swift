@@ -180,8 +180,11 @@ struct WicanScriptRun: Equatable {
     var output = String(data: body, encoding: .utf8) ?? ""
     var okFlag = true
     var error: String?
+    // A real run answer is a JSON object with an `output` string. Without one
+    // the app cannot tell whether the script ran: never call that "done".
+    var readable = false
     if let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
-      if let o = obj["output"] as? String { output = o }
+      if let o = obj["output"] as? String { output = o; readable = true }
       if let ok = obj["ok"] as? Bool, !ok { okFlag = false }
       if let e = obj["error"] as? String { error = e }
     }
@@ -205,6 +208,9 @@ struct WicanScriptRun: Equatable {
     if lines.contains(where: { $0.contains("NEGATIVE") }) {
       return WicanScriptRun(kind: .refused, reason: "the car answered a command with an error")
     }
+    if !readable {
+      return WicanScriptRun(kind: .unconfirmed, reason: "the WiCAN answer could not be read")
+    }
     return WicanScriptRun(kind: .done, reason: "")
   }
 
@@ -213,7 +219,7 @@ struct WicanScriptRun: Equatable {
     case .done: return "\(label) sent"
     case .blocked: return "\(label) blocked: \(reason)"
     case .refused: return "\(label): \(reason). Check the car."
-    case .unconfirmed: return "\(label): no answer after it was sent. The car may have acted: check it."
+    case .unconfirmed: return "\(label): no readable answer after it was sent. The car may have acted: check it."
     case .failed: return "\(label) failed: \(reason)"
     }
   }

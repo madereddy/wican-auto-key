@@ -24,7 +24,8 @@ enum ScriptRunKind {
   refused,
 
   /// The request reached the WiCAN but its answer was lost (timeout, link
-  /// loss, broken answer). The script may have run: an unlock may have opened
+  /// loss, broken answer) or could not be read (a 2xx answer without the JSON
+  /// `output` log). The script may have run: an unlock may have opened
   /// the car. Never shown as "sent", but treated as a possible unlock.
   unconfirmed,
 
@@ -55,10 +56,17 @@ class ScriptRunResult {
     var output = body;
     String? error;
     var okFlag = true;
+    // A real run answer is a JSON object with an `output` string (the
+    // script's log, possibly empty). Without one the app cannot tell whether
+    // the script ran: never call that "done".
+    var readable = false;
     try {
       final j = jsonDecode(body);
       if (j is Map) {
-        if (j['output'] is String) output = j['output'] as String;
+        if (j['output'] is String) {
+          output = j['output'] as String;
+          readable = true;
+        }
         if (j['ok'] == false) okFlag = false;
         if (j['error'] is String) error = j['error'] as String;
       }
@@ -103,6 +111,12 @@ class ScriptRunResult {
             statusCode: statusCode, output: output, reason: 'the car answered a command with an error');
       }
     }
+    if (!readable) {
+      // Empty, cut-off or unexpected answer: an unlock may have opened the
+      // car (Lock me in + relock), a lock must not count as locked.
+      return ScriptRunResult(ScriptRunKind.unconfirmed,
+          statusCode: statusCode, output: output, reason: 'the WiCAN answer could not be read');
+    }
     return ScriptRunResult(ScriptRunKind.done, statusCode: statusCode, output: output);
   }
 
@@ -116,7 +130,7 @@ class ScriptRunResult {
       case ScriptRunKind.refused:
         return '$label: $reason. Check the car.';
       case ScriptRunKind.unconfirmed:
-        return '$label: no answer after it was sent. The car may have acted: check it.';
+        return '$label: no readable answer after it was sent. The car may have acted: check it.';
       case ScriptRunKind.failed:
         return '$label failed: $reason';
     }

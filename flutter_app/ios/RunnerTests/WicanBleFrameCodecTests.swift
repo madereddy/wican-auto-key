@@ -114,4 +114,15 @@ final class WicanBleFrameCodecTests: XCTestCase {
     XCTAssertNil(WicanScriptRun.lockStateAfter(isLock: true, isUnlock: false, kind: run.kind))
     XCTAssertFalse(run.summary("Unlock").hasPrefix("Unlock sent"))
   }
+
+  func testUnreadableSuccessIsUnconfirmedNeverDone() {
+    for body in ["", "{\"ok\":true}", "{\"ok\":true,\"out"] {
+      let run = WicanScriptRun.classify(status: 200, body: Data(body.utf8))
+      XCTAssertEqual(run.kind, .unconfirmed, body)
+      XCTAssertNil(WicanScriptRun.lockStateAfter(isLock: true, isUnlock: false, kind: run.kind))
+      XCTAssertEqual(WicanScriptRun.lockStateAfter(isLock: false, isUnlock: true, kind: run.kind), false)
+    }
+    let empty = WicanScriptRun.classify(status: 200, body: Data("{\"ok\":true,\"output\":\"\"}".utf8))
+    XCTAssertEqual(empty.kind, .done)
+  }
 }
