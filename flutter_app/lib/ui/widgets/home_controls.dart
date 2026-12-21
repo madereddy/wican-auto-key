@@ -388,7 +388,7 @@ class StatusToastPill extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               decoration: BoxDecoration(
                 color: const Color(0xE61A1B1F),
-                borderRadius: BorderRadius.circular(AppRadii.pill),
+                borderRadius: BorderRadius.circular(18),
                 border: Border.all(
                   color: (ok ? Colors.white : AppColors.danger).withValues(alpha: 0.16),
                 ),
@@ -408,7 +408,7 @@ class StatusToastPill extends StatelessWidget {
                   Flexible(
                     child: Text(
                       message!,
-                      maxLines: 1,
+                      maxLines: 4,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
                     ),

@@ -15,6 +15,7 @@ import '../../models/telemetry_models.dart';
 import '../../models/vehicle_capabilities.dart';
 import '../../models/vehicle_profile.dart';
 import '../../protocol/wican_ble_http.dart';
+import '../../protocol/wican_connect_error.dart';
 import '../../services/accel_timer.dart';
 import '../../services/alert_notifier.dart';
 import '../../services/bringup/bringup_plan.dart';
@@ -746,7 +747,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         _setToast(out.reason, ok: false);
         return;
       case CommandStatus.error:
-        _setToast('Failed: $scriptName', ok: false);
+        _setToast(out.reason, ok: false);
         return;
       case CommandStatus.ran:
         break;
@@ -872,6 +873,22 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     );
   }
 
+  /// A dialog, not a toast: the steps to fix pairing take longer to follow
+  /// than a toast stays on screen.
+  Future<void> _showConnectError(Object error) async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Could not connect'),
+        content: Text(describeConnectError(error)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK')),
+        ],
+      ),
+    );
+  }
+
   void _openBluetoothSheet() {
     _startScan();
     showBluetoothPairingSheet(
@@ -892,7 +909,8 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         try {
           await _connectAndBind(device, assignToCurrent: true, rssi: rssi);
         } catch (e) {
-          _setToast('Connect failed: $e', ok: false);
+          _appendLog('Connect failed: $e');
+          await _showConnectError(e);
         } finally {
           if (mounted) setState(() => _busy = false);
         }

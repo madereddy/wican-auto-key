@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
 import '../../models/vehicle_profile.dart';
+import '../../protocol/wican_connect_error.dart';
 import '../widgets/sheet_chrome.dart';
 
 Future<void> showBluetoothPairingSheet({
@@ -135,6 +136,14 @@ class _BluetoothPairingSheetBodyState extends State<_BluetoothPairingSheetBody> 
                     'Unpair Saved Adapter',
                     style: TextStyle(color: Colors.redAccent, fontSize: 12),
                   ),
+                ),
+              ),
+            if (widget.vehicle.bleDeviceId == null)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: Text(
+                  'New phone? $kOpenPairingHint',
+                  style: TextStyle(fontSize: 12, color: Colors.white70),
                 ),
               ),
             if (Platform.isIOS)

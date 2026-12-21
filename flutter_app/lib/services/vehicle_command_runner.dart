@@ -14,6 +14,7 @@ import 'dart:async';
 import '../models/pack_identity.dart';
 import '../models/vehicle_capabilities.dart';
 import '../models/vehicle_profile.dart';
+import '../protocol/wican_connect_error.dart';
 import 'capability_enforcement.dart';
 import 'script_run_result.dart';
 import 'walk_away_relock.dart';
@@ -249,7 +250,14 @@ class VehicleCommandRunner {
     host.onBusyChanged(true, actionId);
     final wasPolling = host.pauseTelemetry();
     try {
-      if (!connectedToVehicle) await link.connect(deviceId);
+      if (!connectedToVehicle) {
+        try {
+          await link.connect(deviceId);
+        } catch (e) {
+          host.log('$actionId: connect failed: $e');
+          return CommandOutcome(CommandStatus.error, reason: 'Not sent. ${describeConnectError(e)}');
+        }
+      }
       return await body();
     } catch (e) {
       host.log('$actionId error: $e');

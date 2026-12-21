@@ -282,6 +282,7 @@ void main() {
       r.link.connectError = StateError('GATT 133');
       final out = await r.runner.run('veh_lock');
       expect(out.status, CommandStatus.error);
+      expect(out.reason, startsWith('Not sent.'));
       expect(out.reason, contains('GATT 133'));
       expect(r.runner.busy, isFalse);
       expect(r.host.busyChanges, [true, false]);

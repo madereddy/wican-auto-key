@@ -466,7 +466,8 @@ const _settingsStep = BringupStep(
     'CAN interface ON, Normal mode, bit rate fixed at 500 kbit/s (not Automatic, not listen-only).',
     'Scripts enabled; runtime budget 10 s; Exclusive bus on.',
     'BLE passkey changed from 123456 (WiCAN keeps BLE off with the factory passkey).',
-    'Sleep voltage near 12.2 V with a long delay, so walk-up works after parking.',
+    'Sleep ON, sleep voltage near 12.2 V, sleep after 30 min, so walk-up works after parking. '
+        'Quick Setup proposes a voltage above resting: that stops walk-up soon after you park.',
   ],
   observation: 'Are all four set?',
 );
