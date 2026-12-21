@@ -32,7 +32,8 @@
     <application
         android:label="WiCAN Auto-Key"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round">
 
         <activity
             android:name=".MainActivity"
@@ -102,6 +103,12 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+
+        <!-- Status-bar icon of the walk-up guard notification (white key + arcs,
+             tools/gen_app_icons.py). Name must match kGuardNotificationIconMetaData. -->
+        <meta-data
+            android:name="com.local.wican.wican_auto_key.NOTIFICATION_ICON"
+            android:resource="@drawable/ic_stat_wican" />
     </application>
 
     <queries>

@@ -82,7 +82,12 @@ public class WicanDeviceLockPlugin implements FlutterPlugin, MethodChannel.Metho
         } else {
             b = new Notification.Builder(context);
         }
-        int icon = context.getApplicationInfo().icon;
+        // The app's status-bar silhouette (ic_stat_wican, tools/gen_app_icons.py);
+        // the full-colour launcher icon would show as a white blob.
+        int icon = context.getResources().getIdentifier(
+                "ic_stat_wican", "drawable", context.getPackageName());
+        if (icon == 0) icon = context.getApplicationInfo().icon;
+        b.setColor(0xFF3E9BFF); // AppColors.link
         b.setSmallIcon(icon != 0 ? icon : android.R.drawable.stat_sys_warning)
                 .setContentTitle(title)
                 .setContentText(text)

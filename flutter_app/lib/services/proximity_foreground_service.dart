@@ -149,6 +149,11 @@ void startProximityCallback() {
   FlutterForegroundTask.setTaskHandler(ProximityBleTaskHandler());
 }
 
+/// Manifest meta-data that names the guard notification's status-bar icon
+/// (`@drawable/ic_stat_wican`, a white silhouette of the app logo). Without
+/// it Android shows the full-colour launcher icon as a white blob.
+const String kGuardNotificationIconMetaData = 'com.local.wican.wican_auto_key.NOTIFICATION_ICON';
+
 class ProximityServiceController {
   static void init() {
     FlutterForegroundTask.init(
@@ -214,6 +219,10 @@ class ProximityServiceController {
           ? 'Monitoring ${single.displayName} proximity...'
           : eligible.map((v) => v.displayName).join(' · '),
       notificationButtons: _kButtonsLocked,
+      notificationIcon: const NotificationIcon(
+        metaDataName: kGuardNotificationIconMetaData,
+        backgroundColor: Color(0xFF3E9BFF), // AppColors.link
+      ),
       callback: startProximityCallback,
     );
     return result is ServiceRequestSuccess;

@@ -32,6 +32,7 @@ import '../../services/storage_service.dart';
 import '../../services/vehicle_share_codec.dart';
 import '../../services/telemetry_service.dart';
 import '../sheets/battery_health_sheet.dart';
+import '../widgets/app_logo.dart';
 import '../sheets/berry_scripts_sheet.dart';
 import '../sheets/bluetooth_pairing_sheet.dart';
 import '../sheets/diagnostics_sheet.dart';
@@ -1697,7 +1698,9 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
             ),
           ],
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 8),
+        const AppBrandFooter(),
+        const SizedBox(height: 12),
       ],
     );
   }
