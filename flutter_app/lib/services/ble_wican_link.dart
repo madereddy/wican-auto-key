@@ -28,8 +28,12 @@ class BleWicanLink implements WicanLink {
 
   @override
   Future<LinkResponse> runScript(String name) async {
-    final res = await client.runBerryScript(name);
-    return LinkResponse(res.statusCode, res.bodyText, res.latency);
+    try {
+      final res = await client.runBerryScript(name);
+      return LinkResponse(res.statusCode, res.bodyText, res.latency);
+    } on WicanAnswerLostException catch (e) {
+      throw LinkAnswerLost(e);
+    }
   }
 
   @override

@@ -821,10 +821,18 @@ final class WicanVehicleLink: NSObject {
   }
   private var httpQueue: [HttpJob] = []
   private var httpBusy = false
+  /// The active request's frames were all written: from then on the WiCAN may
+  /// have acted, so a failure is "answer lost", not "not sent".
+  private var activeSent = false
+  private var activeLabel = ""
   private var nextSeq: UInt16 = 1
   private var activeSeq: UInt16?
   private var rspStatus: Int = 0
+  private var rspHeadSeen = false
+  private var rspAdvertisedLen = -1
   private var rspBody = Data()
+  /// The app only reads small JSON answers (a script run is at most 4 KB).
+  private static let maxResponseBytes = 1024 * 1024
   private var expectedCounter: UInt8 = 0
   private var creditedBytes: UInt32 = 0
   private var activeHttpHandler: ((Result<(Int, Data), Error>) -> Void)?
@@ -1443,6 +1451,20 @@ final class WicanVehicleLink: NSObject {
             lockState: locked
           )
           completion?(.success((status, text)))
+        case .failure(let err) where WicanScriptRun.isAnswerLost(err):
+          // Sent, answer lost: an unlock may have opened the car, so it is
+          // recorded as one (Lock Me In + walk-away relock); a lock is not.
+          let run = WicanScriptRun.answerLost(err)
+          let locked = WicanScriptRun.lockStateAfter(
+            isLock: scriptName == "veh_lock",
+            isUnlock: self.isUnlockScript(scriptName),
+            kind: run.kind
+          )
+          if let locked = locked {
+            self.handleLockStateCommanded(locked: locked)
+          }
+          self.emitScriptResult(script: scriptName, ok: false, summary: run.summary(scriptName), lockState: locked)
+          completion?(.failure(err))
         case .failure(let err):
           self.emitScriptResult(script: scriptName, ok: false, summary: "\(scriptName) failed: \(err.localizedDescription)")
           completion?(.failure(err))
@@ -1497,11 +1519,15 @@ final class WicanVehicleLink: NSObject {
     nextSeq = nextSeq == UInt16.max ? 1 : nextSeq + 1
     activeSeq = seq
     rspStatus = 0
+    rspHeadSeen = false
+    rspAdvertisedLen = -1
     rspBody.removeAll()
     expectedCounter = 0
     creditedBytes = 0
     codec.reset()
     activeHttpHandler = job.completion
+    activeSent = false
+    activeLabel = "\(job.method) \(job.path)"
 
     var bodyData = Data()
     if let jsonBody = job.jsonBody, let encoded = try? JSONSerialization.data(withJSONObject: jsonBody) {
@@ -1543,6 +1569,16 @@ final class WicanVehicleLink: NSObject {
         counter = (counter + 1) & 0x0F
       }
     }
+    activeSent = true
+  }
+
+  /// A failure of a request that was fully sent becomes "answer lost".
+  private func activeFailure(_ error: Error) -> Error {
+    guard activeSent, !WicanScriptRun.isAnswerLost(error) else { return error }
+    return wicanError(
+      WicanScriptRun.answerLostErrorCode,
+      "No answer from the WiCAN after \(activeLabel) was sent (\(error.localizedDescription)). The car may have acted: check it."
+    )
   }
 
   private func finishHttp(_ result: Result<(Int, Data), Error>) {
@@ -1552,7 +1588,10 @@ final class WicanVehicleLink: NSObject {
     let handler = activeHttpHandler
     activeHttpHandler = nil
     httpBusy = false
-    handler?(result)
+    var outcome = result
+    if case .failure(let err) = result { outcome = .failure(activeFailure(err)) }
+    activeSent = false
+    handler?(outcome)
     pumpHttp()
   }
 
@@ -1564,7 +1603,9 @@ final class WicanVehicleLink: NSObject {
       let handler = activeHttpHandler
       activeHttpHandler = nil
       httpBusy = false
-      handler?(.failure(error))
+      let activeError = activeFailure(error)
+      activeSent = false
+      handler?(.failure(activeError))
     }
     let queued = httpQueue
     httpQueue.removeAll()
@@ -1713,20 +1754,34 @@ extension WicanVehicleLink: CBPeripheralDelegate {
       guard let seq = activeSeq, frame.seq == seq else { continue }
 
       if frame.type == WicanFrameType.rsp.rawValue {
-        if let head = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any],
-           let status = head["s"] as? Int {
-          rspStatus = status
+        guard !rspHeadSeen else {
+          // One head per exchange: a second could swap the status of a body.
+          finishHttp(.failure(wicanError(4, "Duplicate RSP head")))
+          return
+        }
+        rspHeadSeen = true
+        if let head = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any] {
+          if let status = head["s"] as? Int { rspStatus = status }
+          if let len = head["len"] as? Int { rspAdvertisedLen = len }
         }
         // A body-less response may set LAST on the RSP head itself.
         if frame.isLast {
           finishHttp(.success((rspStatus, Data())))
         }
       } else if frame.type == WicanFrameType.rspBody.rawValue {
+        guard rspHeadSeen else {
+          finishHttp(.failure(wicanError(4, "RSP_BODY before RSP head")))
+          return
+        }
         guard frame.counter == expectedCounter else {
           finishHttp(.failure(wicanError(4, "BLE frame counter mismatch")))
           return
         }
         expectedCounter = (expectedCounter + 1) & 0x0F
+        guard rspBody.count + frame.payload.count <= Self.maxResponseBytes else {
+          finishHttp(.failure(wicanError(4, "Response body too large")))
+          return
+        }
         rspBody.append(frame.payload)
 
         if !frame.isLast {
@@ -1737,6 +1792,9 @@ extension WicanVehicleLink: CBPeripheralDelegate {
             let creditPayload = WicanBleFrameCodec.encodeCreditPayload(totalAcceptedBytes: total)
             writeFrame(peripheral: peripheral, char: inChar, type: .credit, flags: 0, seq: frame.seq, payload: creditPayload)
           }
+        } else if rspAdvertisedLen > 0 && rspBody.count < rspAdvertisedLen {
+          // WiCAN ends a stalled download with LAST and fewer bytes than len.
+          finishHttp(.failure(wicanError(4, "Truncated response: \(rspBody.count) of \(rspAdvertisedLen) bytes")))
         } else {
           finishHttp(.success((rspStatus, rspBody)))
         }

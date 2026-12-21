@@ -78,7 +78,7 @@ script:
           vehicle: primary
           vehicle_name: "Primary vehicle"
           wican_run: >-
-            {%- set ns = namespace(kind='done', reason='', output='', blocked='', placeholder=false, negative=false) -%}
+            {%- set ns = namespace(kind='done', reason='', output='', blocked='', placeholder=false, negative=false, readable=false) -%}
             {%- if run is not defined or run is none or run.status is not defined -%}
               {%- set ns.kind = 'failed' -%}
               {%- set ns.reason = 'WiCAN did not answer (out of Wi-Fi range, asleep, or wrong address in secrets.yaml); it may or may not have run' -%}
@@ -86,6 +86,7 @@ script:
               {%- set c = run.content -%}
               {%- if c is mapping -%}
                 {%- set ns.output = c.output if c.output is string else '' -%}
+                {%- set ns.readable = c.output is string -%}
               {%- elif c is string -%}
                 {%- set ns.output = c -%}
               {%- endif -%}
@@ -121,6 +122,9 @@ script:
                   {%- set ns.kind = 'failed' -%}{%- set ns.reason = 'the script on this WiCAN is a placeholder and sent nothing' -%}
                 {%- elif ns.negative -%}
                   {%- set ns.kind = 'refused' -%}{%- set ns.reason = 'the car answered a command with an error' -%}
+                {%- elif not ns.readable -%}
+                  {#- A run answer without its JSON output log: it may have run. -#}
+                  {%- set ns.kind = 'unconfirmed' -%}{%- set ns.reason = 'the WiCAN answer could not be read' -%}
                 {%- endif -%}
               {%- endif -%}
             {%- endif -%}
@@ -145,12 +149,14 @@ script:
               notification_id: "wican_{{ vehicle }}_script_result"
               title: >-
                 {{ vehicle_name }}: {{ label | default(script_name) }}
-                {{ {'blocked': 'blocked', 'refused': '- check the car', 'failed': 'failed'}[wican_run.kind] }}
+                {{ {'blocked': 'blocked', 'refused': '- check the car', 'unconfirmed': '- check the car', 'failed': 'failed'}[wican_run.kind] }}
               message: >-
                 {%- if wican_run.kind == 'blocked' -%}
                 The car-side safety check stopped it: {{ wican_run.reason }}. Nothing was sent.
                 {%- elif wican_run.kind == 'refused' -%}
                 The frames went out but {{ wican_run.reason }}. It may or may not have acted.
+                {%- elif wican_run.kind == 'unconfirmed' -%}
+                It was sent, but {{ wican_run.reason }}. It may have acted: check the car.
                 {%- else -%}
                 {{ wican_run.reason[:1] | upper }}{{ wican_run.reason[1:] }}.
                 {%- endif %}
@@ -265,7 +271,7 @@ script:
           vehicle: secondary
           vehicle_name: "Secondary vehicle"
           wican_run: >-
-            {%- set ns = namespace(kind='done', reason='', output='', blocked='', placeholder=false, negative=false) -%}
+            {%- set ns = namespace(kind='done', reason='', output='', blocked='', placeholder=false, negative=false, readable=false) -%}
             {%- if run is not defined or run is none or run.status is not defined -%}
               {%- set ns.kind = 'failed' -%}
               {%- set ns.reason = 'WiCAN did not answer (out of Wi-Fi range, asleep, or wrong address in secrets.yaml); it may or may not have run' -%}
@@ -273,6 +279,7 @@ script:
               {%- set c = run.content -%}
               {%- if c is mapping -%}
                 {%- set ns.output = c.output if c.output is string else '' -%}
+                {%- set ns.readable = c.output is string -%}
               {%- elif c is string -%}
                 {%- set ns.output = c -%}
               {%- endif -%}
@@ -308,6 +315,9 @@ script:
                   {%- set ns.kind = 'failed' -%}{%- set ns.reason = 'the script on this WiCAN is a placeholder and sent nothing' -%}
                 {%- elif ns.negative -%}
                   {%- set ns.kind = 'refused' -%}{%- set ns.reason = 'the car answered a command with an error' -%}
+                {%- elif not ns.readable -%}
+                  {#- A run answer without its JSON output log: it may have run. -#}
+                  {%- set ns.kind = 'unconfirmed' -%}{%- set ns.reason = 'the WiCAN answer could not be read' -%}
                 {%- endif -%}
               {%- endif -%}
             {%- endif -%}
@@ -332,12 +342,14 @@ script:
               notification_id: "wican_{{ vehicle }}_script_result"
               title: >-
                 {{ vehicle_name }}: {{ label | default(script_name) }}
-                {{ {'blocked': 'blocked', 'refused': '- check the car', 'failed': 'failed'}[wican_run.kind] }}
+                {{ {'blocked': 'blocked', 'refused': '- check the car', 'unconfirmed': '- check the car', 'failed': 'failed'}[wican_run.kind] }}
               message: >-
                 {%- if wican_run.kind == 'blocked' -%}
                 The car-side safety check stopped it: {{ wican_run.reason }}. Nothing was sent.
                 {%- elif wican_run.kind == 'refused' -%}
                 The frames went out but {{ wican_run.reason }}. It may or may not have acted.
+                {%- elif wican_run.kind == 'unconfirmed' -%}
+                It was sent, but {{ wican_run.reason }}. It may have acted: check the car.
                 {%- else -%}
                 {{ wican_run.reason[:1] | upper }}{{ wican_run.reason[1:] }}.
                 {%- endif %}

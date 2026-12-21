@@ -68,6 +68,20 @@ final class WicanBleFrameCodecTests: XCTestCase {
     return WicanScriptRun.classify(status: status, body: body)
   }
 
+  func testOversizedLenIsAFalseSyncNotAStall() {
+    // A stray "W 0x02" whose len field says > 4096 (the spec's maximum) must
+    // not make the decoder wait for 64 KB: it resyncs to the real frame.
+    let codec = WicanBleFrameCodec()
+    var data = Data([0x57, 0x02, 0x04, 0x00, 0x01, 0x00, 0xFF, 0xFF])
+    data.append(WicanBleFrameCodec.encodeFrame(
+      type: .rspBody, flags: 0x01, seq: 1, payload: Data("{\"ok\":true}".utf8)
+    ))
+    let decoded = codec.addChunk(data)
+    XCTAssertEqual(decoded.count, 1)
+    XCTAssertEqual(decoded[0].type, WicanFrameType.rspBody.rawValue)
+    XCTAssertEqual(decoded[0].payload, Data("{\"ok\":true}".utf8))
+  }
+
   func testBlockedRunIsNotSentEvenWithHttp200() {
     let r = classifyRun(200, "OBD RPM: 750\nBLOCKED: engine running (RPM=750)")
     XCTAssertEqual(r.kind, .blocked)
@@ -87,5 +101,28 @@ final class WicanBleFrameCodecTests: XCTestCase {
     XCTAssertEqual(classifyRun(404, "").kind, .failed)
     XCTAssertEqual(classifyRun(200, "", ok: false).kind, .failed)
     XCTAssertEqual(WicanScriptRun.classify(status: 200, body: Data("plain text".utf8)).kind, .done)
+  }
+
+  func testAnswerLostUnlockCountsAsUnlockButLockDoesNot() {
+    let err = NSError(domain: "WicanAutoKey", code: WicanScriptRun.answerLostErrorCode,
+                      userInfo: [NSLocalizedDescriptionKey: "timed out"])
+    XCTAssertTrue(WicanScriptRun.isAnswerLost(err))
+    XCTAssertFalse(WicanScriptRun.isAnswerLost(NSError(domain: "WicanAutoKey", code: 12)))
+    let run = WicanScriptRun.answerLost(err)
+    XCTAssertEqual(run.kind, .unconfirmed)
+    XCTAssertEqual(WicanScriptRun.lockStateAfter(isLock: false, isUnlock: true, kind: run.kind), false)
+    XCTAssertNil(WicanScriptRun.lockStateAfter(isLock: true, isUnlock: false, kind: run.kind))
+    XCTAssertFalse(run.summary("Unlock").hasPrefix("Unlock sent"))
+  }
+
+  func testUnreadableSuccessIsUnconfirmedNeverDone() {
+    for body in ["", "{\"ok\":true}", "{\"ok\":true,\"out"] {
+      let run = WicanScriptRun.classify(status: 200, body: Data(body.utf8))
+      XCTAssertEqual(run.kind, .unconfirmed, body)
+      XCTAssertNil(WicanScriptRun.lockStateAfter(isLock: true, isUnlock: false, kind: run.kind))
+      XCTAssertEqual(WicanScriptRun.lockStateAfter(isLock: false, isUnlock: true, kind: run.kind), false)
+    }
+    let empty = WicanScriptRun.classify(status: 200, body: Data("{\"ok\":true,\"output\":\"\"}".utf8))
+    XCTAssertEqual(empty.kind, .done)
   }
 }

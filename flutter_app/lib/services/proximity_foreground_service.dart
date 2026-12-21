@@ -13,6 +13,7 @@ import 'proximity_engine.dart';
 import 'walk_away_relock.dart';
 import 'background_battery_warning.dart';
 import 'battery_drain_tracker.dart';
+import 'link_rssi_confirm.dart';
 import 'script_run_result.dart';
 import 'storage_service.dart';
 
@@ -514,6 +515,9 @@ class ProximityBleTaskHandler extends TaskHandler {
               vehicle,
               vehicle.proximity.unlockScriptName,
               checkVoltage: vehicle.proximity.enableVoltageInterlock,
+              // The advert may have matched by name only: prove the doorstep
+              // on the car's own encrypted link before unlocking.
+              confirmLinkProximity: true,
             );
             break;
           case RouterActionKind.requestTapConfirm:
@@ -573,6 +577,7 @@ class ProximityBleTaskHandler extends TaskHandler {
     required bool checkVoltage,
     bool isRelock = false,
     bool pressed = false,
+    bool confirmLinkProximity = false,
   }) {
     if (!vehicle.proximity.guardMayRun(scriptName)) {
       // A placeholder / unsupported script does nothing: don't open a link
@@ -597,6 +602,7 @@ class ProximityBleTaskHandler extends TaskHandler {
           checkVoltage: checkVoltage,
           isRelock: isRelock,
           pressed: pressed,
+          confirmLinkProximity: confirmLinkProximity,
         );
       } finally {
         _scriptsInFlight -= 1;
@@ -650,12 +656,35 @@ class ProximityBleTaskHandler extends TaskHandler {
     // A notification button or Quick Settings tile: the user is looking at
     // the notification for the answer, so a failure must show there too.
     bool pressed = false,
+    // Hands-free walk-up unlock: confirm the doorstep on the GATT link first.
+    bool confirmLinkProximity = false,
   }) async {
     final client = WicanBleHttpClient();
     var reachedCar = false;
     try {
       final device = BluetoothDevice.fromId(vehicle.bleDeviceId!);
       await client.connect(device);
+
+      if (confirmLinkProximity) {
+        final readings = <int?>[];
+        for (var i = 0; i < kLinkRssiReadings; i++) {
+          if (i > 0) await Future.delayed(const Duration(milliseconds: 150));
+          try {
+            readings.add(await device.readRssi(timeout: 3));
+          } catch (_) {
+            readings.add(null);
+          }
+        }
+        final check = confirmDoorstepOnLink(readings, vehicle.proximity.unlockRssiDbm);
+        _pushStatusToUi(vehicle.id, check.reason, check.averageDbm);
+        if (!check.confirmed) {
+          await FlutterForegroundTask.updateService(
+            notificationTitle: 'Auto-Key • ${vehicle.name}',
+            notificationText: check.reason,
+          );
+          return; // nothing sent; the finally block releases the link
+        }
+      }
 
       if (checkVoltage) {
         final vbat = await client.readBatteryVoltage();
@@ -683,16 +712,25 @@ class ProximityBleTaskHandler extends TaskHandler {
         }
       }
 
-      final res = await client.runBerryScript(scriptName);
+      ScriptRunResult run;
+      var latency = Duration.zero;
+      try {
+        final res = await client.runBerryScript(scriptName);
+        latency = res.latency;
+        // HTTP 200 also when the script declined (BLOCKED: engine running /
+        // moving): the log decides, never the status code alone.
+        run = ScriptRunResult.fromResponse(res.statusCode, res.bodyText);
+      } on WicanAnswerLostException catch (e) {
+        // Sent, answer lost: an unlock may have opened the car, so it is
+        // recorded as one below (Lock me in + walk-away relock).
+        run = ScriptRunResult.answerLost('${e.cause}');
+      }
       reachedCar = true;
-      // HTTP 200 also when the script declined (BLOCKED: engine running /
-      // moving): the log decides, never the status code alone.
-      final run = ScriptRunResult.fromResponse(res.statusCode, res.bodyText);
       final ok = run.done;
       final summary = ok
           ? (isRelock
-              ? 'Walk-away lock sent (${res.latency.inMilliseconds} ms)'
-              : 'Auto-ran $scriptName (${res.latency.inMilliseconds} ms)')
+              ? 'Walk-away lock sent (${latency.inMilliseconds} ms)'
+              : 'Auto-ran $scriptName (${latency.inMilliseconds} ms)')
           : run.summary(scriptName);
 
       final cfg = vehicle.proximity;

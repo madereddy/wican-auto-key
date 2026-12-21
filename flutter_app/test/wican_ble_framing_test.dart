@@ -90,4 +90,99 @@ void main() {
       expect(WicanBleHttpClient.extractVoltageFromJson({'other': 1}), isNull);
     });
   });
+
+  group('Hardening against a bad or hostile peer', () {
+    Uint8List frame(int type, int flags, int seq, String payload) => WicanBleFrameCodec.encodeFrame(
+          type: type,
+          flags: flags,
+          seq: seq,
+          payload: Uint8List.fromList(utf8.encode(payload)),
+        );
+
+    test('A len over the 4096-byte spec maximum is a false sync, not a stall', () {
+      final codec = WicanBleFrameCodec();
+      // "W 0x02" + len 0xFFFF would otherwise make the decoder wait for 64 KB.
+      final bogus = [0x57, 0x02, 0x04, 0x00, 0x01, 0x00, 0xFF, 0xFF];
+      final frames = codec.addChunk([...bogus, ...frame(WicanFrameType.rspBody, 0x01, 1, '{"ok":true}')]);
+      expect(frames.length, 1);
+      expect(frames.single.type, WicanFrameType.rspBody);
+      expect(utf8.decode(frames.single.payload), '{"ok":true}');
+    });
+
+    test('A long garbage run is skipped in one pass and the frame still decodes', () {
+      final codec = WicanBleFrameCodec();
+      final garbage = List<int>.generate(20000, (i) => i.isEven ? 0x57 : 0x00);
+      final frames = codec.addChunk([...garbage, ...frame(WicanFrameType.rsp, 0, 3, '{"s":200}')]);
+      expect(frames.length, 1);
+      expect(frames.single.seq, 3);
+    });
+
+    WicanBleHttpClient client() => WicanBleHttpClient(useNotifications: false, maxResponseBytes: 64);
+
+    test('A normal answer still completes', () async {
+      final c = client();
+      final f = c.debugBeginRequest(5);
+      c.debugFeed(frame(WicanFrameType.rsp, 0, 5, '{"s":200,"ct":"application/json","len":11}'));
+      c.debugFeed(frame(WicanFrameType.rspBody, 0x00, 5, '{"ok":true}'));
+      c.debugFeed(frame(WicanFrameType.rspBody, 0x11, 5, ''));
+      final res = await f;
+      expect(res.statusCode, 200);
+      expect(res.bodyText, '{"ok":true}');
+    });
+
+    test('A body before the head fails instead of reading as an answer', () async {
+      final c = client();
+      final f = c.debugBeginRequest(5);
+      c.debugFeed(frame(WicanFrameType.rspBody, 0x01, 5, '{"ok":true,"output":"done"}'));
+      await expectLater(f, throwsA(isA<FormatException>()));
+    });
+
+    test('A second head cannot swap the status of the exchange', () async {
+      final c = client();
+      final f = c.debugBeginRequest(5);
+      c.debugFeed(frame(WicanFrameType.rsp, 0, 5, '{"s":500}'));
+      c.debugFeed(frame(WicanFrameType.rsp, 0, 5, '{"s":200}'));
+      await expectLater(f, throwsA(isA<FormatException>()));
+    });
+
+    test('LAST with fewer bytes than the head announced is a truncated answer', () async {
+      final c = client();
+      final f = c.debugBeginRequest(5);
+      c.debugFeed(frame(WicanFrameType.rsp, 0, 5, '{"s":200,"len":40}'));
+      c.debugFeed(frame(WicanFrameType.rspBody, 0x01, 5, '{"ok":true}'));
+      await expectLater(f, throwsA(isA<StateError>()));
+    });
+
+    test('Streaming answers (len -1) and tunnel errors (no len) still complete', () async {
+      final c = client();
+      var f = c.debugBeginRequest(5);
+      c.debugFeed(frame(WicanFrameType.rsp, 0, 5, '{"s":200,"len":-1}'));
+      c.debugFeed(frame(WicanFrameType.rspBody, 0x01, 5, 'abc'));
+      expect((await f).bodyText, 'abc');
+
+      f = c.debugBeginRequest(6);
+      c.debugFeed(frame(WicanFrameType.rsp, 0, 6, '{"s":429,"err":"busy"}'));
+      c.debugFeed(frame(WicanFrameType.rspBody, 0x01, 6, ''));
+      expect((await f).statusCode, 429);
+    });
+
+    test('A body over the size cap fails instead of growing without limit', () async {
+      final c = client();
+      final f = c.debugBeginRequest(5);
+      c.debugFeed(frame(WicanFrameType.rsp, 0, 5, '{"s":200,"len":-1}'));
+      c.debugFeed(frame(WicanFrameType.rspBody, 0x00, 5, 'x' * 60));
+      c.debugFeed(frame(WicanFrameType.rspBody, 0x11, 5, 'x' * 10));
+      await expectLater(f, throwsA(isA<StateError>()));
+    });
+
+    test('Frames of another seq are ignored', () async {
+      final c = client();
+      final f = c.debugBeginRequest(5);
+      c.debugFeed(frame(WicanFrameType.rsp, 0, 4, '{"s":200}'));
+      c.debugFeed(frame(WicanFrameType.rspBody, 0x01, 4, 'stale'));
+      c.debugFeed(frame(WicanFrameType.rsp, 0, 5, '{"s":404}'));
+      c.debugFeed(frame(WicanFrameType.rspBody, 0x01, 5, ''));
+      expect((await f).statusCode, 404);
+    });
+  });
 }

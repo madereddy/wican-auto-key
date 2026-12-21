@@ -38,6 +38,9 @@ class FakeLink implements WicanLink {
   double? volts = 12.45;
   String? _connectedTo;
 
+  /// Scripts whose request goes out but whose answer is lost.
+  final Set<String> answerLost = {};
+
   FakeLink(this.answers, this.calls);
 
   @override
@@ -63,6 +66,7 @@ class FakeLink implements WicanLink {
   Future<LinkResponse> runScript(String name) async {
     expect(isConnected, isTrue, reason: '$name sent without a link');
     calls.add('run $name');
+    if (answerLost.contains(name)) throw const LinkAnswerLost('timed out');
     return answers[name] ?? const LinkResponse(404, '{"error":"not installed"}');
   }
 
@@ -165,6 +169,32 @@ PackIdentity matched(String pack) =>
     PackIdentity(state: PackIdentityState.match, detectedPack: pack, detectedContract: 1, checkedAt: DateTime.now());
 
 void main() {
+  group('Sent, but the answer was lost', () {
+    test('an unlock counts as a possible unlock: Lock me in + relock, never "sent"', () async {
+      final r = Rig(corolla, {'veh_unlock_safe': 'unlock_safe_asleep'}, identity: matched(corolla));
+      r.link.answerLost.add('veh_unlock_safe');
+      final out = await r.runner.run('veh_unlock_safe');
+      expect(out.ran, isTrue);
+      expect(out.response, isNull);
+      expect(out.run!.kind, ScriptRunKind.unconfirmed);
+      expect(out.run!.done, isFalse);
+      expect(out.run!.summary('Unlock'), contains('may have acted'));
+      expect(out.lockRecorded, isFalse);
+      expect(r.host.lockCommands, [false]);
+      expect(r.calls.last, 'disconnect');
+    });
+
+    test('a lock does not count as locked', () async {
+      final r = Rig(corolla, {'veh_lock': 'lock_idling'}, identity: matched(corolla));
+      r.link.answerLost.add('veh_lock');
+      final out = await r.runner.run('veh_lock');
+      expect(out.run!.kind, ScriptRunKind.unconfirmed);
+      expect(out.lockRecorded, isNull);
+      expect(r.host.lockCommands, isEmpty);
+      expect(r.calls.last, 'disconnect');
+    });
+  });
+
   group('Corolla, first command after pairing', () {
     test('walk-up unlock: identity proved first, then sent, recorded, link released 250 ms later', () async {
       final r = Rig(corolla, {'veh_info': 'info', 'veh_unlock_safe': 'unlock_safe_asleep'});
@@ -278,7 +308,7 @@ void main() {
     test('a second command while one runs is refused, not queued', () async {
       final r = Rig(corolla, {'veh_lock': 'lock_idling'}, identity: matched(corolla));
       final first = r.runner.run('veh_lock');
-      final second = await r.runner.run('veh_unlock');
+      final second = await r.runner.run('veh_unlock_safe');
       expect(second.status, CommandStatus.busy);
       expect((await first).run!.done, isTrue);
       expect(r.calls.where((c) => c.startsWith('run ')), ['run veh_lock']);

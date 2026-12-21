@@ -392,7 +392,13 @@ class HomeAssistantTests(unittest.TestCase):
                 # A text (non-JSON) body is read as the log, like the app does.
                 self.assertEqual(self.classify(checker, {"status": 200, "content": "BLOCKED: moving"}),
                                  {"kind": "blocked", "reason": "moving", "status": 200})
-                self.assertEqual(self.classify(checker, {"status": 200, "content": {"ok": True}})["kind"], "done")
+                # A 2xx answer without its JSON output log cannot prove the run:
+                # never "done" (an unlock may have opened the car).
+                for odd in ({"ok": True}, "", "veh_lock: sent"):
+                    self.assertEqual(self.classify(checker, {"status": 200, "content": odd})["kind"],
+                                     "unconfirmed", odd)
+                self.assertEqual(
+                    self.classify(checker, {"status": 200, "content": {"ok": True, "output": ""}})["kind"], "done")
                 # Not every "veh_x: ..." line is a placeholder notice.
                 ok = {"status": 200, "content": {"ok": True, "output": "veh_lock: sent\nveh_lock: placeholders cleared"}}
                 self.assertEqual(self.classify(checker, ok)["kind"], "done")
