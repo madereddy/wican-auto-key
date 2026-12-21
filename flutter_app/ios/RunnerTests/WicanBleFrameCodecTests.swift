@@ -102,4 +102,16 @@ final class WicanBleFrameCodecTests: XCTestCase {
     XCTAssertEqual(classifyRun(200, "", ok: false).kind, .failed)
     XCTAssertEqual(WicanScriptRun.classify(status: 200, body: Data("plain text".utf8)).kind, .done)
   }
+
+  func testAnswerLostUnlockCountsAsUnlockButLockDoesNot() {
+    let err = NSError(domain: "WicanAutoKey", code: WicanScriptRun.answerLostErrorCode,
+                      userInfo: [NSLocalizedDescriptionKey: "timed out"])
+    XCTAssertTrue(WicanScriptRun.isAnswerLost(err))
+    XCTAssertFalse(WicanScriptRun.isAnswerLost(NSError(domain: "WicanAutoKey", code: 12)))
+    let run = WicanScriptRun.answerLost(err)
+    XCTAssertEqual(run.kind, .unconfirmed)
+    XCTAssertEqual(WicanScriptRun.lockStateAfter(isLock: false, isUnlock: true, kind: run.kind), false)
+    XCTAssertNil(WicanScriptRun.lockStateAfter(isLock: true, isUnlock: false, kind: run.kind))
+    XCTAssertFalse(run.summary("Unlock").hasPrefix("Unlock sent"))
+  }
 }

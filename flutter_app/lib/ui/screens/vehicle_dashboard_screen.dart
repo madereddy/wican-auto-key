@@ -27,6 +27,7 @@ import '../../services/proximity_coordinator.dart';
 import '../../services/proximity_foreground_service.dart';
 import '../../services/screen_wakelock_service.dart';
 import '../../services/vehicle_command_runner.dart';
+import '../../services/ble_security_check.dart';
 import '../../services/storage_service.dart';
 import '../../services/vehicle_share_codec.dart';
 import '../../services/telemetry_service.dart';
@@ -103,6 +104,11 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
   String? _statusToast;
   bool _statusToastOk = true;
   String? _proximityBanner;
+
+  /// What each car's WiCAN itself reports about its Bluetooth security, read
+  /// on every connect (never the passkey). A weakness keeps the security
+  /// banner up whatever the checklist says.
+  final Map<String, BleSecurityReport> _bleSecurity = {};
   String? _lastDiagJson;
   String? _lastDtcReport;
   Timer? _toastTimer;
@@ -586,6 +592,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
 
     _setToast('Connected to ${_vehicle.name}');
     await _runner.checkPackIdentity();
+    await _checkBleSecurity();
     await _refreshTelemetrySilent();
     _syncTelemetryAndWakelock();
   }
@@ -639,6 +646,40 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     _telemetry.resetSession();
     await _storage.saveSelectedIndex(index);
     await _syncProximity();
+  }
+
+  /// Reads the WiCAN's own Bluetooth security state (GET /api/ble and the
+  /// ble_manager settings). Only named fields are evaluated; the bodies (the
+  /// settings may hold the passkey) are never logged or kept.
+  Future<void> _checkBleSecurity() async {
+    if (!_client.isConnected) return;
+    final id = _vehicle.id;
+    try {
+      final ble = await _client.get('/api/ble');
+      int? mgrStatus;
+      String? mgrBody;
+      if (ble.isOk) {
+        try {
+          final mgr = await _client.get('/api/settings/ble_manager');
+          mgrStatus = mgr.statusCode;
+          mgrBody = mgr.bodyText;
+        } catch (_) {}
+      }
+      final report = evaluateBleSecurity(
+        bleStatus: ble.statusCode,
+        bleBody: ble.bodyText,
+        managerStatus: mgrStatus,
+        managerBody: mgrBody,
+      );
+      if (!mounted) return;
+      final wasWeak = _bleSecurity[id]?.weak ?? false;
+      setState(() => _bleSecurity[id] = report);
+      _appendLog('Bluetooth security: ${report.verdict.name}'
+          '${[...report.issues, ...report.notes].map((l) => '\n  - $l').join()}');
+      if (report.weak && !wasWeak) _setToast(report.issues.first, ok: false);
+    } catch (e) {
+      _appendLog('Bluetooth security check failed: $e');
+    }
   }
 
   Future<void> _refreshTelemetrySilent() async {
@@ -709,9 +750,12 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       case CommandStatus.ran:
         break;
     }
-    final res = out.response!;
+    final res = out.response;
     final run = out.run!;
-    _setToast(run.summary(label ?? scriptName, latency: res.latency), ok: run.done);
+    // No response = sent but the answer was lost (ScriptRunKind.unconfirmed):
+    // the runner already recorded a possible unlock (Lock me in shows).
+    _setToast(run.summary(label ?? scriptName, latency: res?.latency), ok: run.done);
+    if (res == null) return;
     if (scriptName == 'veh_health_check' && mounted) {
       setState(() {
         _lastDtcReport = res.isOk
@@ -902,7 +946,13 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     if (_busy) return const BringupRunOutcome(notRunReason: 'Another command is running. Try again in a moment.');
     final out = await _runner.run(name, bringupProbes: readOnlyProbes);
     if (!out.ran) return BringupRunOutcome(notRunReason: out.reason);
-    final res = out.response!;
+    final res = out.response;
+    if (res == null) {
+      // Sent, answer lost: the step cannot pass (HTTP 0 fails its rule), and
+      // the run may have acted on the car.
+      _appendLog('Bring-up: $name: ${out.run?.summary(name) ?? 'no answer'}');
+      return const BringupRunOutcome(httpStatus: 0, output: '');
+    }
     _appendLog('Bring-up: $name HTTP ${res.statusCode} (${res.latency.inMilliseconds} ms)');
     return BringupRunOutcome(httpStatus: res.statusCode, output: scriptOutputOf(res.bodyText));
   }
@@ -1107,7 +1157,16 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     );
   }
 
+  /// The banner stays while the checklist is not ticked OR the WiCAN itself
+  /// reports a weakness (the tick cannot hide a confirmed one).
+  bool get _showSecurityBanner =>
+      !_vehicle.securityHardened || (_bleSecurity[_vehicle.id]?.weak ?? false);
+
   Widget _buildSecurityBanner() {
+    final report = _bleSecurity[_vehicle.id];
+    final message = report != null && report.weak
+        ? report.issues.first
+        : 'Replace factory BLE PIN (123456) & AP password before daily use';
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
       child: Material(
@@ -1118,17 +1177,17 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
             decoration: glassCardDecoration(tint: AppColors.amber, radius: 14),
-            child: const Row(
+            child: Row(
               children: [
-                Icon(Icons.shield_outlined, size: 16, color: AppColors.amber),
-                SizedBox(width: 9),
+                const Icon(Icons.shield_outlined, size: 16, color: AppColors.amber),
+                const SizedBox(width: 9),
                 Expanded(
                   child: Text(
-                    'Replace factory BLE PIN (123456) & AP password before daily use',
-                    style: TextStyle(fontSize: 11.5, color: Color(0xFFFFE1A8)),
+                    message,
+                    style: const TextStyle(fontSize: 11.5, color: Color(0xFFFFE1A8)),
                   ),
                 ),
-                Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.amber),
+                const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.amber),
               ],
             ),
           ),
@@ -1511,7 +1570,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
   Widget _buildHeroStageAndQuickControls() {
     return Column(
       children: [
-        if (!_vehicle.securityHardened) _buildSecurityBanner(),
+        if (_showSecurityBanner) _buildSecurityBanner(),
         _buildHeroStage(),
         if (_showLockMeIn)
           LockMeInCard(

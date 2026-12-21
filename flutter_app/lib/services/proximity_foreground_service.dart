@@ -712,16 +712,25 @@ class ProximityBleTaskHandler extends TaskHandler {
         }
       }
 
-      final res = await client.runBerryScript(scriptName);
+      ScriptRunResult run;
+      var latency = Duration.zero;
+      try {
+        final res = await client.runBerryScript(scriptName);
+        latency = res.latency;
+        // HTTP 200 also when the script declined (BLOCKED: engine running /
+        // moving): the log decides, never the status code alone.
+        run = ScriptRunResult.fromResponse(res.statusCode, res.bodyText);
+      } on WicanAnswerLostException catch (e) {
+        // Sent, answer lost: an unlock may have opened the car, so it is
+        // recorded as one below (Lock me in + walk-away relock).
+        run = ScriptRunResult.answerLost('${e.cause}');
+      }
       reachedCar = true;
-      // HTTP 200 also when the script declined (BLOCKED: engine running /
-      // moving): the log decides, never the status code alone.
-      final run = ScriptRunResult.fromResponse(res.statusCode, res.bodyText);
       final ok = run.done;
       final summary = ok
           ? (isRelock
-              ? 'Walk-away lock sent (${res.latency.inMilliseconds} ms)'
-              : 'Auto-ran $scriptName (${res.latency.inMilliseconds} ms)')
+              ? 'Walk-away lock sent (${latency.inMilliseconds} ms)'
+              : 'Auto-ran $scriptName (${latency.inMilliseconds} ms)')
           : run.summary(scriptName);
 
       final cfg = vehicle.proximity;

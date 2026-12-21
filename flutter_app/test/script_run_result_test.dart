@@ -48,4 +48,14 @@ void main() {
     expect(voltageBlocksRun(12.6, 13.4), isFalse);
     expect(voltageBlocksRun(null, 13.4), isFalse);
   });
+
+  test('Answer lost after sending: an unlock may have happened, a lock did not count', () {
+    final r = ScriptRunResult.answerLost('timed out');
+    expect(r.kind, ScriptRunKind.unconfirmed);
+    expect(r.done, isFalse);
+    expect(lockStateAfterRun(isLockScript: false, isUnlockScript: true, result: r), isFalse);
+    expect(lockStateAfterRun(isLockScript: true, isUnlockScript: false, result: r), isNull);
+    expect(lockStateAfterRun(isLockScript: false, isUnlockScript: false, result: r), isNull);
+    expect(r.summary('Unlock'), isNot(startsWith('Unlock sent')));
+  });
 }

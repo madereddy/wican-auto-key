@@ -154,12 +154,27 @@ final class WicanBleFrameCodec {
 /// (engine running, moving, unreadable reply) and returns. Only `log()` lines
 /// reach the run output, so the output decides, never the status code alone.
 enum WicanScriptRunKind: String {
-  case done, blocked, refused, failed
+  /// unconfirmed: the request reached the WiCAN but its answer was lost
+  /// (timeout, link loss, broken answer). The script may have run.
+  case done, blocked, refused, unconfirmed, failed
 }
 
 struct WicanScriptRun: Equatable {
   let kind: WicanScriptRunKind
   let reason: String
+
+  /// NSError code (domain "WicanAutoKey") of a request that was fully sent
+  /// and then got no usable answer. Mirrors WicanAnswerLostException in Dart.
+  static let answerLostErrorCode = 13
+
+  static func isAnswerLost(_ error: Error) -> Bool {
+    let e = error as NSError
+    return e.domain == "WicanAutoKey" && e.code == answerLostErrorCode
+  }
+
+  static func answerLost(_ error: Error) -> WicanScriptRun {
+    WicanScriptRun(kind: .unconfirmed, reason: error.localizedDescription)
+  }
 
   static func classify(status: Int, body: Data) -> WicanScriptRun {
     var output = String(data: body, encoding: .utf8) ?? ""
@@ -198,6 +213,7 @@ struct WicanScriptRun: Equatable {
     case .done: return "\(label) sent"
     case .blocked: return "\(label) blocked: \(reason)"
     case .refused: return "\(label): \(reason). Check the car."
+    case .unconfirmed: return "\(label): no answer after it was sent. The car may have acted: check it."
     case .failed: return "\(label) failed: \(reason)"
     }
   }
@@ -205,10 +221,11 @@ struct WicanScriptRun: Equatable {
   /// Lock state to record ("last command sent"), or nil to leave it. A lock
   /// counts only when done; an unlock when done or refused (frames went out,
   /// the car may be open: offer Lock Me In, arm relock). A BLOCKED unlock sent
-  /// nothing.
+  /// nothing. An unconfirmed unlock (sent, answer lost) counts as an unlock;
+  /// an unconfirmed lock does not count as locked.
   static func lockStateAfter(isLock: Bool, isUnlock: Bool, kind: WicanScriptRunKind) -> Bool? {
     if isLock { return kind == .done ? true : nil }
-    if isUnlock { return (kind == .done || kind == .refused) ? false : nil }
+    if isUnlock { return (kind == .done || kind == .refused || kind == .unconfirmed) ? false : nil }
     return nil
   }
 }

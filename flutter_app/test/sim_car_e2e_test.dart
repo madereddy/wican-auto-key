@@ -43,7 +43,9 @@ void main() {
   final all = runs.keys.map(Rec.new).toList();
 
   test('the recordings cover every outcome', () {
-    expect(all.map((r) => r.result.kind).toSet(), ScriptRunKind.values.toSet());
+    // unconfirmed never comes from an answer: it is a request whose answer was lost.
+    expect(all.map((r) => r.result.kind).toSet(),
+        ScriptRunKind.values.where((k) => k != ScriptRunKind.unconfirmed).toSet());
   });
 
   group('every recorded run: what the app concludes matches the car', () {
@@ -61,6 +63,8 @@ void main() {
             expect(r.events, contains('body_refused'));
           case ScriptRunKind.failed:
             expect(r.carChanged, isFalse, reason: 'a failed run changed the car: ${r.events}');
+          case ScriptRunKind.unconfirmed:
+            fail('a recorded answer is never unconfirmed');
         }
         // Never claim the car did something it did not.
         final lock = recorded(r);

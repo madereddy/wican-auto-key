@@ -29,6 +29,15 @@ class LinkResponse {
   bool get isOk => statusCode >= 200 && statusCode < 300;
 }
 
+/// Thrown by [WicanLink.runScript] when the request reached the WiCAN but no
+/// usable answer came back: the script may have run.
+class LinkAnswerLost implements Exception {
+  final Object cause;
+  const LinkAnswerLost(this.cause);
+  @override
+  String toString() => '$cause';
+}
+
 /// The BLE link to a WiCAN PRO, as the runner needs it.
 abstract class WicanLink {
   bool get isConnected;
@@ -155,10 +164,17 @@ class VehicleCommandRunner {
       final g = gate();
       if (!g.allowed) return CommandOutcome(CommandStatus.notRun, reason: g.reason);
 
-      final res = await link.runScript(script);
-      if (script == 'veh_info') await _storeIdentity(res);
-      // HTTP 200 also when the script declined (BLOCKED): read its log.
-      final run = ScriptRunResult.fromResponse(res.statusCode, res.bodyText);
+      LinkResponse? res;
+      ScriptRunResult run;
+      try {
+        res = await link.runScript(script);
+        if (script == 'veh_info') await _storeIdentity(res);
+        // HTTP 200 also when the script declined (BLOCKED): read its log.
+        run = ScriptRunResult.fromResponse(res.statusCode, res.bodyText);
+      } on LinkAnswerLost catch (e) {
+        // Sent, answer lost: an unlock may have opened the car.
+        run = ScriptRunResult.answerLost('$e');
+      }
       if (!run.done) host.log('$script: ${run.kind.name}: ${run.reason}');
 
       final locked = lockStateAfterRun(

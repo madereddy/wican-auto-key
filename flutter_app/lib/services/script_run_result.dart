@@ -23,6 +23,11 @@ enum ScriptRunKind {
   /// negative response (`NEGATIVE` line). It may or may not have acted.
   refused,
 
+  /// The request reached the WiCAN but its answer was lost (timeout, link
+  /// loss, broken answer). The script may have run: an unlock may have opened
+  /// the car. Never shown as "sent", but treated as a possible unlock.
+  unconfirmed,
+
   /// Did not run, or ran a placeholder (HTTP error, not installed, busy,
   /// script error, `<name>: placeholder` line).
   failed,
@@ -41,6 +46,10 @@ class ScriptRunResult {
   const ScriptRunResult(this.kind, {required this.statusCode, this.output = '', this.reason = ''});
 
   bool get done => kind == ScriptRunKind.done;
+
+  /// The request went out and no usable answer came back ([ScriptRunKind.unconfirmed]).
+  factory ScriptRunResult.answerLost(String why) => ScriptRunResult(ScriptRunKind.unconfirmed,
+      statusCode: 0, reason: 'no answer from the WiCAN after it was sent ($why)');
 
   factory ScriptRunResult.fromResponse(int statusCode, String body) {
     var output = body;
@@ -106,6 +115,8 @@ class ScriptRunResult {
         return '$label blocked: $reason';
       case ScriptRunKind.refused:
         return '$label: $reason. Check the car.';
+      case ScriptRunKind.unconfirmed:
+        return '$label: no answer after it was sent. The car may have acted: check it.';
       case ScriptRunKind.failed:
         return '$label failed: $reason';
     }
@@ -120,6 +131,9 @@ class ScriptRunResult {
 /// * An unlock counts when done OR refused: the frames went out, so the car
 ///   may be open; offering Lock me in and arming relock is the safe side.
 ///   A BLOCKED unlock sent nothing, so nothing changes.
+/// * An [ScriptRunKind.unconfirmed] unlock (sent, answer lost) counts as an
+///   unlock too: the car may be open, so Lock me in and relock must be there.
+///   An unconfirmed lock does NOT count as locked.
 bool? lockStateAfterRun({
   required bool isLockScript,
   required bool isUnlockScript,
@@ -127,7 +141,11 @@ bool? lockStateAfterRun({
 }) {
   if (isLockScript) return result.done ? true : null;
   if (isUnlockScript) {
-    return (result.kind == ScriptRunKind.done || result.kind == ScriptRunKind.refused) ? false : null;
+    return (result.kind == ScriptRunKind.done ||
+            result.kind == ScriptRunKind.refused ||
+            result.kind == ScriptRunKind.unconfirmed)
+        ? false
+        : null;
   }
   return null;
 }

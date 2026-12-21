@@ -821,6 +821,10 @@ final class WicanVehicleLink: NSObject {
   }
   private var httpQueue: [HttpJob] = []
   private var httpBusy = false
+  /// The active request's frames were all written: from then on the WiCAN may
+  /// have acted, so a failure is "answer lost", not "not sent".
+  private var activeSent = false
+  private var activeLabel = ""
   private var nextSeq: UInt16 = 1
   private var activeSeq: UInt16?
   private var rspStatus: Int = 0
@@ -1447,6 +1451,20 @@ final class WicanVehicleLink: NSObject {
             lockState: locked
           )
           completion?(.success((status, text)))
+        case .failure(let err) where WicanScriptRun.isAnswerLost(err):
+          // Sent, answer lost: an unlock may have opened the car, so it is
+          // recorded as one (Lock Me In + walk-away relock); a lock is not.
+          let run = WicanScriptRun.answerLost(err)
+          let locked = WicanScriptRun.lockStateAfter(
+            isLock: scriptName == "veh_lock",
+            isUnlock: self.isUnlockScript(scriptName),
+            kind: run.kind
+          )
+          if let locked = locked {
+            self.handleLockStateCommanded(locked: locked)
+          }
+          self.emitScriptResult(script: scriptName, ok: false, summary: run.summary(scriptName), lockState: locked)
+          completion?(.failure(err))
         case .failure(let err):
           self.emitScriptResult(script: scriptName, ok: false, summary: "\(scriptName) failed: \(err.localizedDescription)")
           completion?(.failure(err))
@@ -1508,6 +1526,8 @@ final class WicanVehicleLink: NSObject {
     creditedBytes = 0
     codec.reset()
     activeHttpHandler = job.completion
+    activeSent = false
+    activeLabel = "\(job.method) \(job.path)"
 
     var bodyData = Data()
     if let jsonBody = job.jsonBody, let encoded = try? JSONSerialization.data(withJSONObject: jsonBody) {
@@ -1549,6 +1569,16 @@ final class WicanVehicleLink: NSObject {
         counter = (counter + 1) & 0x0F
       }
     }
+    activeSent = true
+  }
+
+  /// A failure of a request that was fully sent becomes "answer lost".
+  private func activeFailure(_ error: Error) -> Error {
+    guard activeSent, !WicanScriptRun.isAnswerLost(error) else { return error }
+    return wicanError(
+      WicanScriptRun.answerLostErrorCode,
+      "No answer from the WiCAN after \(activeLabel) was sent (\(error.localizedDescription)). The car may have acted: check it."
+    )
   }
 
   private func finishHttp(_ result: Result<(Int, Data), Error>) {
@@ -1558,7 +1588,10 @@ final class WicanVehicleLink: NSObject {
     let handler = activeHttpHandler
     activeHttpHandler = nil
     httpBusy = false
-    handler?(result)
+    var outcome = result
+    if case .failure(let err) = result { outcome = .failure(activeFailure(err)) }
+    activeSent = false
+    handler?(outcome)
     pumpHttp()
   }
 
@@ -1570,7 +1603,9 @@ final class WicanVehicleLink: NSObject {
       let handler = activeHttpHandler
       activeHttpHandler = nil
       httpBusy = false
-      handler?(.failure(error))
+      let activeError = activeFailure(error)
+      activeSent = false
+      handler?(.failure(activeError))
     }
     let queued = httpQueue
     httpQueue.removeAll()

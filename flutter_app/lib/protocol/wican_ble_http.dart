@@ -128,6 +128,19 @@ class WicanBleFrameCodec {
   }
 }
 
+/// The whole request reached the WiCAN, but no complete answer came back
+/// (timeout, link loss, or a broken answer). The WiCAN may have acted on it:
+/// for an unlock, the car may now be OPEN. Never treat this like "not sent".
+class WicanAnswerLostException implements Exception {
+  final String request;
+  final Object cause;
+
+  const WicanAnswerLostException(this.request, this.cause);
+
+  @override
+  String toString() => 'No answer from the WiCAN to $request after it was sent ($cause)';
+}
+
 class WicanHttpResponse {
   final int statusCode;
   final String contentType;
@@ -334,6 +347,9 @@ class WicanBleHttpClient {
 
     _resetResponseState(seq);
 
+    // True once the last frame of the request was written: from then on the
+    // WiCAN may have acted, whatever happens to the answer.
+    var sent = false;
     try {
       final bodyBytes = body ?? Uint8List(0);
       final reqHead = jsonEncode({
@@ -369,6 +385,7 @@ class WicanBleHttpClient {
         }
       }
 
+      sent = true;
       return await _pendingCompleter!.future.timeout(
         timeout,
         onTimeout: () async {
@@ -376,6 +393,9 @@ class WicanBleHttpClient {
           throw TimeoutException('WiCAN BLE request timed out: $method $path');
         },
       );
+    } catch (e) {
+      if (sent && e is! WicanAnswerLostException) throw WicanAnswerLostException('$method $path', e);
+      rethrow;
     } finally {
       _inFlight = false;
       _activeSeq = null;
