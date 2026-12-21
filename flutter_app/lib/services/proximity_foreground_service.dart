@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+import 'package:wican_device_lock/wican_device_lock.dart';
 
 import '../models/vehicle_profile.dart';
 import '../protocol/wican_ble_http.dart';
@@ -33,6 +34,14 @@ NotificationButtonKind? notificationButtonKindFor(String id) => switch (id) {
 
 /// Persisted list of paired cars with the walk-up guard (JSON array).
 const String kStoreVehiclesJson = 'vehicles_json';
+
+/// Unlock from a notification button or Quick Settings tile needs the phone
+/// unlocked (secure lock screen passed), like the iOS unlock intent's
+/// device authentication: someone holding a locked phone near the car must
+/// not be able to open it. Lock and Panic work from the lock screen.
+/// [deviceLocked] null (unknown, plugin missing) counts as locked.
+bool mayRunButtonPress(NotificationButtonKind kind, {required bool? deviceLocked}) =>
+    kind != NotificationButtonKind.unlock || deviceLocked == false;
 
 /// 12 V readings the guard took (voltage interlock) while the app may not be
 /// running: `[{"id": vehicleId, "t": iso8601, "v": volts}]`. The dashboard
@@ -337,7 +346,32 @@ class ProximityBleTaskHandler extends TaskHandler {
   void onNotificationButtonPressed(String id) {
     final kind = notificationButtonKindFor(id);
     if (kind == null) return;
+    if (kind == NotificationButtonKind.unlock) {
+      unawaited(_unlockIfPhoneUnlocked());
+      return;
+    }
+    _runButton(kind);
+  }
 
+  Future<void> _unlockIfPhoneUnlocked() async {
+    final locked = await WicanDeviceLock.isDeviceLocked();
+    if (!mayRunButtonPress(NotificationButtonKind.unlock, deviceLocked: locked)) {
+      // Nothing sent; a pending tap-to-confirm request stays open, so the
+      // same button works once the phone is unlocked.
+      await FlutterForegroundTask.updateService(
+        notificationTitle: 'Unlock your phone first',
+        notificationText: locked == null
+            ? 'Could not check the phone lock. Open the app to unlock the car.'
+            : 'Then tap Unlock again. The car was not unlocked.',
+        notificationButtons: _kButtonsLocked,
+      );
+      _pushStatusToUi(null, 'Unlock refused: phone is locked', null);
+      return;
+    }
+    _runButton(NotificationButtonKind.unlock);
+  }
+
+  void _runButton(NotificationButtonKind kind) {
     final targetId = _router.resolveButtonTarget(kind);
     final v = targetId == null ? null : _router.vehicle(targetId);
     if (v == null || v.bleDeviceId == null) return;

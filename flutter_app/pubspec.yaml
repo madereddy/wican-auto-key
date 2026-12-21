@@ -14,6 +14,8 @@ dependencies:
   # Pinned to final pure BSD-3-Clause release (2.0+ changed license)
   flutter_blue_plus: 1.36.8
   flutter_foreground_task: ^11.0.3
+  wican_device_lock:
+    path: packages/wican_device_lock
   permission_handler: ^13.1.1
   qr_flutter: ^4.1.0
   share_plus: ^13.3.1
