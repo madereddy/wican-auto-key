@@ -108,4 +108,18 @@ void main() {
       expect(trunk.requireLongPress, isTrue);
     });
   });
+
+  test('WiCAN sleep voltage: default, saved, clamped', () {
+    final v = VehicleProfile.defaults().first;
+    expect(v.wicanSleepVolts, VehicleProfile.defaultWicanSleepVolts);
+    final changed = v.copyWith(wicanSleepVolts: 12.4);
+    expect(VehicleProfile.fromJson(changed.toJson()).wicanSleepVolts, 12.4);
+    expect(v.copyWith(wicanSleepVolts: 9.0).wicanSleepVolts, VehicleProfile.minWicanSleepVolts);
+    expect(v.copyWith(wicanSleepVolts: 20).wicanSleepVolts, VehicleProfile.maxWicanSleepVolts);
+    final old = Map<String, dynamic>.from(v.toJson())..remove('wicanSleepVolts');
+    expect(VehicleProfile.fromJson(old).wicanSleepVolts, VehicleProfile.defaultWicanSleepVolts);
+    // Pairing a different WiCAN keeps the setting.
+    expect(changed.copyWith(bleDeviceId: 'NEW').wicanSleepVolts, 12.4);
+  });
 }
+

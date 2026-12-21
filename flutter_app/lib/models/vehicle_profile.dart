@@ -65,6 +65,17 @@ class ProximityConfig {
   /// After an unlock, offer a one-tap "Lock me in" (notification + app).
   final bool lockMeInPrompt;
 
+  /// Scripts the background walk-up guard may run for this car (walk-up
+  /// unlock, welcome lights, Lock me in / walk-away relock, Panic, tiles).
+  /// Never set by the user: `effectiveProximityProfile` fills it in from the
+  /// pack manifest, so a `placeholder` / `unsupported` script is skipped
+  /// without opening a BLE link. `null` (a profile from an older build, or the
+  /// stored profile itself) means "not worked out": the guard runs nothing.
+  final Set<String>? guardScripts;
+
+  /// May the background guard run [script] for this car? Fails closed.
+  bool guardMayRun(String script) => guardScripts?.contains(script) ?? false;
+
   const ProximityConfig({
     this.enabled = false,
     this.unlockRssiDbm = -62,
@@ -82,6 +93,7 @@ class ProximityConfig {
     this.walkAwayLockRssiDbm = -78,
     this.walkAwayRelockWindowSeconds = 180,
     this.lockMeInPrompt = true,
+    this.guardScripts,
   });
 
   ProximityConfig copyWith({
@@ -101,6 +113,7 @@ class ProximityConfig {
     int? walkAwayLockRssiDbm,
     int? walkAwayRelockWindowSeconds,
     bool? lockMeInPrompt,
+    Set<String>? guardScripts,
   }) {
     return ProximityConfig(
       enabled: enabled ?? this.enabled,
@@ -120,6 +133,7 @@ class ProximityConfig {
       walkAwayRelockWindowSeconds:
           walkAwayRelockWindowSeconds ?? this.walkAwayRelockWindowSeconds,
       lockMeInPrompt: lockMeInPrompt ?? this.lockMeInPrompt,
+      guardScripts: guardScripts ?? this.guardScripts,
     );
   }
 
@@ -140,6 +154,7 @@ class ProximityConfig {
         'walkAwayLockRssiDbm': walkAwayLockRssiDbm,
         'walkAwayRelockWindowSeconds': walkAwayRelockWindowSeconds,
         'lockMeInPrompt': lockMeInPrompt,
+        if (guardScripts != null) 'guardScripts': (guardScripts!.toList()..sort()),
       };
 
   factory ProximityConfig.fromJson(Map<String, dynamic>? json) {
@@ -162,6 +177,9 @@ class ProximityConfig {
       walkAwayRelockWindowSeconds:
           (json['walkAwayRelockWindowSeconds'] as num?)?.toInt() ?? 180,
       lockMeInPrompt: (json['lockMeInPrompt'] as bool?) ?? true,
+      guardScripts: json['guardScripts'] is List
+          ? (json['guardScripts'] as List).whereType<String>().toSet()
+          : null,
     );
   }
 }
@@ -246,6 +264,19 @@ class VehicleProfile {
   /// Cached result of the `veh_info` identity check (persisted).
   final PackIdentity packIdentity;
 
+  /// The sleep voltage set on this car's WiCAN (its web UI). Below it the
+  /// WiCAN sleeps and walk-up stops; the 12 V drain tracker counts down to it.
+  /// Only a record of the WiCAN's setting: the app never changes the WiCAN.
+  final double wicanSleepVolts;
+
+  static const double defaultWicanSleepVolts = 12.2;
+  /// WiCAN sleeps below 11.9 V whatever its setting (battery protection).
+  static const double minWicanSleepVolts = 11.9;
+  static const double maxWicanSleepVolts = 13.5;
+
+  static double clampWicanSleepVolts(double v) =>
+      v.isFinite ? v.clamp(minWicanSleepVolts, maxWicanSleepVolts).toDouble() : defaultWicanSleepVolts;
+
   /// Runtime-only telemetry (not persisted)
   double? lastVoltage;
   int? lastRssi;
@@ -265,9 +296,10 @@ class VehicleProfile {
     this.berryPack,
     this.drivewayTestConfirmed = false,
     this.packIdentity = PackIdentity.unknown,
+    double wicanSleepVolts = defaultWicanSleepVolts,
     this.lastVoltage,
     this.lastRssi,
-  });
+  }) : wicanSleepVolts = clampWicanSleepVolts(wicanSleepVolts);
 
   Map<String, VehicleQuickAction> get quickActionCatalog => {
         'lock': const VehicleQuickAction(
@@ -342,6 +374,7 @@ class VehicleProfile {
     bool clearBerryPack = false,
     bool? drivewayTestConfirmed,
     PackIdentity? packIdentity,
+    double? wicanSleepVolts,
     double? lastVoltage,
     int? lastRssi,
   }) {
@@ -368,6 +401,7 @@ class VehicleProfile {
           drivewayTestConfirmed ?? (packChanged ? false : this.drivewayTestConfirmed),
       packIdentity: packIdentity ??
           ((packChanged || deviceChanged) ? PackIdentity.unknown : this.packIdentity),
+      wicanSleepVolts: wicanSleepVolts ?? this.wicanSleepVolts,
       lastVoltage: lastVoltage ?? this.lastVoltage,
       lastRssi: lastRssi ?? this.lastRssi,
     );
@@ -388,6 +422,7 @@ class VehicleProfile {
         'berryPack': berryPack,
         'drivewayTestConfirmed': drivewayTestConfirmed,
         'packIdentity': packIdentity.toJson(),
+        'wicanSleepVolts': wicanSleepVolts,
       };
 
   factory VehicleProfile.fromJson(Map<String, dynamic> json) {
@@ -421,6 +456,9 @@ class VehicleProfile {
           ),
       drivewayTestConfirmed: (json['drivewayTestConfirmed'] as bool?) ?? false,
       packIdentity: PackIdentity.fromJson(json['packIdentity']),
+      wicanSleepVolts: json['wicanSleepVolts'] is num
+          ? (json['wicanSleepVolts'] as num).toDouble()
+          : defaultWicanSleepVolts,
     );
   }
 

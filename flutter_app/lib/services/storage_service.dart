@@ -5,6 +5,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/drive_settings.dart';
 import '../models/telemetry_models.dart';
 import '../models/vehicle_profile.dart';
+import 'battery_drain_tracker.dart';
+import 'bringup/bringup_session.dart';
 
 class StorageService {
   static const String _vehiclesKey = 'wican_vehicles_v1';
@@ -12,6 +14,8 @@ class StorageService {
   static const String _autoDisconnectKey = 'wican_auto_disconnect_v1';
   static const String _unitSystemKey = 'wican_unit_system_v1';
   static const String _driveSettingsKey = 'wican_drive_settings_v1';
+  static const String _bringupKeyPrefix = 'wican_bringup_v1_';
+  static const String _batteryKeyPrefix = 'wican_battery_log_v1_';
 
   Future<List<VehicleProfile>> loadVehicles() async {
     final prefs = await SharedPreferences.getInstance();
@@ -86,5 +90,51 @@ class StorageService {
   Future<void> saveUnitSystem(UnitSystem units) async {
     final current = await loadDriveSettings();
     await saveDriveSettings(current.copyWith(units: units));
+  }
+
+  /// Bring-up wizard progress for one car (per vehicle id and pack).
+  Future<BringupSession> loadBringupSession(String vehicleId, String packId) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('$_bringupKeyPrefix$vehicleId');
+    if (raw == null || raw.isEmpty) return BringupSession(vehicleId: vehicleId, packId: packId);
+    try {
+      return BringupSession.fromJson(jsonDecode(raw), vehicleId: vehicleId, packId: packId);
+    } catch (_) {
+      return BringupSession(vehicleId: vehicleId, packId: packId);
+    }
+  }
+
+  Future<void> saveBringupSession(BringupSession session) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('$_bringupKeyPrefix${session.vehicleId}', jsonEncode(session.toJson()));
+  }
+
+  Future<void> clearBringupSession(String vehicleId) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('$_bringupKeyPrefix$vehicleId');
+  }
+
+  /// [fresh]: re-read from disk first. The Android walk-up guard runs in its
+  /// own isolate, whose cached copy does not see what the app saved since.
+  Future<BatteryLog> loadBatteryLog(String vehicleId, {bool fresh = false}) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (fresh) await prefs.reload();
+    final raw = prefs.getString('$_batteryKeyPrefix$vehicleId');
+    if (raw == null || raw.isEmpty) return const BatteryLog();
+    try {
+      return BatteryLog.fromJson(jsonDecode(raw));
+    } catch (_) {
+      return const BatteryLog();
+    }
+  }
+
+  Future<void> saveBatteryLog(String vehicleId, BatteryLog log) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('$_batteryKeyPrefix$vehicleId', jsonEncode(log.toJson()));
+  }
+
+  Future<void> clearBatteryLog(String vehicleId) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('$_batteryKeyPrefix$vehicleId');
   }
 }

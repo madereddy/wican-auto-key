@@ -1,0 +1,604 @@
+{
+  "busy": {
+    "battery_body": "{\"voltage\": 12.45}",
+    "body": "{\n  \"error\": \"busy: another script is running\"\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_events": [],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_lock",
+    "status": 409
+  },
+  "health_awake": {
+    "battery_body": "{\n  \"voltage\": 12.6\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_health_check\",\n  \"output\": \"veh_health_check: starting read-only DTC scan\\nStored DTCs (Mode 03) raw: 43 00\\nPending DTCs (Mode 07) raw: 47 00\\nveh_health_check: complete\",\n  \"runtime_ms\": 150,\n  \"frames\": 0\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "awake",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "awake",
+      "trunk_open": false
+    },
+    "car_events": [],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_health_check",
+    "status": 200
+  },
+  "horn_asleep": {
+    "battery_body": "{\n  \"voltage\": 12.45\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_horn\",\n  \"output\": \"veh_horn: chirp complete\",\n  \"runtime_ms\": 300,\n  \"frames\": 2\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_events": [
+      "horn"
+    ],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_horn",
+    "status": 200
+  },
+  "info": {
+    "battery_body": "{\n  \"voltage\": 12.45\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_info\",\n  \"output\": \"{\\\"wican_auto_key_pack\\\":\\\"toyota_2015_main_body\\\",\\\"contract\\\":1}\",\n  \"runtime_ms\": 0,\n  \"frames\": 0\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_events": [],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_info",
+    "status": 200
+  },
+  "lights_asleep": {
+    "battery_body": "{\n  \"voltage\": 12.45\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_lights\",\n  \"output\": \"veh_lights: ON\\nveh_lights: OFF\",\n  \"runtime_ms\": 6200,\n  \"frames\": 3\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_events": [
+      "lights_on",
+      "lights_off"
+    ],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_lights",
+    "status": 200
+  },
+  "lock_idling": {
+    "battery_body": "{\n  \"voltage\": 14.1\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_lock\",\n  \"output\": \"veh_lock: sent\",\n  \"runtime_ms\": 250,\n  \"frames\": 2\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "idling",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "unlocked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "idling",
+      "trunk_open": false
+    },
+    "car_events": [
+      "doors_locked"
+    ],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_lock",
+    "status": 200
+  },
+  "lock_unlocked": {
+    "battery_body": "{\n  \"voltage\": 12.6\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_lock\",\n  \"output\": \"veh_lock: sent\",\n  \"runtime_ms\": 250,\n  \"frames\": 2\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "awake",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "unlocked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "awake",
+      "trunk_open": false
+    },
+    "car_events": [
+      "doors_locked"
+    ],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_lock",
+    "status": 200
+  },
+  "not_installed": {
+    "battery_body": "{\n  \"voltage\": 12.45\n}",
+    "body": "{\n  \"error\": \"Script 'veh_does_not_exist' not installed\"\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_events": [],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_does_not_exist",
+    "status": 404
+  },
+  "panic_asleep": {
+    "battery_body": "{\n  \"voltage\": 12.45\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_panic\",\n  \"output\": \"veh_panic: ACTIVE\\nveh_panic: complete\",\n  \"runtime_ms\": 4000,\n  \"frames\": 22\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_events": [
+      "lights_on",
+      "horn",
+      "lights_off",
+      "lights_on",
+      "horn",
+      "lights_off",
+      "lights_on",
+      "horn",
+      "lights_off",
+      "lights_on",
+      "horn",
+      "lights_off",
+      "lights_on",
+      "horn",
+      "lights_off"
+    ],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_panic",
+    "status": 200
+  },
+  "pilot_info": {
+    "battery_body": "{\n  \"voltage\": 12.45\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_info\",\n  \"output\": \"{\\\"wican_auto_key_pack\\\":\\\"honda_2025_cgw\\\",\\\"contract\\\":1}\",\n  \"runtime_ms\": 0,\n  \"frames\": 0\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_events": [],
+    "pack": "honda_2025_cgw",
+    "script": "veh_info",
+    "status": 200
+  },
+  "pilot_lock": {
+    "battery_body": "{\n  \"voltage\": 12.6\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_lock\",\n  \"output\": \"veh_lock: placeholder \\u2014 configure verified frames for honda_2025_cgw\",\n  \"runtime_ms\": 0,\n  \"frames\": 0\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "unlocked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "awake",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "unlocked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "awake",
+      "trunk_open": false
+    },
+    "car_events": [],
+    "pack": "honda_2025_cgw",
+    "script": "veh_lock",
+    "status": 200
+  },
+  "pilot_unlock_safe_idling": {
+    "battery_body": "{\n  \"voltage\": 14.1\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock_safe\",\n  \"output\": \"veh_unlock_safe: placeholder \\u2014 configure verified frames for honda_2025_cgw\",\n  \"runtime_ms\": 0,\n  \"frames\": 0\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "idling",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "idling",
+      "trunk_open": false
+    },
+    "car_events": [],
+    "pack": "honda_2025_cgw",
+    "script": "veh_unlock_safe",
+    "status": 200
+  },
+  "script_error": {
+    "battery_body": "{\n  \"voltage\": 12.45\n}",
+    "body": "{\n  \"ok\": false,\n  \"name\": \"veh_lock\",\n  \"output\": \"\",\n  \"error\": \"syntax_error: string:2: 'can_rx' undeclared (first use in this function)\"\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_events": [
+      "script_error"
+    ],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_lock",
+    "status": 200
+  },
+  "trunk_awake": {
+    "battery_body": "{\n  \"voltage\": 12.6\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_trunk\",\n  \"output\": \"OBD RPM: 0\\nOBD Speed: 0 km/h\\n0x758 [trunk_1] POSITIVE: 58 02 70 11\\n0x758 [trunk_2] POSITIVE: 58 02 70 11\\nveh_trunk: sent\",\n  \"runtime_ms\": 950,\n  \"frames\": 2\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "awake",
+      "trunk_open": true
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "awake",
+      "trunk_open": false
+    },
+    "car_events": [
+      "trunk_opened"
+    ],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_trunk",
+    "status": 200
+  },
+  "trunk_body_refuses": {
+    "battery_body": "{\n  \"voltage\": 12.6\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_trunk\",\n  \"output\": \"OBD RPM: 0\\nOBD Speed: 0 km/h\\n0x758 [trunk_1] NEGATIVE: 58 03 7F 30 22\\n0x758 [trunk_2] NEGATIVE: 58 03 7F 30 22\\nveh_trunk: sent\",\n  \"runtime_ms\": 950,\n  \"frames\": 2\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "awake",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "awake",
+      "trunk_open": false
+    },
+    "car_events": [
+      "body_refused",
+      "body_refused"
+    ],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_trunk",
+    "status": 200
+  },
+  "trunk_idling": {
+    "battery_body": "{\n  \"voltage\": 14.1\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_trunk\",\n  \"output\": \"BLOCKED: engine running (RPM=750)\",\n  \"runtime_ms\": 0,\n  \"frames\": 0\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "idling",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "idling",
+      "trunk_open": false
+    },
+    "car_events": [],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_trunk",
+    "status": 200
+  },
+  "unlock_awake": {
+    "battery_body": "{\n  \"voltage\": 12.6\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock\",\n  \"output\": \"veh_unlock: all doors sent\",\n  \"runtime_ms\": 250,\n  \"frames\": 2\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "unlocked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "awake",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "awake",
+      "trunk_open": false
+    },
+    "car_events": [
+      "doors_unlocked"
+    ],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_unlock",
+    "status": 200
+  },
+  "unlock_idling": {
+    "battery_body": "{\n  \"voltage\": 14.1\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock\",\n  \"output\": \"veh_unlock: all doors sent\",\n  \"runtime_ms\": 250,\n  \"frames\": 2\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "unlocked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "idling",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "idling",
+      "trunk_open": false
+    },
+    "car_events": [
+      "doors_unlocked"
+    ],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_unlock",
+    "status": 200
+  },
+  "unlock_safe_asleep": {
+    "battery_body": "{\n  \"voltage\": 12.45\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock_safe\",\n  \"output\": \"OBD RPM: no reply (ECM asleep / ignition OFF)\\nOBD Speed: no reply (ECM asleep / ignition OFF)\\n0x758 [lights_wake] POSITIVE: 58 02 70 11\\n0x758 [lights_on] POSITIVE: 58 02 70 11\\n0x758 [unlock_1] POSITIVE: 58 02 70 11\\n0x758 [unlock_2] POSITIVE: 58 02 70 11\\nveh_unlock_safe: welcome lights + unlock complete\\n0x758 [lights_off] POSITIVE: 58 02 70 11\",\n  \"runtime_ms\": 8350,\n  \"frames\": 5\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "unlocked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_events": [
+      "lights_on",
+      "doors_unlocked",
+      "lights_off"
+    ],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_unlock_safe",
+    "status": 200
+  },
+  "unlock_safe_awake": {
+    "battery_body": "{\n  \"voltage\": 12.6\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock_safe\",\n  \"output\": \"OBD RPM: 0\\nOBD Speed: 0 km/h\\n0x758 [lights_wake] POSITIVE: 58 02 70 11\\n0x758 [lights_on] POSITIVE: 58 02 70 11\\n0x758 [unlock_1] POSITIVE: 58 02 70 11\\n0x758 [unlock_2] POSITIVE: 58 02 70 11\\nveh_unlock_safe: welcome lights + unlock complete\\n0x758 [lights_off] POSITIVE: 58 02 70 11\",\n  \"runtime_ms\": 6350,\n  \"frames\": 5\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "unlocked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "awake",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "awake",
+      "trunk_open": false
+    },
+    "car_events": [
+      "lights_on",
+      "doors_unlocked",
+      "lights_off"
+    ],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_unlock_safe",
+    "status": 200
+  },
+  "unlock_safe_body_refuses": {
+    "battery_body": "{\n  \"voltage\": 12.45\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock_safe\",\n  \"output\": \"OBD RPM: no reply (ECM asleep / ignition OFF)\\nOBD Speed: no reply (ECM asleep / ignition OFF)\\n0x758 [lights_wake] NEGATIVE: 58 03 7F 30 22\\n0x758 [lights_on] NEGATIVE: 58 03 7F 30 22\\n0x758 [unlock_1] NEGATIVE: 58 03 7F 30 22\\n0x758 [unlock_2] NEGATIVE: 58 03 7F 30 22\\nveh_unlock_safe: welcome lights + unlock complete\\n0x758 [lights_off] NEGATIVE: 58 03 7F 30 22\",\n  \"runtime_ms\": 8350,\n  \"frames\": 5\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_events": [
+      "body_refused",
+      "body_refused",
+      "body_refused",
+      "body_refused",
+      "body_refused"
+    ],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_unlock_safe",
+    "status": 200
+  },
+  "unlock_safe_idling": {
+    "battery_body": "{\n  \"voltage\": 14.1\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock_safe\",\n  \"output\": \"BLOCKED: engine running (RPM=750)\",\n  \"runtime_ms\": 0,\n  \"frames\": 0\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "idling",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "idling",
+      "trunk_open": false
+    },
+    "car_events": [],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_unlock_safe",
+    "status": 200
+  },
+  "unlock_safe_moving": {
+    "battery_body": "{\n  \"voltage\": 14.2\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock_safe\",\n  \"output\": \"BLOCKED: engine running (RPM=1800)\",\n  \"runtime_ms\": 0,\n  \"frames\": 0\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "moving",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "moving",
+      "trunk_open": false
+    },
+    "car_events": [],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_unlock_safe",
+    "status": 200
+  }
+}

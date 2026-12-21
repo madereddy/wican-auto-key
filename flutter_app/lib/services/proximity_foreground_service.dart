@@ -4,19 +4,129 @@ import 'dart:convert';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+import 'package:wican_device_lock/wican_device_lock.dart';
 
 import '../models/vehicle_profile.dart';
 import '../protocol/wican_ble_http.dart';
 import 'multi_vehicle_proximity_router.dart';
 import 'proximity_engine.dart';
 import 'walk_away_relock.dart';
+import 'background_battery_warning.dart';
+import 'battery_drain_tracker.dart';
+import 'script_run_result.dart';
+import 'storage_service.dart';
 
 const String kNotifBtnUnlock = 'btn_quick_unlock';
 const String kNotifBtnLockMeIn = 'btn_lock_me_in';
 const String kNotifBtnPanic = 'btn_panic';
 
+/// Quick Settings tiles (android/.../tiles/CarActionTileService.kt) press the
+/// guard's buttons with these ids; same car rules as the notification buttons.
+const String kTileBtnLock = 'tile_lock';
+const String kTileBtnUnlock = 'tile_unlock';
+const String kTileBtnPanic = 'tile_panic';
+
+/// Which button a notification action / Quick Settings tile id means.
+NotificationButtonKind? notificationButtonKindFor(String id) => switch (id) {
+      kNotifBtnPanic || kTileBtnPanic => NotificationButtonKind.panic,
+      kNotifBtnLockMeIn || kTileBtnLock => NotificationButtonKind.lockMeIn,
+      kNotifBtnUnlock || kTileBtnUnlock => NotificationButtonKind.unlock,
+      _ => null,
+    };
+
 /// Persisted list of paired cars with the walk-up guard (JSON array).
 const String kStoreVehiclesJson = 'vehicles_json';
+
+/// Unlock from a notification button or Quick Settings tile needs the phone
+/// unlocked (secure lock screen passed), like the iOS unlock intent's
+/// device authentication: someone holding a locked phone near the car must
+/// not be able to open it. Lock and Panic work from the lock screen.
+/// [deviceLocked] null (unknown, plugin missing) counts as locked.
+bool mayRunButtonPress(NotificationButtonKind kind, {required bool? deviceLocked}) =>
+    kind != NotificationButtonKind.unlock || deviceLocked == false;
+
+/// What the guard shows when it skips [script] for [vehicle] because the app
+/// did not list it in `proximity.guardScripts` (a placeholder / unsupported
+/// script, or settings from an older build). Nothing is sent: no BLE link.
+/// `notify` is false for an automatic walk-up action nobody is waiting on.
+({String title, String text, bool notify, String status}) guardSkipNotice(
+  VehicleProfile vehicle,
+  String script, {
+  bool isRelock = false,
+  bool pressed = false,
+}) {
+  final name = vehicle.name;
+  if (vehicle.proximity.guardScripts == null) {
+    return (
+      title: 'Open WiCAN Auto-Key once',
+      text: '$name\'s settings need refreshing. $script was not sent.',
+      notify: true,
+      status: 'Skipped $script: open the app once to refresh car settings',
+    );
+  }
+  final status = 'Skipped $script: not available on this car (nothing sent)';
+  if (isRelock) {
+    return (
+      title: '$name may still be UNLOCKED',
+      text: 'This car cannot be locked from the app yet. Lock it with the key.',
+      notify: true,
+      status: status,
+    );
+  }
+  final what = switch (script) {
+    'veh_panic' => 'Panic',
+    'veh_lock' => 'Lock',
+    _ => script,
+  };
+  return (
+    title: '$what is not available on $name',
+    text: script == 'veh_panic'
+        ? 'Nothing was sent. In an emergency use your phone\'s Emergency SOS.'
+        : 'Its script does nothing on this car yet. Nothing was sent.',
+    notify: pressed,
+    status: status,
+  );
+}
+
+/// 12 V readings the guard took (voltage interlock) while the app may not be
+/// running: `[{"id": vehicleId, "t": iso8601, "v": volts}]`. The dashboard
+/// moves them into each car's battery log ([takeBufferedBatteryReadings]).
+const String kStoreBatteryReadings = 'battery_readings_json';
+const int kMaxBufferedBatteryReadings = 200;
+
+/// Parses [kStoreBatteryReadings]; junk entries are skipped.
+List<({String vehicleId, VoltageSample sample})> parseBufferedBatteryReadings(String? raw) {
+  if (raw == null || raw.isEmpty) return const [];
+  try {
+    final list = jsonDecode(raw);
+    if (list is! List) return const [];
+    final out = <({String vehicleId, VoltageSample sample})>[];
+    for (final e in list) {
+      if (e is! Map || e['id'] is! String) continue;
+      final s = VoltageSample.fromJson({'t': e['t'], 'v': e['v'], 's': VoltageSource.walkUp.name});
+      if (s != null) out.add((vehicleId: e['id'] as String, sample: s));
+    }
+    return out;
+  } catch (_) {
+    return const [];
+  }
+}
+
+/// [raw] with one more reading, keeping the newest [kMaxBufferedBatteryReadings].
+String appendBufferedBatteryReading(String? raw, String vehicleId, DateTime at, double volts) {
+  List<dynamic> list;
+  try {
+    final d = raw == null || raw.isEmpty ? const [] : jsonDecode(raw);
+    list = d is List ? List<dynamic>.of(d) : <dynamic>[];
+  } catch (_) {
+    list = <dynamic>[];
+  }
+  list.add({'id': vehicleId, 't': at.toUtc().toIso8601String(), 'v': volts});
+  if (list.length > kMaxBufferedBatteryReadings) {
+    list = list.sublist(list.length - kMaxBufferedBatteryReadings);
+  }
+  return jsonEncode(list);
+}
 
 /// Legacy single-vehicle key; read once as a fallback, then removed.
 const String kStoreLegacyVehicleJson = 'active_vehicle_json';
@@ -106,6 +216,14 @@ class ProximityServiceController {
       callback: startProximityCallback,
     );
     return result is ServiceRequestSuccess;
+  }
+
+  /// Takes (and clears) the 12 V readings the guard buffered.
+  static Future<List<({String vehicleId, VoltageSample sample})>> takeBufferedBatteryReadings() async {
+    final raw = await FlutterForegroundTask.getData<String>(key: kStoreBatteryReadings);
+    if (raw == null) return const [];
+    await FlutterForegroundTask.removeData(key: kStoreBatteryReadings);
+    return parseBufferedBatteryReadings(raw);
   }
 
   static Future<void> stop() async {
@@ -271,32 +389,48 @@ class ProximityBleTaskHandler extends TaskHandler {
 
   @override
   void onNotificationButtonPressed(String id) {
-    final NotificationButtonKind? kind;
-    if (id == kNotifBtnPanic) {
-      kind = NotificationButtonKind.panic;
-    } else if (id == kNotifBtnLockMeIn) {
-      kind = NotificationButtonKind.lockMeIn;
-    } else if (id == kNotifBtnUnlock) {
-      kind = NotificationButtonKind.unlock;
-    } else {
-      kind = null;
-    }
+    final kind = notificationButtonKindFor(id);
     if (kind == null) return;
+    if (kind == NotificationButtonKind.unlock) {
+      unawaited(_unlockIfPhoneUnlocked());
+      return;
+    }
+    _runButton(kind);
+  }
 
+  Future<void> _unlockIfPhoneUnlocked() async {
+    final locked = await WicanDeviceLock.isDeviceLocked();
+    if (!mayRunButtonPress(NotificationButtonKind.unlock, deviceLocked: locked)) {
+      // Nothing sent; a pending tap-to-confirm request stays open, so the
+      // same button works once the phone is unlocked.
+      await FlutterForegroundTask.updateService(
+        notificationTitle: 'Unlock your phone first',
+        notificationText: locked == null
+            ? 'Could not check the phone lock. Open the app to unlock the car.'
+            : 'Then tap Unlock again. The car was not unlocked.',
+        notificationButtons: _kButtonsLocked,
+      );
+      _pushStatusToUi(null, 'Unlock refused: phone is locked', null);
+      return;
+    }
+    _runButton(NotificationButtonKind.unlock);
+  }
+
+  void _runButton(NotificationButtonKind kind) {
     final targetId = _router.resolveButtonTarget(kind);
     final v = targetId == null ? null : _router.vehicle(targetId);
     if (v == null || v.bleDeviceId == null) return;
 
     switch (kind) {
       case NotificationButtonKind.panic:
-        _enqueueScript(v, 'veh_panic', checkVoltage: false);
+        _enqueueScript(v, 'veh_panic', checkVoltage: false, pressed: true);
         break;
       case NotificationButtonKind.lockMeIn:
-        _enqueueScript(v, 'veh_lock', checkVoltage: false);
+        _enqueueScript(v, 'veh_lock', checkVoltage: false, pressed: true);
         break;
       case NotificationButtonKind.unlock:
         _router.onManualUnlockPressed(v.id);
-        _enqueueScript(v, v.proximity.unlockScriptName, checkVoltage: false);
+        _enqueueScript(v, v.proximity.unlockScriptName, checkVoltage: false, pressed: true);
         break;
     }
   }
@@ -438,7 +572,22 @@ class ProximityBleTaskHandler extends TaskHandler {
     String scriptName, {
     required bool checkVoltage,
     bool isRelock = false,
+    bool pressed = false,
   }) {
+    if (!vehicle.proximity.guardMayRun(scriptName)) {
+      // A placeholder / unsupported script does nothing: don't open a link
+      // (it would take WiCAN off Wi-Fi) or report it as sent.
+      final n = guardSkipNotice(vehicle, scriptName, isRelock: isRelock, pressed: pressed);
+      _pushStatusToUi(vehicle.id, n.status, null);
+      if (n.notify) {
+        unawaited(FlutterForegroundTask.updateService(
+          notificationTitle: n.title,
+          notificationText: n.text,
+          notificationButtons: isRelock ? _kButtonsUnlocked : null,
+        ));
+      }
+      return;
+    }
     _scriptsInFlight += 1;
     _scriptChain = _scriptChain.then((_) async {
       try {
@@ -447,6 +596,7 @@ class ProximityBleTaskHandler extends TaskHandler {
           scriptName,
           checkVoltage: checkVoltage,
           isRelock: isRelock,
+          pressed: pressed,
         );
       } finally {
         _scriptsInFlight -= 1;
@@ -455,11 +605,51 @@ class ProximityBleTaskHandler extends TaskHandler {
     });
   }
 
+  /// Posts the low-12 V notification for [vehicle] when its log (stored +
+  /// buffered, including the reading just taken) calls for one.
+  Future<void> _batteryWarnChain = Future<void>.value();
+
+  // One at a time: two cars' checks must not overwrite each other's memo.
+  Future<void> _warnIfBatteryLow(VehicleProfile vehicle) =>
+      _batteryWarnChain = _batteryWarnChain.then((_) => _checkBatteryAndWarn(vehicle));
+
+  Future<void> _checkBatteryAndWarn(VehicleProfile vehicle) async {
+    try {
+      final now = DateTime.now();
+      final stored = await StorageService().loadBatteryLog(vehicle.id, fresh: true);
+      final buffered =
+          parseBufferedBatteryReadings(await FlutterForegroundTask.getData<String>(key: kStoreBatteryReadings));
+      final log = guardBatteryLog(stored, vehicle.id, buffered, now);
+      final report = analyzeBattery(log, now, t: BatteryThresholds(wicanSleep: vehicle.wicanSleepVolts));
+      final memos = parseBatteryWarnMemos(await FlutterForegroundTask.getData<String>(key: kStoreBatteryWarned));
+      final d = decideBackgroundBatteryWarning(vehicle, report, memos[vehicle.id], now);
+      final notice = d.notice;
+      if (notice != null) {
+        final posted = await WicanAlerts.showBatteryWarning(
+            id: batteryNotificationId(vehicle.id), title: notice.title, text: notice.text);
+        // Not posted (notifications off): don't remember it, try next walk-up.
+        if (posted != true) return;
+        _pushStatusToUi(vehicle.id, notice.title, null);
+      }
+      if (d.memo == null) {
+        memos.remove(vehicle.id);
+      } else {
+        memos[vehicle.id] = d.memo!;
+      }
+      await FlutterForegroundTask.saveData(key: kStoreBatteryWarned, value: encodeBatteryWarnMemos(memos));
+    } catch (_) {
+      // A warning is a courtesy: never let it disturb the walk-up guard.
+    }
+  }
+
   Future<void> _executeScriptImmediate(
     VehicleProfile vehicle,
     String scriptName, {
     required bool checkVoltage,
     bool isRelock = false,
+    // A notification button or Quick Settings tile: the user is looking at
+    // the notification for the answer, so a failure must show there too.
+    bool pressed = false,
   }) async {
     final client = WicanBleHttpClient();
     var reachedCar = false;
@@ -469,10 +659,24 @@ class ProximityBleTaskHandler extends TaskHandler {
 
       if (checkVoltage) {
         final vbat = await client.readBatteryVoltage();
-        if (vbat != null && vbat >= vehicle.proximity.runningVoltageCutoff) {
+        if (vbat != null) {
+          // The walk-up moment is the best resting reading there is (parked
+          // for hours): keep it for the 12 V drain tracker.
+          try {
+            final raw = await FlutterForegroundTask.getData<String>(key: kStoreBatteryReadings);
+            await FlutterForegroundTask.saveData(
+              key: kStoreBatteryReadings,
+              value: appendBufferedBatteryReading(raw, vehicle.id, DateTime.now(), vbat),
+            );
+          } catch (_) {}
+          // The app may be closed: warn here if this reading shows a low or
+          // draining battery. Not awaited, so the unlock is never delayed.
+          unawaited(_warnIfBatteryLow(vehicle));
+        }
+        if (voltageBlocksRun(vbat, vehicle.proximity.runningVoltageCutoff)) {
           _pushStatusToUi(
             vehicle.id,
-            'Blocked $scriptName: engine running (${vbat.toStringAsFixed(1)} V)',
+            'Blocked $scriptName: engine running (${vbat!.toStringAsFixed(1)} V)',
             null,
           );
           return;
@@ -481,22 +685,37 @@ class ProximityBleTaskHandler extends TaskHandler {
 
       final res = await client.runBerryScript(scriptName);
       reachedCar = true;
-      final ok = res.isOk;
+      // HTTP 200 also when the script declined (BLOCKED: engine running /
+      // moving): the log decides, never the status code alone.
+      final run = ScriptRunResult.fromResponse(res.statusCode, res.bodyText);
+      final ok = run.done;
       final summary = ok
           ? (isRelock
               ? 'Walk-away lock sent (${res.latency.inMilliseconds} ms)'
               : 'Auto-ran $scriptName (${res.latency.inMilliseconds} ms)')
-          : '$scriptName HTTP ${res.statusCode}';
+          : run.summary(scriptName);
 
       final cfg = vehicle.proximity;
-      if (ok && WalkAwayRelockGuard.isLockScript(scriptName)) {
+      final locked = lockStateAfterRun(
+        isLockScript: WalkAwayRelockGuard.isLockScript(scriptName),
+        isUnlockScript: WalkAwayRelockGuard.isUnlockScript(scriptName, cfg),
+        result: run,
+      );
+      if (locked == true) {
         await _onLockStateCommanded(vehicle.id, locked: true);
         await FlutterForegroundTask.updateService(
           notificationTitle: '${vehicle.name} locked',
           notificationText: summary,
         );
-      } else if (ok && WalkAwayRelockGuard.isUnlockScript(scriptName, cfg)) {
+      } else if (locked == false) {
         await _onLockStateCommanded(vehicle.id, locked: false);
+        if (!ok) {
+          await FlutterForegroundTask.updateService(
+            notificationTitle: 'Auto-Key • ${vehicle.name}',
+            notificationText: summary,
+            notificationButtons: _kButtonsUnlocked,
+          );
+        }
       } else if (isRelock) {
         await FlutterForegroundTask.updateService(
           notificationTitle: '${vehicle.name} may still be UNLOCKED',
@@ -516,6 +735,8 @@ class ProximityBleTaskHandler extends TaskHandler {
         'script': scriptName,
         'ok': ok,
         'summary': summary,
+        // What was recorded, mirrored by the dashboard: never re-derived there.
+        'lockState': locked == null ? null : (locked ? 'locked' : 'unlocked'),
       });
     } catch (e) {
       _pushStatusToUi(vehicle.id, 'Trigger $scriptName failed: $e', null);
@@ -527,6 +748,11 @@ class ProximityBleTaskHandler extends TaskHandler {
           notificationTitle: '${vehicle.name} may still be UNLOCKED',
           notificationText: 'Walk-away lock could not reach the car. Lock it when back in range.',
           notificationButtons: _kButtonsUnlocked,
+        );
+      } else if (pressed && !reachedCar) {
+        await FlutterForegroundTask.updateService(
+          notificationTitle: 'Could not reach ${vehicle.name}',
+          notificationText: '$scriptName was not sent. Move closer and try again.',
         );
       }
     } finally {

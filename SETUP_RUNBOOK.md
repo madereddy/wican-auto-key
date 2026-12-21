@@ -46,6 +46,9 @@ python3 tools/provision_wican.py \
 
 ## Step 4: Driveway Verification & OEM Alarm Check (5 min)
 With the vehicle parked, parking brake set, and driver's window rolled down:
+
+> **Easiest:** open **Home → Adapter → Bring-Up Checklist** in the app. It runs these checks (and the pack README's probes) in order, reads each result, locks anything that can move the car once a safety check fails, and gives you one report to paste into an issue or chat. 2023–2025 Honda/Pilot owners: the checklist is read-only and ends with the i-HDS capture (`python3 tools/parse_hds_log.py capture.log`).
+
 1. **Disconnect your laptop from WiCAN's Wi-Fi AP** so BLE starts advertising (`FFF0`).
 2. Add your vehicle from **Vehicles → Add from Vehicle Presets** (or custom), pair using your private 6-digit BLE PIN, and check off the security checklist.
 3. Verify **Lock**, **Unlock**, **Lights**, and **Hold Trunk** (confirm `veh_trunk` blocks while idling in Park).

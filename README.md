@@ -16,7 +16,9 @@ Includes starter vehicle templates for both **2015-era** and **2025-era** vehicl
 - **Away-Cooldown Hysteresis (90 s default):** Auto-unlock only arms after the phone has been out of range (`<= -86 dBm` or unseen) for at least 90 seconds.
 - **Welcome Lights & Driver-Door-Only Ready:** `veh_unlock_safe.be` turns on exterior headlights and supports optional 2-stage approach lighting (`-74 dBm` lights -> `-62 dBm` unlock) plus driver-door-only frames.
 - **Defense-in-Depth Moving/Running Interlocks:** Phone checks 12V battery voltage (`>= 13.4 V` blocks unlock) AND WiCAN PRO Berry scripts check OBD-II RPM (`01 0C`) and Speed (`01 0D`) directly on the bus before actuating.
-- **Two Trust Modes + Emergency Panic:** Switch between silent **Hands-Free Mode** and lock-screen **Tap-to-Confirm Mode**, with a quick **Panic** control (`veh_panic.be`) in the app and notification shade.
+- **Two Trust Modes + Emergency Panic:** Switch between silent **Hands-Free Mode** and lock-screen **Tap-to-Confirm Mode**, with a quick **Panic** control (`veh_panic.be`) in the app and notification shade. The notification's **Unlock** asks you to unlock your phone first (Lock me in and Panic work from the lock screen).
+- **12V drain tracker:** walk-up keeps the WiCAN awake while parked, so the app logs every 12 V reading it gets and shows the resting voltage, how fast it falls while parked, and roughly how many days until the WiCAN sleeps (tap the 12V card). It warns before the battery gets low.
+- **Android Quick Settings tiles:** add *Lock car*, *Unlock car* and *Car panic* to the quick settings panel (edit the panel, drag them in). They work while the walk-up guard is on and pick the car the same way as the notification buttons. *Unlock car* asks you to unlock the phone first, and *Car panic* needs a second tap.
 - **Encrypted Bonded BLE (`LE Secure Connections`):** Uses WiCAN PRO's `sc_only` bonding and disconnects ~250 ms after each command to return the radio to Wi-Fi/advertising.
 
 ### 2. Live Driving Cockpit & OBD-II Sensors
@@ -54,6 +56,7 @@ All vehicle-specific CAN/UDS logic lives on the WiCAN PRO. Every platform templa
    python3 tools/mock_wican_server.py --port 18080 --token demo123 &
    python3 tools/provision_wican.py --host http://127.0.0.1:18080 --token demo123 --vehicle toyota_2015_main_body --backup --deploy-scripts --verify
    ```
+   Add `--sim-car toyota_2015_main_body` (after `tools/berry_sim/build_berry.sh` once) and uploaded scripts really run, against a simulated car: `curl -X POST localhost:18080/sim/state -H 'Authorization: Bearer demo123' -d '{"power":"idling"}'`, run `veh_unlock_safe`, and `GET /sim/state` shows the doors stayed locked. `python3 tools/test_sim_car.py` runs the end-to-end suite.
 3. **Provision Your WiCAN PRO & Calibrate in the Driveway:** Follow [`SETUP_RUNBOOK.md`](SETUP_RUNBOOK.md) and [`SAFETY_AND_CALIBRATION.md`](SAFETY_AND_CALIBRATION.md).
 4. **iPhone (iOS) Build & Home Assistant Setup:** See [`IOS_SETUP.md`](IOS_SETUP.md) and [`home_assistant/README.md`](home_assistant/README.md).
 

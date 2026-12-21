@@ -13,6 +13,15 @@ import string
 # The including script must `import string` BEFORE this region.
 # uds() reply format is normalised (spaces/colons/newlines removed, upper-case)
 # so a header, missing spaces or an NRC can never be mistaken for "no reply".
+#
+# Two entry points:
+#   is_safe_to_actuate()               11-bit OBD only (0x7E0 -> 0x7E8). ~2 s worst case.
+#   is_safe_to_actuate_dual(tx, rx)    11-bit AND 29-bit OBD (e.g. 0x18DA10F1 ->
+#                                      0x18DAF110). ~4 s worst case. For cars that
+#                                      may answer OBD only on 29-bit ids (2023+
+#                                      Honda): "no answer" on one addressing must
+#                                      not hide a running engine on the other.
+# Both block on any running / moving / unreadable / negative reading.
 
 def compact_hex(s)
   var out = ''
@@ -27,11 +36,11 @@ def compact_hex(s)
   return string.toupper(out)
 end
 
+# Judges one uds()/uds_ext() reply (call right after the request: reads uds_nrc).
 # Returns nil  -> no reply at all (ECM asleep / ignition OFF)
 #         -1   -> reply present but unreadable / negative  (caller BLOCKS)
 #         >= 0 -> raw PID data bytes as an integer
-def obd_pid_value(request, positive_prefix, nbytes)
-  var raw = uds(0x7E0, 0x7E8, request)
+def obd_parse_pid(raw, request, positive_prefix, nbytes)
   if raw == nil
     # uds() returns nil for BOTH "no answer" and a negative response.
     # uds_nrc < 0: no answer (ECM asleep = parked). uds_nrc >= 0: the ECM is
@@ -64,10 +73,22 @@ def obd_pid_value(request, positive_prefix, nbytes)
   return v
 end
 
-def is_safe_to_actuate()
-  var rpm_raw = obd_pid_value('01 0C', '410C', 2)
+# 11-bit OBD request to the engine computer (0x7E0 -> 0x7E8).
+def obd_pid_value(request, positive_prefix, nbytes)
+  var raw = uds(0x7E0, 0x7E8, request)
+  return obd_parse_pid(raw, request, positive_prefix, nbytes)
+end
+
+# 29-bit OBD request to the engine computer (e.g. 0x18DA10F1 -> 0x18DAF110).
+def obd_pid_value_29(tx, rx, request, positive_prefix, nbytes)
+  var raw = uds_ext(tx, rx, request)
+  return obd_parse_pid(raw, request + ' (29-bit)', positive_prefix, nbytes)
+end
+
+# Logs one reading and says whether it allows actuation.
+def obd_rpm_ok(label, rpm_raw)
   if rpm_raw == nil
-    log('OBD RPM: no reply (ECM asleep / ignition OFF)')
+    log(label + ': no reply (ECM asleep / ignition OFF)')
   elif rpm_raw < 0
     log('BLOCKED: RPM reply unreadable — failing closed')
     return false
@@ -75,12 +96,14 @@ def is_safe_to_actuate()
     log('BLOCKED: engine running (RPM=' + str(rpm_raw / 4) + ')')
     return false
   else
-    log('OBD RPM: 0')
+    log(label + ': 0')
   end
+  return true
+end
 
-  var spd = obd_pid_value('01 0D', '410D', 1)
+def obd_speed_ok(label, spd)
   if spd == nil
-    log('OBD Speed: no reply (ECM asleep / ignition OFF)')
+    log(label + ': no reply (ECM asleep / ignition OFF)')
   elif spd < 0
     log('BLOCKED: speed reply unreadable — failing closed')
     return false
@@ -88,10 +111,29 @@ def is_safe_to_actuate()
     log('BLOCKED: vehicle moving (' + str(spd) + ' km/h)')
     return false
   else
-    log('OBD Speed: 0 km/h')
+    log(label + ': 0 km/h')
   end
-
   return true
+end
+
+def is_safe_to_actuate()
+  if !obd_rpm_ok('OBD RPM', obd_pid_value('01 0C', '410C', 2))
+    return false
+  end
+  return obd_speed_ok('OBD Speed', obd_pid_value('01 0D', '410D', 1))
+end
+
+def is_safe_to_actuate_dual(tx29, rx29)
+  if !obd_rpm_ok('OBD RPM', obd_pid_value('01 0C', '410C', 2))
+    return false
+  end
+  if !obd_rpm_ok('OBD RPM (29-bit)', obd_pid_value_29(tx29, rx29, '01 0C', '410C', 2))
+    return false
+  end
+  if !obd_speed_ok('OBD Speed', obd_pid_value('01 0D', '410D', 1))
+    return false
+  end
+  return obd_speed_ok('OBD Speed (29-bit)', obd_pid_value_29(tx29, rx29, '01 0D', '410D', 1))
 end
 # <<< lib:obd_interlock
 

@@ -10,7 +10,29 @@ Integrates WiCAN PRO v6-equipped vehicles into Home Assistant using two compleme
 2. **Active Vehicle Controls (`packages/wican_auto_key.yaml`):**
    - Exposes **Lock**, **Unlock**, **Dark-Lot Safe Unlock**, **Trunk / Tailgate**, **Welcome Lights**, **Horn Chirp**, **Emergency Panic**, and **DTC Health Scan** directly in Home Assistant via `rest_command` calling WiCAN PRO v6's `POST /api/scripts/run` endpoint.
    - Uses `Authorization: Bearer !secret wican_primary_auth_header` (required on `6.0.0-beta.19+`—create a dedicated App Token under WiCAN Web UI → **All Settings → Web server → App tokens**).
-   - Passes `"async": true` on multi-second scripts (`veh_unlock_safe`, `veh_lights`, `veh_panic`) so Home Assistant never blocks waiting for `sleep_ms(...)` to finish.
+   - `POST /api/scripts/run` is synchronous (it answers when the script ends), so `rest_command` waits up to 15 s, past WiCAN's 10 s script budget.
+   - **Blocked runs are reported, not treated as sent.** WiCAN answers HTTP 200 even when a script declined: the car-side RPM/speed interlock logs `BLOCKED: engine running (RPM=750)`, an inactive script logs `veh_lock: placeholder ...`, and a body ECU that answered with an error logs `NEGATIVE`. Every button goes through `script.wican_<car>_run_checked`, which reads the log the same way the phone app does and:
+     - shows a persistent notification (*"Primary vehicle: Trunk blocked — The car-side safety check stopped it: engine running (RPM=750). Nothing was sent."*), cleared by the next successful command;
+     - fires the event `wican_auto_key_script_result` with `vehicle`, `script`, `kind` (`done` / `blocked` / `refused` / `failed`), `reason` and `status` for your own automations;
+     - returns the same result to a caller that asks for a response (`response_variable:`).
+   - Needs Home Assistant **2024.1 or newer** (service responses from `rest_command`).
+
+   Push a blocked run to your phone:
+   ```yaml
+   automation:
+     - alias: "WiCAN: tell my phone when a car command did not go through"
+       trigger:
+         - platform: event
+           event_type: wican_auto_key_script_result
+       condition:
+         - condition: template
+           value_template: "{{ trigger.event.data.kind != 'done' }}"
+       action:
+         - service: notify.mobile_app_your_phone
+           data:
+             title: "{{ trigger.event.data.script }} {{ trigger.event.data.kind }}"
+             message: "{{ trigger.event.data.reason }}"
+   ```
 
 ---
 

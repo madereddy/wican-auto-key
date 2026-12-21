@@ -27,7 +27,8 @@
   "interlocked_scripts": [
     "veh_unlock_safe",
     "veh_trunk",
-    "veh_probe_body"
+    "veh_probe_body",
+    "veh_probe_lockstate"
   ],
   "capabilities": {
     "veh_lock": {

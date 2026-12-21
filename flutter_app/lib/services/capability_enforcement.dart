@@ -40,6 +40,30 @@ String identityMismatchMessage(VehicleCapabilities caps, PackIdentity id) =>
 /// * `unverified` -> allowed with an "unverified on this car" hint
 /// * scripts outside the contract (probe scripts) are allowed only on a known,
 ///   non-telemetry-only pack with a matching identity.
+/// Like [gateScript], for the bring-up wizard. A read-only probe that the
+/// pack's bring-up plan names ([readOnlyProbes], e.g. `veh_probe_obd`) may also
+/// run on a telemetry-only pack, but only once `veh_info` has confirmed this
+/// WiCAN carries this pack: the probe name alone proves nothing about what a
+/// different pack's script of the same name would do.
+ScriptGate gateBringupScript(
+  String script,
+  VehicleCapabilities caps,
+  PackIdentity identity, {
+  Set<String> readOnlyProbes = const {},
+}) {
+  if (readOnlyProbes.contains(script) && !caps.isContractScript(script)) {
+    if (caps.isFallback) return gateScript(script, caps, identity);
+    if (identity.state != PackIdentityState.match) {
+      return const ScriptGate(
+        ScriptAccess.blocked,
+        'Run the identity check (veh_info) first: probes only run once this WiCAN is confirmed to carry this car\'s scripts.',
+      );
+    }
+    return const ScriptGate(ScriptAccess.available);
+  }
+  return gateScript(script, caps, identity);
+}
+
 ScriptGate gateScript(String script, VehicleCapabilities caps, PackIdentity identity) {
   final readOnly = kReadOnlyScripts.contains(script);
   if (identity.isMismatch && !readOnly) {
@@ -141,10 +165,31 @@ WalkUpGate walkUpGate(
   }
 }
 
+/// Which scripts may the background guard run for [vehicle]? Nothing unless
+/// walk-up is allowed; then the unlock script plus every one of `veh_lock`,
+/// `veh_panic` and the welcome-lights script that [gateScript] allows. A
+/// `placeholder` / `unsupported` script is left out, so the guard never opens
+/// a link (or claims it sent something) for a script that does nothing.
+Set<String> guardRunnableScripts(
+  VehicleProfile vehicle,
+  VehicleCapabilities caps,
+  PackIdentity identity,
+) {
+  if (!walkUpGate(vehicle, caps, identity).allowed) return const {};
+  final cfg = vehicle.proximity;
+  return {
+    cfg.unlockScriptName,
+    for (final s in {'veh_lock', 'veh_panic', cfg.welcomeLightsScriptName})
+      if (gateScript(s, caps, identity).allowed) s,
+  };
+}
+
 /// The profile to hand to the proximity coordinator: identical to [vehicle]
 /// except `proximity.enabled` is forced off when walk-up is not allowed (the
-/// stored profile keeps the user's intent, so it resumes once confirmed/fixed).
-/// Stage-1 welcome lights are dropped when `veh_lights` cannot run.
+/// stored profile keeps the user's intent, so it resumes once confirmed/fixed),
+/// stage-1 welcome lights are dropped when `veh_lights` cannot run, and
+/// `proximity.guardScripts` lists what the background guard may run
+/// ([guardRunnableScripts]).
 VehicleProfile effectiveProximityProfile(
   VehicleProfile vehicle,
   VehicleCapabilities caps,
@@ -158,7 +203,8 @@ VehicleProfile effectiveProximityProfile(
       !gateScript(cfg.welcomeLightsScriptName, caps, identity).allowed) {
     cfg = cfg.copyWith(stage1WelcomeLights: false);
   }
-  if (identical(cfg, vehicle.proximity)) return vehicle;
+  final guard = cfg.enabled ? guardRunnableScripts(vehicle, caps, identity) : const <String>{};
+  cfg = cfg.copyWith(guardScripts: guard);
   return vehicle.copyWith(proximity: cfg);
 }
 

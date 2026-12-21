@@ -65,6 +65,40 @@
             android:foregroundServiceType="connectedDevice"
             android:exported="false" />
 
+        <!-- Quick Settings tiles: press the walk-up guard's notification buttons
+             (tiles/CarActionTileService.kt). Unlock asks for the phone to be
+             unlocked first; Panic needs two taps. -->
+        <service
+            android:name=".tiles.LockTileService"
+            android:label="Lock car"
+            android:icon="@drawable/ic_tile_lock"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".tiles.UnlockTileService"
+            android:label="Unlock car"
+            android:icon="@drawable/ic_tile_unlock"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".tiles.PanicTileService"
+            android:label="Car panic"
+            android:icon="@drawable/ic_tile_panic"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

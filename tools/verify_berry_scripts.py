@@ -9,8 +9,8 @@ Enforces AGENTS.md invariants for EVERY pack under berry_scripts/:
 3. Balanced Berry blocks (def/if/while/for matched with end).
 4. Estimated WORST-CASE runtime of each script stays safely under WiCAN PRO's
    default 10,000 ms runtime budget (<= 8,500 ms). The estimate counts
-   sleep_ms(), receive timeouts (obd_isotp_rx / can_rx / obd_rx), uds()
-   requests at UDS_TIMEOUT_MS each (the ECM is normally asleep when parked,
+   sleep_ms(), receive timeouts (obd_isotp_rx / can_rx / obd_rx), uds() /
+   uds_ext() requests at UDS_TIMEOUT_MS each (the ECM is normally asleep when parked,
    so every OBD query times out), simple `while i < N` loop multipliers, and
    the cost of calls to helper functions defined in the same script.
 5. CAN transmit allowlist comes from the manifest (`allowed_can_tx_ids`), but a
@@ -18,14 +18,27 @@ Enforces AGENTS.md invariants for EVERY pack under berry_scripts/:
    0x000-0x6FF powertrain/ABS/airbag/steering ids) and every `can_tx(` must use
    a literal id from that list.
    NOTE: a future pack that taps B-CAN directly (ids below 0x700) needs a
-   reviewed change to this linter, not just a manifest edit.
+   reviewed change to this linter, not just a manifest edit. Raw 29-bit
+   can_tx is not allowed at all.
+5b. Diagnostic services (uds( / uds_ext( / obd_request( requests). READ services
+   (01 02 03 06 07 09 0A 19 22 3E) are allowed to any id. Anything else
+   ACTUATES and must (a) be one of 10 (session 01/03 only), 2F, 30, 31, and
+   (b) go to a literal id from the manifest: `allowed_can_tx_ids` for 11-bit
+   uds(, `allowed_uds_ext_ids` for 29-bit uds_ext(. `allowed_uds_ext_ids` may
+   only list physical 0x18DA<target>F1 requests and never a protected module
+   (engine, transmission, shift-by-wire, VSA/ABS, brake booster, EPS, SRS,
+   radar, camera, gateway). Security access (27), writes (2E), resets (11),
+   DTC clears (04/14), communication control (28), DTC setting (85) and
+   download/upload (34-37) are never allowed in pack scripts. A script that
+   actuates through diagnostics counts as transmitting for rules 6 and 7.
 6. Interlocks: `veh_unlock_safe` and `veh_trunk` ALWAYS need the OBD RPM (01 0C) /
    Speed (01 0D) gate + is_safe_to_actuate(), whatever the manifest says. The
    only exemption is a script whose status is `placeholder`/`unsupported` AND
    which contains no can_tx( / uds( at all. Scripts listed in the manifest's
    `interlocked_scripts` get the same checks, and any extra script (e.g. a probe)
    that calls can_tx( must be listed there.
-7. `placeholder`/`unsupported` scripts never contain can_tx(.
+7. `placeholder`/`unsupported` scripts never contain can_tx(, and log
+   `<name>: placeholder ...` / `<name>: unsupported ...` (the app reads it).
 8. `veh_info` is read-only (no can_tx(, no uds() and embeds this pack's id and
    contract_version.
 9. `veh_probe_body.be`, when present, ships with ARMED = false.
@@ -73,6 +86,25 @@ INACTIVE_STATUSES = ("placeholder", "unsupported")
 MIN_CAN_TX_ID = 0x700  # never transmit to 0x000-0x6FF
 MAX_CAN_TX_ID = 0x7FF
 
+# --- Diagnostic-service policy (rule 5b) -------------------------------------
+READ_SERVICES = {0x01, 0x02, 0x03, 0x06, 0x07, 0x09, 0x0A, 0x19, 0x22, 0x3E}
+ACTUATION_SERVICES = {0x10, 0x2F, 0x30, 0x31}
+ALLOWED_SESSIONS = {0x01, 0x03}  # default / extended; never 0x02 programming
+FORBIDDEN_SERVICE_NAMES = {
+    0x04: "clear OBD DTCs", 0x11: "ECU reset", 0x14: "clear DTCs",
+    0x27: "security access", 0x28: "communication control", 0x2E: "write data",
+    0x34: "request download", 0x35: "request upload", 0x36: "transfer data",
+    0x37: "transfer exit", 0x3D: "write memory", 0x85: "control DTC setting",
+}
+# Honda-style 29-bit physical request ids: 0x18DA<target>F1 (tester F1).
+UDS29_PHYS_BASE = 0x18DA00F1
+OBD_ENGINE_29_TX = 0x18DA10F1  # ISO 15765-4 29-bit OBD engine address (read-only use)
+PROTECTED_29BIT_TARGETS = {
+    0x0B: "shift-by-wire", 0x10: "engine / PGM-FI", 0x1E: "transmission",
+    0x28: "VSA / ABS", 0x2B: "electric brake booster", 0x30: "EPS steering",
+    0x53: "SRS airbags", 0xB0: "radar", 0xB5: "camera", 0xEF: "gateway",
+}
+
 MAX_SLEEP_BUDGET_MS = 8500  # Leaves safe headroom under default 10,000 ms Berry budget
 
 
@@ -102,7 +134,8 @@ UDS_TIMEOUT_MS = 1000
 _WAIT_PATTERNS = [
     (re.compile(r"\bsleep_ms\(\s*([A-Za-z0-9_]+)\s*\)"), None),
     (re.compile(r"\b(?:obd_isotp_rx|can_rx|obd_rx)\(\s*([A-Za-z0-9_]+)\s*\)"), None),
-    (re.compile(r"\buds\("), UDS_TIMEOUT_MS),
+    # uds() and uds_ext() (29-bit ids, e.g. Honda 0x18DAxxF1) share the same timeout.
+    (re.compile(r"\buds(?:_ext)?\("), UDS_TIMEOUT_MS),
 ]
 
 
@@ -208,6 +241,170 @@ def _parse_can_id(text) -> int | None:
     return None
 
 
+def _parse_uds29_id(text) -> int | None:
+    """'0x18DA40F1' -> int, only for physical 0x18DA<target>F1 request ids."""
+    if isinstance(text, str) and re.fullmatch(r"0x18[Dd][Aa][0-9A-Fa-f]{2}[Ff]1", text):
+        return int(text, 16)
+    return None
+
+
+def uds29_id_problem(val: int) -> str | None:
+    target = (val >> 8) & 0xFF
+    if target == 0xF1:
+        return "target F1 is the tester itself"
+    if target in PROTECTED_29BIT_TARGETS:
+        return f"target 0x{target:02X} is a protected module ({PROTECTED_29BIT_TARGETS[target]})"
+    return None
+
+
+def _mask_strings(code: str) -> str:
+    """Same length as code, with the inside of every string literal blanked."""
+    out, in_str = [], None
+    for c in code:
+        if in_str:
+            out.append(c if c == in_str else " ")
+            if c == in_str:
+                in_str = None
+        else:
+            if c in "'\"":
+                in_str = c
+            out.append(c)
+    return "".join(out)
+
+
+def _call_args(code: str, func: str):
+    """Yields the top-level argument strings of every `func(` call in code
+    (not inside string literals, not the `def func(` header)."""
+    masked = _mask_strings(code)
+    for m in re.finditer(rf"(?<![A-Za-z0-9_.]){re.escape(func)}\(", masked):
+        if re.search(r"\bdef\s+$", masked[:m.start()]):
+            continue
+        i, depth, cur, args = m.end(), 1, "", []
+        while i < len(code) and depth:
+            c, mc = code[i], masked[i]
+            if mc == "(":
+                depth += 1
+            elif mc == ")":
+                depth -= 1
+                if not depth:
+                    break
+            elif mc == "," and depth == 1:
+                args.append(cur.strip())
+                cur = ""
+                i += 1
+                continue
+            cur += c
+            i += 1
+        args.append(cur.strip())
+        yield args
+
+
+def _literal(arg: str):
+    m = re.fullmatch(r"'([^']*)'|\"([^\"]*)\"", arg)
+    if m:
+        return m.group(1) if m.group(1) is not None else m.group(2)
+    if re.fullmatch(r"0x[0-9A-Fa-f]+|\d+", arg):
+        return int(arg, 0)
+    return None
+
+
+def _possible_values(arg: str, code: str, depth: int = 0) -> list | None:
+    """Every value `arg` can take: a literal, a `var X = literal`, or a parameter
+    of a helper whose call sites all pass resolvable values. None if unknown."""
+    lit = _literal(arg)
+    if lit is not None:
+        return [lit]
+    if not re.fullmatch(r"[A-Za-z_]\w*", arg) or depth > 3:
+        return None
+    m_var = re.search(rf"^\s*var\s+{arg}\s*=\s*(.+?)\s*$", code, re.M)
+    if m_var:
+        lit = _literal(m_var.group(1))
+        return [lit] if lit is not None else None
+    values = []
+    found = False
+    for m_def in re.finditer(r"^\s*def\s+(\w+)\s*\(([^)]*)\)", code, re.M):
+        params = [x.strip() for x in m_def.group(2).split(",")]
+        if arg not in params:
+            continue
+        found = True
+        k = params.index(arg)
+        for call in _call_args(code, m_def.group(1)):
+            if k >= len(call):
+                return None
+            vals = _possible_values(call[k], code, depth + 1)
+            if vals is None:
+                return None
+            values += vals
+    return values if found and values else None
+
+
+def _request_bytes(req: str) -> list[int] | None:
+    h = re.sub(r"[\s:]", "", req)
+    if not h or len(h) % 2 or not re.fullmatch(r"[0-9A-Fa-f]+", h):
+        return None
+    return [int(h[i:i + 2], 16) for i in range(0, len(h), 2)]
+
+
+def check_diag_requests(own_code: str, can_ids: set[int], uds29_ids: set[int]) -> tuple[list[str], bool]:
+    """Rule 5b. Returns (problems, actuates)."""
+    problems: list[str] = []
+    actuates = False
+    calls = [("uds", a) for a in _call_args(own_code, "uds")]
+    calls += [("uds_ext", a) for a in _call_args(own_code, "uds_ext")]
+    calls += [("obd_request", a) for a in _call_args(own_code, "obd_request")]
+    for func, args in calls:
+        if func != "obd_request" and len(args) < 3:
+            problems.append(f"{func}() needs (tx, rx, request)")
+            continue
+        req_arg = args[2] if func != "obd_request" else args[0]
+        reqs = _possible_values(req_arg, own_code)
+        datas = [_request_bytes(r) if isinstance(r, str) else None for r in (reqs or [None])]
+        if any(d is None for d in datas):
+            problems.append(
+                f"{func}() request {req_arg!r} must be a literal hex string (or a var / helper parameter "
+                "that only ever holds one)"
+            )
+            continue
+        for data in datas:
+            svc = data[0]
+            if svc in READ_SERVICES:
+                continue
+            if svc in FORBIDDEN_SERVICE_NAMES:
+                problems.append(
+                    f"{func}() service 0x{svc:02X} ({FORBIDDEN_SERVICE_NAMES[svc]}) is never allowed in pack scripts"
+                )
+                continue
+            if svc not in ACTUATION_SERVICES:
+                problems.append(f"{func}() service 0x{svc:02X} is not an allowed diagnostic service")
+                continue
+            if svc == 0x10 and (len(data) < 2 or data[1] & 0x7F not in ALLOWED_SESSIONS):
+                problems.append(f"{func}() session control may only select default (01) or extended (03)")
+                continue
+            actuates = True
+            if func == "obd_request":
+                continue  # its target is the obd_claim() id, checked below
+            txs = _possible_values(args[0], own_code) or [None]
+            rxs = _possible_values(args[1], own_code) or [None]
+            allowed = uds29_ids if func == "uds_ext" else can_ids
+            key = "allowed_uds_ext_ids" if func == "uds_ext" else "allowed_can_tx_ids"
+            for tx in txs:
+                if not isinstance(tx, int) or tx not in allowed:
+                    problems.append(
+                        f"{func}() actuating request to {args[0]} is not in manifest {key} "
+                        f"{sorted(hex(i) for i in allowed)}"
+                    )
+                elif func == "uds_ext" and any(rx != (0x18DAF100 | ((tx >> 8) & 0xFF)) for rx in rxs):
+                    problems.append(f"uds_ext() reply id {args[1]} does not match request {args[0]}")
+    for args in _call_args(own_code, "obd_claim"):
+        ext = len(args) > 2 and args[2] == "true"
+        allowed = uds29_ids if ext else can_ids
+        for tx in _possible_values(args[0], own_code) or [None]:
+            if not isinstance(tx, int) or tx not in allowed:
+                key = "allowed_uds_ext_ids" if ext else "allowed_can_tx_ids"
+                problems.append(f"obd_claim() target {args[0]} is not in manifest {key}")
+    return problems, actuates
+
+
 def validate_manifest(pack: str, vdir: Path) -> tuple[dict | None, list[str]]:
     """Loads and validates `<pack>/vehicle.json`. Returns (manifest|None, errors)."""
     errors: list[str] = []
@@ -253,6 +450,20 @@ def validate_manifest(pack: str, vdir: Path) -> tuple[dict | None, list[str]]:
                     f"{pack}/vehicle.json: CAN id {raw} not allowed "
                     f"(only {hex(MIN_CAN_TX_ID)}-{hex(MAX_CAN_TX_ID)} diagnostic ids; never 0x000-0x6FF)"
                 )
+
+    ext_ids = m.get("allowed_uds_ext_ids", [])
+    if not isinstance(ext_ids, list):
+        errors.append(f"{pack}/vehicle.json: allowed_uds_ext_ids must be a list")
+    else:
+        for raw in ext_ids:
+            val = _parse_uds29_id(raw)
+            if val is None:
+                errors.append(
+                    f"{pack}/vehicle.json: bad 29-bit id {raw!r} "
+                    "(only physical requests '0x18DA<target>F1')"
+                )
+            elif uds29_id_problem(val):
+                errors.append(f"{pack}/vehicle.json: 29-bit id {raw} not allowed: {uds29_id_problem(val)}")
 
     inter = m.get("interlocked_scripts")
     if not isinstance(inter, list) or not all(isinstance(x, str) for x in inter):
@@ -305,6 +516,10 @@ def verify_pack(pack: str, vdir: Path, manifest: dict) -> tuple[list[str], list[
         v for v in (_parse_can_id(x) for x in manifest.get("allowed_can_tx_ids") or [])
         if v is not None and MIN_CAN_TX_ID <= v <= MAX_CAN_TX_ID
     }
+    uds29_ids = {
+        v for v in (_parse_uds29_id(x) for x in manifest.get("allowed_uds_ext_ids") or [])
+        if v is not None and not uds29_id_problem(v)
+    }
     interlocked = set(manifest.get("interlocked_scripts") or [])
     extras = sorted(p.name for p in vdir.glob("veh_*.be") if p.name not in REQUIRED_CONTRACT)
 
@@ -332,6 +547,10 @@ def verify_pack(pack: str, vdir: Path, manifest: dict) -> tuple[list[str], list[
         # Generated helper regions only define functions; judge "inert" on the rest.
         own_code = "\n".join(_strip_comment(l) for l in _strip_lib_regions(src).splitlines())
         has_uds = bool(re.search(r"\buds(?:_ext)?\(", own_code))
+        diag_problems, diag_actuates = check_diag_requests(own_code, allowed_ids, uds29_ids)
+        failures.extend(f"{where}: {p}" for p in diag_problems)
+        # "Transmits" for the placeholder / extra-script / interlock rules below.
+        actuates = has_can_tx or diag_actuates
 
         # --- CAN transmit allowlist (from the manifest, floor enforced here) ---
         for m_call in re.finditer(r"can_tx\(\s*([^,)]*)", code):
@@ -353,8 +572,15 @@ def verify_pack(pack: str, vdir: Path, manifest: dict) -> tuple[list[str], list[
         status = (caps.get(name) or {}).get("status") if isinstance(caps.get(name), dict) else None
 
         # --- placeholder / unsupported never transmit ---
-        if status in INACTIVE_STATUSES and has_can_tx:
-            failures.append(f"{where}: status '{status}' but script contains can_tx(")
+        if status in INACTIVE_STATUSES and actuates:
+            failures.append(f"{where}: status '{status}' but script actuates (can_tx( or an actuating diagnostic request)")
+        # --- ...and say so in their output: WiCAN answers HTTP 200 either way, so
+        # the app reads `<name>: placeholder` / `<name>: unsupported` to know
+        # nothing happened (lib/services/script_run_result.dart).
+        if status in INACTIVE_STATUSES and not re.search(
+                rf"log\(\s*'{re.escape(name)}: (placeholder|unsupported)\b", src):
+            failures.append(f"{where}: status '{status}' script must log '{name}: {status} ...' "
+                            "so the app can tell it did nothing")
 
         # --- read-only identity script ---
         if name == "veh_info":
@@ -374,9 +600,10 @@ def verify_pack(pack: str, vdir: Path, manifest: dict) -> tuple[list[str], list[
         needs_interlock = name in interlocked or name in ALWAYS_INTERLOCKED
         if name in ALWAYS_INTERLOCKED and name not in interlocked:
             failures.append(f"{pack}/vehicle.json: {name} must be listed in interlocked_scripts")
-        if name not in CONTRACT_SCRIPTS and has_can_tx and name not in interlocked:
+        if name not in CONTRACT_SCRIPTS and actuates and name not in interlocked:
             failures.append(
-                f"{where}: extra script transmits CAN frames, so it must be in interlocked_scripts"
+                f"{where}: extra script actuates (CAN frames or diagnostic control), "
+                "so it must be in interlocked_scripts"
             )
             needs_interlock = True
         if needs_interlock:

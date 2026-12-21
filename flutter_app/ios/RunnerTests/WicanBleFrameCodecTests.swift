@@ -60,4 +60,32 @@ final class WicanBleFrameCodecTests: XCTestCase {
     XCTAssertTrue(decoded[1].isLast)
     XCTAssertEqual(WicanBleFrameCodec.extractVoltage(from: decoded[1].payload), 12.7)
   }
+
+  // MARK: Script run outcome (mirrors test/script_run_result_test.dart)
+
+  private func classifyRun(_ status: Int, _ output: String, ok: Bool = true) -> WicanScriptRun {
+    let body = try! JSONSerialization.data(withJSONObject: ["ok": ok, "name": "x", "output": output])
+    return WicanScriptRun.classify(status: status, body: body)
+  }
+
+  func testBlockedRunIsNotSentEvenWithHttp200() {
+    let r = classifyRun(200, "OBD RPM: 750\nBLOCKED: engine running (RPM=750)")
+    XCTAssertEqual(r.kind, .blocked)
+    XCTAssertEqual(r.reason, "engine running (RPM=750)")
+    XCTAssertNil(WicanScriptRun.lockStateAfter(isLock: false, isUnlock: true, kind: r.kind))
+  }
+
+  func testDoneRefusedAndFailedRuns() {
+    XCTAssertEqual(classifyRun(200, "veh_lock: sent").kind, .done)
+    XCTAssertEqual(WicanScriptRun.lockStateAfter(isLock: true, isUnlock: false, kind: .done), true)
+    let refused = classifyRun(200, "0x758 [unlock_1] NEGATIVE: 58 03 7F 30 22")
+    XCTAssertEqual(refused.kind, .refused)
+    XCTAssertEqual(WicanScriptRun.lockStateAfter(isLock: false, isUnlock: true, kind: .refused), false)
+    XCTAssertNil(WicanScriptRun.lockStateAfter(isLock: true, isUnlock: false, kind: .refused))
+    XCTAssertEqual(classifyRun(200, "veh_lock: placeholder — configure verified frames").kind, .failed)
+    XCTAssertEqual(classifyRun(409, "").kind, .failed)
+    XCTAssertEqual(classifyRun(404, "").kind, .failed)
+    XCTAssertEqual(classifyRun(200, "", ok: false).kind, .failed)
+    XCTAssertEqual(WicanScriptRun.classify(status: 200, body: Data("plain text".utf8)).kind, .done)
+  }
 }
