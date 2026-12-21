@@ -20,10 +20,11 @@ import '../../services/alert_notifier.dart';
 import '../../services/bringup/bringup_plan.dart';
 import '../../services/capability_enforcement.dart';
 import '../../services/capability_service.dart';
+import '../../services/ble_wican_link.dart';
 import '../../services/engine_mode_detector.dart';
 import '../../services/proximity_coordinator.dart';
-import '../../services/script_run_result.dart';
 import '../../services/screen_wakelock_service.dart';
+import '../../services/vehicle_command_runner.dart';
 import '../../services/storage_service.dart';
 import '../../services/vehicle_share_codec.dart';
 import '../../services/telemetry_service.dart';
@@ -62,6 +63,7 @@ class VehicleDashboardScreen extends StatefulWidget {
 class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
   final StorageService _storage = StorageService();
   late final WicanBleHttpClient _client;
+  late final VehicleCommandRunner _runner;
   late final ProximityCoordinator _coordinator;
   late final TelemetryService _telemetry;
   final ScreenWakelockService _wakelock = ScreenWakelockService();
@@ -124,16 +126,13 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         v.packIdentity,
       );
 
-  bool get _isCurrentVehicleConnected =>
-      _client.isConnected &&
-      (_vehicle.bleDeviceId == null ||
-          _client.connectedDevice?.remoteId.str.toUpperCase() ==
-              _vehicle.bleDeviceId!.toUpperCase());
+  bool get _isCurrentVehicleConnected => _runner.connectedToVehicle;
 
   @override
   void initState() {
     super.initState();
     _client = WicanBleHttpClient(onLog: _appendLog);
+    _runner = VehicleCommandRunner(link: BleWicanLink(_client), host: _commandHost());
     _coordinator = ProximityCoordinator();
     _coordinator.listenEvents(_onProximityEvent);
     _telemetry = TelemetryService(client: _client, onLog: _appendLog);
@@ -363,16 +362,6 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     }
   }
 
-  /// Lock state to record after running [script] ("last command sent"), or
-  /// null. A BLOCKED unlock sent nothing; a refused lock is not "locked".
-  bool? _lockedStateAfterRun(String script, ScriptRunResult result) => lockStateAfterRun(
-        isLockScript: script == 'veh_lock',
-        isUnlockScript: script == 'veh_unlock' ||
-            script == 'veh_unlock_safe' ||
-            script == _vehicle.proximity.unlockScriptName,
-        result: result,
-      );
-
   void _recordLockCommand(bool locked) {
     if (!mounted) return;
     _lockMeInTimer?.cancel();
@@ -542,7 +531,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     }
 
     _setToast('Connected to ${_vehicle.name}');
-    await _ensurePackIdentity();
+    await _runner.checkPackIdentity();
     await _refreshTelemetrySilent();
     _syncTelemetryAndWakelock();
   }
@@ -606,35 +595,39 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     }
   }
 
-  /// Runs `veh_info` (read-only) once per cache window and stores the verdict
-  /// on the vehicle. Inconclusive answers are not cached. Needs a live link.
-  Future<void> _ensurePackIdentity() async {
-    final pack = _vehicle.berryPack;
-    if (pack == null || !_client.isConnected) return;
-    final caps = _caps;
-    if (caps.isFallback) return;
-    if (!_vehicle.packIdentity.needsCheck(DateTime.now())) return;
-    try {
-      final res = await _client.runBerryScript('veh_info');
-      final verdict = PackIdentity.evaluate(
-        statusCode: res.statusCode,
-        body: res.bodyText,
-        expectedPack: pack,
-        expectedContract: caps.contractVersion,
+  /// How the command runner sees this screen.
+  CommandHost _commandHost() => CallbackCommandHost(
+        vehicleOf: () => _vehicle,
+        capsOf: () => _caps,
+        autoDisconnectOf: () => _autoDisconnect,
+        keepLinkOpenOf: () =>
+            _activeView == _ActiveView.driveCockpit || _activeView == _ActiveView.sensorsMatrix,
+        askPermissions: _ensurePermissions,
+        pauseTelemetryFn: () {
+          final wasPolling = _telemetry.isPolling && !_telemetry.isSimulating;
+          if (wasPolling) _telemetry.stop();
+          return wasPolling;
+        },
+        resumeTelemetryFn: _syncTelemetryAndWakelock,
+        storeIdentity: (verdict) async {
+          _replaceCurrentVehicle(_vehicle.copyWith(packIdentity: verdict));
+          // A mismatch must pause walk-up immediately.
+          await _syncProximity();
+        },
+        lockCommanded: (locked) {
+          _recordLockCommand(locked);
+          // Arms / cancels walk-away relock in the background guard.
+          unawaited(_coordinator.notifyLockCommanded(locked: locked, vehicleId: _vehicle.id));
+        },
+        busyChanged: (busy, actionId) {
+          if (!mounted) return;
+          setState(() {
+            _busy = busy;
+            _runningActionId = actionId;
+          });
+        },
+        logFn: _appendLog,
       );
-      if (verdict.state == PackIdentityState.unknown) {
-        _appendLog('veh_info inconclusive (HTTP ${res.statusCode})');
-        return;
-      }
-      _appendLog('veh_info: ${verdict.state.name} (${verdict.detectedPack ?? 'n/a'})');
-      final updated = _vehicle.copyWith(packIdentity: verdict);
-      _replaceCurrentVehicle(updated);
-      // A mismatch must pause walk-up immediately.
-      await _syncProximity();
-    } catch (e) {
-      _appendLog('veh_info check failed: $e');
-    }
-  }
 
   Future<void> _runBerryScript(
     String scriptName, {
@@ -642,96 +635,38 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     String? label,
   }) async {
     if (_busy) return;
-
-    final preGate = gateScript(scriptName, _caps, _vehicle.packIdentity);
-    if (!preGate.allowed) {
-      _setToast(preGate.reason, ok: false);
-      return;
-    }
-
-    if (!_isCurrentVehicleConnected) {
-      if (_vehicle.bleDeviceId == null) {
+    if (_vehicle.bleDeviceId != null) await HapticFeedback.mediumImpact();
+    final out = await _runner.run(scriptName, actionId: actionId);
+    switch (out.status) {
+      case CommandStatus.busy:
+      case CommandStatus.noPermission: // _ensurePermissions already said why
+        return;
+      case CommandStatus.needsPairing:
         _setToast('Pair WiCAN PRO first', ok: false);
         _openBluetoothSheet();
         return;
-      }
-      if (!await _ensurePermissions()) return;
-    }
-
-    final wasPolling = _telemetry.isPolling && !_telemetry.isSimulating;
-    if (wasPolling) _telemetry.stop();
-
-    await HapticFeedback.mediumImpact();
-    setState(() {
-      _busy = true;
-      _runningActionId = actionId ?? scriptName;
-    });
-
-    try {
-      if (!_isCurrentVehicleConnected) {
-        final device = BluetoothDevice.fromId(_vehicle.bleDeviceId!);
-        await _client.connect(device);
-      }
-
-      // First actuation after (re)pairing: prove the WiCAN carries this car's
-      // scripts BEFORE sending anything to it. Cached afterwards.
-      if (!kReadOnlyScripts.contains(scriptName) &&
-          _vehicle.packIdentity.needsCheck(DateTime.now())) {
-        await _ensurePackIdentity();
-      }
-      final gate = gateScript(scriptName, _caps, _vehicle.packIdentity);
-      if (!gate.allowed) {
-        _setToast(gate.reason, ok: false);
-        if (_autoDisconnect) await _client.disconnect();
+      case CommandStatus.notRun:
+        _setToast(out.reason, ok: false);
         return;
-      }
-
-      final res = await _client.runBerryScript(scriptName);
-      // HTTP 200 also when the script declined (BLOCKED): read its log.
-      final run = ScriptRunResult.fromResponse(res.statusCode, res.bodyText);
-      _setToast(run.summary(label ?? scriptName, latency: res.latency), ok: run.done);
-      if (!run.done) _appendLog('$scriptName: ${run.kind.name}: ${run.reason}');
-
-      if (scriptName == 'veh_health_check') {
-        setState(() {
-          _lastDtcReport = res.isOk
-              ? (res.bodyText.trim().isEmpty
-                  ? 'Health check completed (check WiCAN script output / DTC log).'
-                  : res.bodyText.trim())
-              : 'Health check failed (HTTP ${res.statusCode})';
-        });
-      }
-
-      final locked = _lockedStateAfterRun(scriptName, run);
-      if (locked != null) {
-        _recordLockCommand(locked);
-        // Arms / cancels walk-away relock in the background guard.
-        unawaited(_coordinator.notifyLockCommanded(
-            locked: locked, vehicleId: _vehicle.id));
-      }
-      if (res.isOk) {
-        if (run.done) _triggerLightFlash();
-        final keepAlive =
-            _activeView == _ActiveView.driveCockpit || _activeView == _ActiveView.sensorsMatrix;
-        if (_autoDisconnect && !keepAlive) {
-          await Future.delayed(const Duration(milliseconds: 250));
-          await _client.disconnect();
-        }
-      }
-    } catch (e) {
-      _appendLog('Script "$scriptName" error: $e');
-      _setToast('Failed: $scriptName', ok: false);
-    } finally {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _runningActionId = null;
-        });
-      }
-      if (wasPolling && _isCurrentVehicleConnected) {
-        _syncTelemetryAndWakelock();
-      }
+      case CommandStatus.error:
+        _setToast('Failed: $scriptName', ok: false);
+        return;
+      case CommandStatus.ran:
+        break;
     }
+    final res = out.response!;
+    final run = out.run!;
+    _setToast(run.summary(label ?? scriptName, latency: res.latency), ok: run.done);
+    if (scriptName == 'veh_health_check' && mounted) {
+      setState(() {
+        _lastDtcReport = res.isOk
+            ? (res.bodyText.trim().isEmpty
+                ? 'Health check completed (check WiCAN script output / DTC log).'
+                : res.bodyText.trim())
+            : 'Health check failed (HTTP ${res.statusCode})';
+      });
+    }
+    if (run.done) _triggerLightFlash();
   }
 
   Future<String?> _pingPath(String path) async {
@@ -908,76 +843,22 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     ));
   }
 
-  /// Opens the BLE link for one bring-up action, runs [body], and releases the
-  /// link and the telemetry poll the same way [_runBerryScript] does.
-  Future<T> _withBringupLink<T>(Future<T> Function() body, T Function(String reason) notRun) async {
-    if (_busy) return notRun('Another command is running. Try again in a moment.');
-    if (_vehicle.bleDeviceId == null) {
-      return notRun('Pair the WiCAN PRO first (WiCAN Adapter & Diagnostics).');
-    }
-    if (!_isCurrentVehicleConnected && !await _ensurePermissions()) {
-      return notRun('Bluetooth permission is needed.');
-    }
-    final wasPolling = _telemetry.isPolling && !_telemetry.isSimulating;
-    if (wasPolling) _telemetry.stop();
-    setState(() => _busy = true);
-    try {
-      if (!_isCurrentVehicleConnected) {
-        await _client.connect(BluetoothDevice.fromId(_vehicle.bleDeviceId!));
-      }
-      return await body();
-    } finally {
-      if (_autoDisconnect && _client.isConnected) {
-        await Future.delayed(const Duration(milliseconds: 250));
-        await _client.disconnect();
-      }
-      if (mounted) setState(() => _busy = false);
-      if (wasPolling && _isCurrentVehicleConnected) _syncTelemetryAndWakelock();
-    }
+  Future<BringupRunOutcome> _runScriptForBringup(String name, Set<String> readOnlyProbes) async {
+    if (_busy) return const BringupRunOutcome(notRunReason: 'Another command is running. Try again in a moment.');
+    final out = await _runner.run(name, bringupProbes: readOnlyProbes);
+    if (!out.ran) return BringupRunOutcome(notRunReason: out.reason);
+    final res = out.response!;
+    _appendLog('Bring-up: $name HTTP ${res.statusCode} (${res.latency.inMilliseconds} ms)');
+    return BringupRunOutcome(httpStatus: res.statusCode, output: scriptOutputOf(res.bodyText));
   }
 
-  Future<BringupRunOutcome> _runScriptForBringup(String name, Set<String> readOnlyProbes) {
-    return _withBringupLink<BringupRunOutcome>(() async {
-      if (name != 'veh_info' && _vehicle.packIdentity.needsCheck(DateTime.now())) {
-        await _ensurePackIdentity();
-      }
-      final gate = gateBringupScript(name, _caps, _vehicle.packIdentity, readOnlyProbes: readOnlyProbes);
-      if (!gate.allowed) return BringupRunOutcome(notRunReason: gate.reason);
-
-      final res = await _client.runBerryScript(name);
-      _appendLog('Bring-up: $name HTTP ${res.statusCode} (${res.latency.inMilliseconds} ms)');
-      final pack = _vehicle.berryPack;
-      if (name == 'veh_info' && pack != null && !_caps.isFallback) {
-        // The identity step also refreshes the cached identity (and pauses
-        // walk-up on a mismatch), exactly like the automatic check.
-        final verdict = PackIdentity.evaluate(
-          statusCode: res.statusCode,
-          body: res.bodyText,
-          expectedPack: pack,
-          expectedContract: _caps.contractVersion,
-        );
-        if (verdict.state != PackIdentityState.unknown) {
-          _replaceCurrentVehicle(_vehicle.copyWith(packIdentity: verdict));
-          await _syncProximity();
-        }
-      }
-      final locked = _lockedStateAfterRun(name, ScriptRunResult.fromResponse(res.statusCode, res.bodyText));
-      if (locked != null) {
-        _recordLockCommand(locked);
-        unawaited(_coordinator.notifyLockCommanded(locked: locked, vehicleId: _vehicle.id));
-      }
-      return BringupRunOutcome(httpStatus: res.statusCode, output: scriptOutputOf(res.bodyText));
-    }, (reason) => BringupRunOutcome(notRunReason: reason));
+  Future<({double? volts, String? notRunReason})> _readBatteryForBringup() async {
+    if (_busy) return (volts: null, notRunReason: 'Another command is running. Try again in a moment.');
+    final read = await _runner.readBattery();
+    final v = read.volts;
+    if (v != null && mounted) setState(() => _vehicle.lastVoltage = v);
+    return (volts: v, notRunReason: read.outcome.ran ? null : read.outcome.reason);
   }
-
-  Future<({double? volts, String? notRunReason})> _readBatteryForBringup() {
-    return _withBringupLink<({double? volts, String? notRunReason})>(() async {
-      final v = await _client.readBatteryVoltage();
-      if (v != null && mounted) setState(() => _vehicle.lastVoltage = v);
-      return (volts: v, notRunReason: null);
-    }, (reason) => (volts: null, notRunReason: reason));
-  }
-
 
   Future<void> _openScriptsSheet() async {
     if (_isCurrentVehicleConnected) await _fetchScripts();
