@@ -128,6 +128,45 @@ ThemeData buildAppTheme() {
         shape: const StadiumBorder(),
       ),
     ),
+    segmentedButtonTheme: SegmentedButtonThemeData(
+      style: ButtonStyle(
+        backgroundColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected) ? Colors.white : Colors.transparent,
+        ),
+        foregroundColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected) ? Colors.black : AppColors.textPrimary,
+        ),
+        iconColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected) ? Colors.black : AppColors.textPrimary,
+        ),
+        side: const WidgetStatePropertyAll(BorderSide(color: AppColors.glassBorder)),
+      ),
+    ),
+    checkboxTheme: CheckboxThemeData(
+      fillColor: WidgetStateProperty.resolveWith(
+        (s) => s.contains(WidgetState.selected) ? Colors.white : Colors.transparent,
+      ),
+      checkColor: const WidgetStatePropertyAll(Colors.black),
+      side: const BorderSide(color: AppColors.textSecondary, width: 1.5),
+    ),
+    chipTheme: const ChipThemeData(
+      backgroundColor: Colors.transparent,
+      selectedColor: Colors.white,
+      checkmarkColor: Colors.black,
+      labelStyle: TextStyle(color: AppColors.textPrimary, fontWeight: FontWeight.w500),
+      secondaryLabelStyle: TextStyle(color: Colors.black, fontWeight: FontWeight.w600),
+      side: BorderSide(color: AppColors.glassBorder),
+      shape: StadiumBorder(),
+    ),
+    popupMenuTheme: const PopupMenuThemeData(
+      color: AppColors.surfaceHigh,
+      surfaceTintColor: Colors.transparent,
+    ),
+    snackBarTheme: const SnackBarThemeData(
+      backgroundColor: AppColors.surfaceHigh,
+      contentTextStyle: TextStyle(color: AppColors.textPrimary),
+      behavior: SnackBarBehavior.floating,
+    ),
     listTileTheme: const ListTileThemeData(
       iconColor: AppColors.textSecondary,
       textColor: AppColors.textPrimary,

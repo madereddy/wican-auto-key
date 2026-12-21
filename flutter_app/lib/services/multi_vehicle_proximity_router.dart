@@ -386,7 +386,7 @@ class MultiVehicleProximityRouter {
 
   String get summaryTitle {
     if (_guards.length == 1) {
-      return 'Auto-Key • ${_guards.values.first.vehicle.name}';
+      return 'Auto-Key • ${_guards.values.first.vehicle.displayName}';
     }
     return 'Watching ${_guards.length} cars';
   }
@@ -398,7 +398,7 @@ class MultiVehicleProximityRouter {
       return g.lastReason ?? _stateLabel(g.engine.state);
     }
     return _guards.values
-        .map((g) => '${g.vehicle.name}: ${_stateLabel(g.engine.state)}')
+        .map((g) => '${g.vehicle.displayName}: ${_stateLabel(g.engine.state)}')
         .join(' · ');
   }
 

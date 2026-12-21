@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../models/drive_settings.dart';
 import '../../models/telemetry_models.dart';
+import '../widgets/sheet_chrome.dart';
 
 Future<void> showDriveSettingsSheet({
   required BuildContext context,
@@ -61,21 +62,7 @@ class _DriveSettingsSheetBodyState extends State<_DriveSettingsSheetBody> {
         controller: scrollCtrl,
         padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
         children: [
-          Center(
-            child: Container(
-              width: 36,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.white24,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
-          const Text(
-            'Cockpit & Alert Settings',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-          ),
+          const SheetHeader(title: 'Settings', subtitle: 'Units, Drive cockpit & thermal alerts'),
           const SizedBox(height: 14),
 
           // Display Units

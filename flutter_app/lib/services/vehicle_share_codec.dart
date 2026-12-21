@@ -52,6 +52,7 @@ class VehicleShareCodec {
     return {
       'v': version,
       'name': p.name,
+      'nick': ?p.nickname,
       'sub': p.subtitle,
       'body': p.bodyStyle.name,
       'paint': p.paintColor.name,
@@ -197,6 +198,8 @@ class VehicleShareCodec {
       VehicleProfile(
         id: id,
         name: text(json['name'], 'Vehicle'),
+        // Plain text, cleaned and length-limited like a typed nickname.
+        nickname: json['nick'] is String ? text(json['nick'], '') : null,
         subtitle: text(json['sub'], 'WiCAN PRO • Berry Scripts'),
         bodyStyle: style,
         paintColor: paint,

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
 import '../../models/vehicle_profile.dart';
+import '../widgets/sheet_chrome.dart';
 
 Future<void> showBluetoothPairingSheet({
   required BuildContext context,
@@ -72,32 +73,27 @@ class _BluetoothPairingSheetBodyState extends State<_BluetoothPairingSheetBody> 
   Widget build(BuildContext context) {
     return SafeArea(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'WiCAN PRO • ${widget.vehicle.name}',
-                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
-                  ),
-                ),
-                StreamBuilder<bool>(
+            SheetHeader(
+              title: 'WiCAN Adapter',
+              subtitle: widget.vehicle.displayName,
+              trailing: StreamBuilder<bool>(
                   stream: FlutterBluePlus.isScanning,
                   initialData: FlutterBluePlus.isScanningNow,
                   builder: (ctx, snap) {
                     final scanning = snap.data ?? false;
                     return TextButton(
                       onPressed: scanning ? null : widget.onRescan,
-                      child: Text(scanning ? 'Scanning...' : 'Rescan'),
+                      child: Text(scanning ? 'Scanning…' : 'Rescan'),
                     );
                   },
                 ),
-              ],
             ),
+            const SizedBox(height: 6),
             SwitchListTile(
               dense: true,
               contentPadding: EdgeInsets.zero,

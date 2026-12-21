@@ -238,7 +238,7 @@ class VehicleCommandRunner {
     final deviceId = host.vehicle.bleDeviceId;
     if (deviceId == null) {
       return const CommandOutcome(CommandStatus.needsPairing,
-          reason: 'Pair the WiCAN PRO first (WiCAN Adapter & Diagnostics).');
+          reason: 'Pair the WiCAN PRO first (Home → WiCAN Adapter).');
     }
     if (!connectedToVehicle && !await host.ensurePermissions()) {
       return const CommandOutcome(CommandStatus.noPermission, reason: 'Bluetooth permission is needed.');

@@ -47,7 +47,7 @@ python3 tools/provision_wican.py \
 ## Step 4: Driveway Verification & OEM Alarm Check (5 min)
 With the vehicle parked, parking brake set, and driver's window rolled down:
 
-> **Easiest:** open **Home → Adapter → Bring-Up Checklist** in the app. It runs these checks (and the pack README's probes) in order, reads each result, locks anything that can move the car once a safety check fails, and gives you one report to paste into an issue or chat. 2023–2025 Honda/Pilot owners: the checklist is read-only and ends with the i-HDS capture (`python3 tools/parse_hds_log.py capture.log`).
+> **Easiest:** open **Home → Setup → Bring-Up Checklist** in the app. It runs these checks (and the pack README's probes) in order, reads each result, locks anything that can move the car once a safety check fails, and gives you one report to paste into an issue or chat. 2023–2025 Honda/Pilot owners: the checklist is read-only and ends with the i-HDS capture (`python3 tools/parse_hds_log.py capture.log`).
 
 1. **Disconnect your laptop from WiCAN's Wi-Fi AP** so BLE starts advertising (`FFF0`).
 2. Add your vehicle from **Vehicles → Add from Vehicle Presets** (or custom), pair using your private 6-digit BLE PIN, and check off the security checklist.
@@ -69,8 +69,8 @@ With the vehicle parked, parking brake set, and driver's window rolled down:
 ---
 
 ## Step 6: Purse / Pocket RSSI Calibration (5 min)
-1. Pair each driver's phone (WiCAN supports up to **3 bonded phones**) and tap **Disable Android Battery Optimization** inside **Walk-Up & Security**.
-2. Stand right at the driver's door handle with the phone inside a purse or pocket → **Walk-Up & Security → Measure Live → Set Here** (typically `-58` to `-66 dBm`).
+1. Pair each driver's phone (WiCAN supports up to **3 bonded phones**) and tap **Disable Android Battery Optimization** inside **Walk-Up Unlock**.
+2. Stand right at the driver's door handle with the phone inside a purse or pocket → **Walk-Up Unlock → Measure Live → Set Here** (typically `-58` to `-66 dBm`).
 3. Lock the car, walk out of BLE range for **2 minutes** (> 90 s away-cooldown), then walk back to the door handle without touching the screen to confirm smooth automatic unlock.
 
 ---

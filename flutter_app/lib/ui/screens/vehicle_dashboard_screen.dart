@@ -217,7 +217,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
 
   void _promptPairAfterImport(VehicleProfile v) {
     if (!mounted) return;
-    _setToast('Imported ${v.name}. Pair its WiCAN next.', ok: true);
+    _setToast('Imported ${v.displayName}. Pair its WiCAN next.', ok: true);
     _openBluetoothSheet();
   }
 
@@ -381,7 +381,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     final forSelected = vehicleId == null || vehicleId == _vehicle.id;
     final eventIndex =
         vehicleId == null ? -1 : _vehicles.indexWhere((v) => v.id == vehicleId);
-    final eventCarName = eventIndex >= 0 ? _vehicles[eventIndex].name : null;
+    final eventCarName = eventIndex >= 0 ? _vehicles[eventIndex].displayName : null;
     // The guard buffers its 12 V readings; collect them while we are here.
     unawaited(_takeBackgroundBatteryReadings());
 
@@ -538,7 +538,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         return;
       }
     }
-    _appendLog('Scanning FFF0 for ${_vehicle.name}...');
+    _appendLog('Scanning FFF0 for ${_vehicle.displayName}...');
     await FlutterBluePlus.startScan(
       withServices: [WicanBleUuids.service],
       timeout: const Duration(seconds: 8),
@@ -590,7 +590,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       setState(() => _vehicle.lastRssi = rssi);
     }
 
-    _setToast('Connected to ${_vehicle.name}');
+    _setToast('Connected to ${_vehicle.displayName}');
     await _runner.checkPackIdentity();
     await _checkBleSecurity();
     await _refreshTelemetrySilent();
@@ -827,15 +827,28 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       },
       onImported: _addImportedVehicle,
       onDeleteVehicle: (index) async {
-        if (_vehicles.length <= 1) return;
+        if (_vehicles.length <= 1 || index < 0 || index >= _vehicles.length) return;
+        final removed = _vehicles[index];
+        // Removing the car on screen: move to a neighbour first (disconnects,
+        // clears its lock state, telemetry and toasts like any switch).
+        if (index == _selectedIndex) {
+          await _switchVehicle(index == 0 ? 1 : index - 1, animatePage: false);
+        }
+        if (!mounted) return;
+        // Keep the car the user is looking at selected (removing a car listed
+        // before it must not silently switch to another one).
+        final keepId = _vehicle.id;
         setState(() {
           _vehicles.removeAt(index);
-          if (_selectedIndex >= _vehicles.length) {
-            _selectedIndex = _vehicles.length - 1;
-          }
+          _selectedIndex = _vehicles.indexWhere((v) => v.id == keepId).clamp(0, _vehicles.length - 1);
+          _batteryLogs.remove(removed.id);
+          _bleSecurity.remove(removed.id);
         });
+        if (_vehiclePageController.hasClients) _vehiclePageController.jumpToPage(_selectedIndex);
         await _storage.saveVehicles(_vehicles);
         await _storage.saveSelectedIndex(_selectedIndex);
+        await _storage.clearBatteryLog(removed.id);
+        await _storage.clearBringupSession(removed.id);
         await _syncProximity();
       },
     );
@@ -931,6 +944,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     if (!mounted) return;
     await Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => BringupWizardScreen(
+        // The model, never the nickname: the report is pasted into issues and chats.
         vehicleName: vehicle.name,
         plan: plan,
         initialSession: session,
@@ -974,9 +988,14 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     await showBerryScriptsSheet(
       context: context,
       vehicle: _vehicle,
+      caps: _caps,
+      identity: _vehicle.packIdentity,
       connected: _isCurrentVehicleConnected,
-      installedScripts: _installedScripts,
-      onRunScript: (name) => _runBerryScript(name, label: name),
+      busy: _busy,
+      // Only trust the list while it is this car's WiCAN that answered.
+      installedScripts: _isCurrentVehicleConnected ? _installedScripts : const [],
+      onRunScript: (name, label, actionId) =>
+          _runBerryScript(name, actionId: actionId, label: label),
     );
   }
 
@@ -984,7 +1003,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     final vehicle = _vehicle;
     showBatteryHealthSheet(
       context: context,
-      vehicleName: vehicle.name,
+      vehicleName: vehicle.displayName,
       log: _batteryLogs[vehicle.id] ?? const BatteryLog(),
       wicanSleepVolts: vehicle.wicanSleepVolts,
       onSleepVoltsChanged: (volts) {
@@ -1066,7 +1085,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
                           fit: BoxFit.scaleDown,
                           alignment: Alignment.centerLeft,
                           child: Text(
-                            _vehicle.name,
+                            _vehicle.displayName,
                             maxLines: 1,
                             style: const TextStyle(
                               fontSize: 28,
@@ -1081,6 +1100,13 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
                           color: AppColors.textSecondary, size: 24),
                     ],
                   ),
+                  if (_vehicle.nickname != null)
+                    Text(
+                      _vehicle.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
+                    ),
                   const SizedBox(height: 4),
                   Wrap(
                     crossAxisAlignment: WrapCrossAlignment.center,
@@ -1314,8 +1340,8 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
                 _proximityBanner!,
                 style: const TextStyle(
                   fontSize: 11,
-                  color: Color(0xFF86EFAC),
-                  fontFamily: 'monospace',
+                  color: AppColors.armed,
+                  fontFeatures: [FontFeature.tabularFigures()],
                 ),
               ),
             ),
@@ -1325,7 +1351,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
               child: FilledButton.icon(
                 onPressed: _busy ? null : _openBluetoothSheet,
                 icon: const Icon(Icons.bluetooth_rounded, size: 16),
-                label: Text('Pair ${_vehicle.name} WiCAN PRO'),
+                label: Text('Pair ${_vehicle.displayName} WiCAN PRO'),
               ),
             ),
           const SizedBox(height: 18),
@@ -1389,7 +1415,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     final identity = _vehicle.packIdentity;
     final notes = <(String, Color)>[];
     if (identity.isMismatch) {
-      notes.add((identityMismatchMessage(_caps, identity), Colors.redAccent));
+      notes.add((identityMismatchMessage(_caps, identity), AppColors.danger));
     } else if (blocked.isNotEmpty) {
       notes.add((
         'Not available on this car yet: ${blocked.map((q) => q.action.label).join(', ')}',
@@ -1420,25 +1446,21 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
           child: Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: const Color.fromRGBO(245, 158, 11, 0.10),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: const Color.fromRGBO(245, 158, 11, 0.30)),
-            ),
+            padding: const EdgeInsets.all(14),
+            decoration: glassCardDecoration(tint: AppColors.amber, radius: 14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
                   'Walk-up auto-unlock is paused',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFFFDE68A)),
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: AppColors.amber),
                 ),
                 const SizedBox(height: 4),
                 const Text(
                   'Unlocking at the door has not been verified on this car yet. Once you have done the '
                   'driveway test in SAFETY_AND_CALIBRATION.md (including the alarm check), confirm it to resume. '
                   'Manual buttons and Lock Me In are unaffected.',
-                  style: TextStyle(fontSize: 11.5, color: Color(0xFFFDE68A)),
+                  style: TextStyle(fontSize: 11.5, height: 1.35, color: Color(0xFFFFE1A8)),
                 ),
                 Align(
                   alignment: Alignment.centerRight,
@@ -1460,7 +1482,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('Confirm driveway test'),
         content: Text(
-          'Confirm that for ${_vehicle.name} you have: unlocked and locked it from the app in a '
+          'Confirm that for ${_vehicle.displayName} you have: unlocked and locked it from the app in a '
           'safe place, checked that the factory alarm stays silent when armed, and calibrated the '
           'doorstep range so it cannot unlock from across a parking lot.',
         ),
@@ -1480,15 +1502,18 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
   Widget _buildStatusRail() {
     final connected = _isCurrentVehicleConnected;
     final proximity = _effective(_vehicle).proximity;
-    final voltage = _vehicle.lastVoltage;
+    final battery = _battery;
+    final liveVoltage = _vehicle.lastVoltage;
+    final voltage = liveVoltage ?? battery.latest?.volts;
     final rssi = _vehicle.lastRssi;
     final coolant = _snapshot?[CanonicalSensor.coolantTempC];
     final running = _snapshot?.isEngineRunning == true;
 
-    final battery = _battery;
     final String batteryCaption;
     if (battery.level != BatteryLevel.unknown) {
       batteryCaption = battery.headline;
+    } else if (liveVoltage == null && battery.latest != null) {
+      batteryCaption = 'Read ${_ago(battery.latest!.at)}';
     } else if (voltage == null) {
       batteryCaption = connected ? 'Reading…' : 'Connect to read';
     } else {
@@ -1574,7 +1599,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         _buildHeroStage(),
         if (_showLockMeIn)
           LockMeInCard(
-            vehicleName: _vehicle.name,
+            vehicleName: _vehicle.displayName,
             unlockedAt: _lockChangedAt!,
             busy: _busy,
             walkAwayRelockOn:
@@ -1604,18 +1629,18 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
               iconColor: AppColors.link,
               title: 'Drive Cockpit',
               subtitle: _telemetry.isSimulating
-                  ? 'Simulator active • Gauges, Thermal & 0–60'
+                  ? 'Demo data'
                   : (_snapshot?.isEngineRunning == true
-                      ? '${TelemetryUnits.convertValue(_snapshot!.speedKmh ?? 0, "km/h", _settings.units).round()} ${_settings.units == UnitSystem.imperial ? "MPH" : "KM/H"} • Live Telemetry'
-                      : 'Coolant, CVT, RPM, 0–60 Timer & Landscape Dash'),
+                      ? '${TelemetryUnits.convertValue(_snapshot!.speedKmh ?? 0, "km/h", _settings.units).round()} ${_settings.units == UnitSystem.imperial ? "mph" : "km/h"} · Live'
+                      : 'Gauges, temperatures & 0–60 timer'),
               onTap: () => _setActiveView(_ActiveView.driveCockpit),
             ),
             MenuRow(
               icon: Icons.sensors_rounded,
               title: 'Sensors & Health',
               subtitle: sensorCount > 0
-                  ? '$sensorCount live OBD-II sensors • DTC Health Scan'
-                  : 'Full AutoPID sensor matrix & Check Engine DTC scan',
+                  ? '$sensorCount live sensors · Trouble-code scan'
+                  : 'All sensors & trouble-code scan',
               onTap: () => _setActiveView(_ActiveView.sensorsMatrix),
             ),
           ],
@@ -1626,48 +1651,48 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
             MenuRow(
               icon: Icons.shield_outlined,
               iconColor: proximityOn ? AppColors.armed : null,
-              title: 'Walk-Up & Security',
+              title: 'Walk-Up Unlock',
               subtitle: proximityOn
-                  ? 'Armed • Doorstep ${_vehicle.proximity.unlockRssiDbm} dBm • ${_vehicle.proximity.awayCooldownSeconds}s cooldown'
-                  : 'Purse RSSI calibration, Away Cooldown & Tap-to-Confirm',
+                  ? 'On · Doorstep ${_vehicle.proximity.unlockRssiDbm} dBm'
+                  : 'Off · Calibrate & turn on',
               onTap: _openSafetyProximitySheet,
             ),
             MenuRow(
-              icon: Icons.code_rounded,
-              title: 'Controls & Berry Scripts',
-              subtitle: 'Run veh_* scripts, Panic alarm & quick commands',
+              icon: Icons.key_rounded,
+              title: 'Controls',
+              subtitle: 'Lock, ${_vehicle.trunkLabel.toLowerCase()}, lights, horn & panic',
               onTap: _openScriptsSheet,
             ),
           ],
         ),
         MenuGroup(
-          title: 'Adapter',
+          title: 'Setup',
           children: [
             MenuRow(
               icon: Icons.bluetooth_connected_rounded,
               iconColor: _isCurrentVehicleConnected ? AppColors.link : null,
-              title: 'WiCAN Adapter & Diagnostics',
+              title: 'WiCAN Adapter',
               subtitle: _vehicle.bleDeviceName != null
-                  ? '${_vehicle.bleDeviceName} • BLE pairing & frame logs'
-                  : 'Not paired yet • Tap to pair WiCAN PRO',
+                  ? '${_vehicle.bleDeviceName} · ${_isCurrentVehicleConnected ? 'Connected' : 'Paired'}'
+                  : 'Not paired · Tap to pair',
               onTap: _openBluetoothSheet,
               trailingExtra: IconButton(
                 tooltip: 'BLE Frame Diagnostics',
                 onPressed: _openDiagnosticsSheet,
-                icon: const Icon(Icons.terminal_rounded, size: 18, color: Colors.white38),
+                icon: const Icon(Icons.terminal_rounded, size: 18, color: AppColors.textTertiary),
               ),
             ),
             MenuRow(
               icon: Icons.checklist_rounded,
               title: 'Bring-Up Checklist',
-              subtitle: 'First time at the car: run each probe in order, then share one report',
+              subtitle: 'First time at the car, step by step',
               onTap: _openBringupWizard,
             ),
             MenuRow(
               icon: Icons.tune_rounded,
-              title: 'Cockpit Settings & Alerts',
+              title: 'Settings',
               subtitle:
-                  '${_settings.units == UnitSystem.imperial ? "°F/MPH" : "°C/KMH"} • ${_settings.autoSwitchToDriveOnStart ? "Auto-Drive ON" : "Auto-Drive OFF"} • ${_settings.keepScreenAwakeInDrive ? "Awake ON" : "Awake OFF"}',
+                  '${_settings.units == UnitSystem.imperial ? "°F · mph" : "°C · km/h"} · Alerts & auto-switch to Drive',
               onTap: _openDriveSettingsSheet,
             ),
           ],
@@ -1729,15 +1754,19 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
                 onPressed: () => _setActiveView(_ActiveView.home),
                 icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
               ),
-              Text(
-                '${_vehicle.name} Sensors',
-                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+              Flexible(
+                child: Text(
+                  _vehicle.displayName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+                ),
               ),
               const Spacer(),
               IconButton(
                 tooltip: 'BLE Diagnostics',
                 onPressed: _openDiagnosticsSheet,
-                icon: const Icon(Icons.terminal_rounded, size: 19, color: Colors.white60),
+                icon: const Icon(Icons.terminal_rounded, size: 19, color: AppColors.textSecondary),
               ),
             ],
           ),

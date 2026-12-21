@@ -235,7 +235,25 @@ class VehicleTemplate {
 
 class VehicleProfile {
   final String id;
+
+  /// The model ("2015 Toyota Corolla"). Kept when a nickname is set.
   final String name;
+
+  /// What the household calls this car ("Sarah's Corolla"), or null. Shown in
+  /// place of [name] everywhere a car is named: home, switcher, notifications.
+  final String? nickname;
+
+  static const int maxNicknameLength = 32;
+
+  /// Trimmed, length-limited nickname; blank means none.
+  static String? cleanNickname(String? raw) {
+    final t = raw?.replaceAll(RegExp(r'\s+'), ' ').trim() ?? '';
+    if (t.isEmpty) return null;
+    return t.length > maxNicknameLength ? t.substring(0, maxNicknameLength).trim() : t;
+  }
+
+  /// The name to show for this car: its nickname, else the model.
+  String get displayName => nickname ?? name;
   final String subtitle;
   final VehicleBodyStyle bodyStyle;
   final VehiclePaintColor paintColor;
@@ -284,6 +302,7 @@ class VehicleProfile {
   VehicleProfile({
     required this.id,
     required this.name,
+    String? nickname,
     required this.subtitle,
     required this.bodyStyle,
     this.paintColor = VehiclePaintColor.classicSilver,
@@ -299,7 +318,8 @@ class VehicleProfile {
     double wicanSleepVolts = defaultWicanSleepVolts,
     this.lastVoltage,
     this.lastRssi,
-  }) : wicanSleepVolts = clampWicanSleepVolts(wicanSleepVolts);
+  })  : nickname = cleanNickname(nickname),
+        wicanSleepVolts = clampWicanSleepVolts(wicanSleepVolts);
 
   Map<String, VehicleQuickAction> get quickActionCatalog => {
         'lock': const VehicleQuickAction(
@@ -358,8 +378,11 @@ class VehicleProfile {
     return resolved.isEmpty ? quickActions : resolved;
   }
 
+  /// [nickname]: pass '' (or [clearNickname]) to remove it.
   VehicleProfile copyWith({
     String? name,
+    String? nickname,
+    bool clearNickname = false,
     String? subtitle,
     VehicleBodyStyle? bodyStyle,
     VehiclePaintColor? paintColor,
@@ -387,6 +410,7 @@ class VehicleProfile {
     return VehicleProfile(
       id: id,
       name: name ?? this.name,
+      nickname: clearNickname ? null : (nickname ?? this.nickname),
       subtitle: subtitle ?? this.subtitle,
       bodyStyle: bodyStyle ?? this.bodyStyle,
       paintColor: paintColor ?? this.paintColor,
@@ -410,6 +434,7 @@ class VehicleProfile {
   Map<String, dynamic> toJson() => {
         'id': id,
         'name': name,
+        if (nickname != null) 'nickname': nickname,
         'subtitle': subtitle,
         'bodyStyle': bodyStyle.name,
         'paintColor': paintColor.name,
@@ -439,6 +464,7 @@ class VehicleProfile {
     return VehicleProfile(
       id: (json['id'] as String?) ?? 'veh_${DateTime.now().millisecondsSinceEpoch}',
       name: (json['name'] as String?) ?? 'Vehicle',
+      nickname: json['nickname'] is String ? json['nickname'] as String : null,
       subtitle: (json['subtitle'] as String?) ?? 'WiCAN PRO • Berry Scripts',
       bodyStyle: style,
       paintColor: paint,

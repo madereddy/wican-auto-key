@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 
 import '../../models/vehicle_profile.dart';
 import 'vehicle_share_sheet.dart';
+import '../theme/app_theme.dart';
+import '../widgets/sheet_chrome.dart';
 
 Color paintSwatchColor(VehiclePaintColor c) {
   switch (c) {
@@ -59,16 +61,7 @@ Future<void> showVehicleSwitcherSheet({
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Center(
-              child: Container(
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: Colors.white24,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
+            const SheetGrabber(),
             const SizedBox(height: 16),
             const Text(
               'Vehicles',
@@ -110,7 +103,7 @@ Future<void> showVehicleSwitcherSheet({
                   children: [
                     Flexible(
                       child: Text(
-                        v.name,
+                        v.displayName,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -123,14 +116,15 @@ Future<void> showVehicleSwitcherSheet({
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                         decoration: BoxDecoration(
-                          color: const Color.fromRGBO(34, 197, 94, 0.16),
+                          color: AppColors.armed.withValues(alpha: 0.14),
                           borderRadius: BorderRadius.circular(6),
                         ),
                         child: const Text(
-                          'AUTO',
+                          'WALK-UP',
                           style: TextStyle(
-                            fontSize: 10,
-                            color: Color(0xFF22C55E),
+                            fontSize: 9.5,
+                            letterSpacing: 0.6,
+                            color: AppColors.armed,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
@@ -139,54 +133,72 @@ Future<void> showVehicleSwitcherSheet({
                   ],
                 ),
                 subtitle: Text(
-                  v.bleDeviceName != null
-                      ? '${v.subtitle} • ${v.bleDeviceName}'
-                      : '${v.subtitle} • Unpaired',
+                  [
+                    if (v.nickname != null) v.name else v.subtitle,
+                    v.bleDeviceName ?? 'Unpaired',
+                  ].join(' · '),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12, color: Colors.white54),
+                  style: const TextStyle(fontSize: 12, color: AppColors.textTertiary),
                 ),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    IconButton(
-                      tooltip: 'Share ${v.name} setup',
-                      visualDensity: VisualDensity.compact,
-                      icon: const Icon(Icons.qr_code_2, size: 18, color: Colors.white54),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        showShareSetupSheet(context: context, vehicle: v);
-                      },
-                    ),
-                    IconButton(
-                      tooltip: 'Edit ${v.name}',
-                      visualDensity: VisualDensity.compact,
-                      icon: const Icon(Icons.edit_outlined, size: 18, color: Colors.white54),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        showVehicleEditorDialog(
-                          context: context,
-                          existing: v,
-                          onSave: (updated) => onEditVehicle(i, updated),
-                        );
-                      },
-                    ),
                     if (selected)
-                      const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 4),
-                        child: Icon(Icons.check_circle, size: 20, color: Color(0xFF38BDF8)),
-                      ),
-                    if (vehicles.length > 1)
-                      IconButton(
-                        tooltip: 'Remove ${v.name}',
-                        visualDensity: VisualDensity.compact,
-                        icon: const Icon(Icons.delete_outline,
-                            size: 19, color: Colors.white38),
-                        onPressed: () {
-                          Navigator.pop(ctx);
-                          onDeleteVehicle(i);
-                        },
-                      ),
+                      const Icon(Icons.check_rounded, size: 20, color: Colors.white),
+                    PopupMenuButton<String>(
+                      tooltip: 'More for ${v.displayName}',
+                      icon: const Icon(Icons.more_horiz_rounded, color: AppColors.textSecondary),
+                      color: AppColors.surfaceHigh,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      onSelected: (choice) async {
+                        switch (choice) {
+                          case 'share':
+                            Navigator.pop(ctx);
+                            showShareSetupSheet(context: context, vehicle: v);
+                          case 'edit':
+                            Navigator.pop(ctx);
+                            showVehicleEditorDialog(
+                              context: context,
+                              existing: v,
+                              onSave: (updated) => onEditVehicle(i, updated),
+                            );
+                          case 'remove':
+                            final ok = await _confirmRemove(ctx, v);
+                            if (ok && ctx.mounted) {
+                              Navigator.pop(ctx);
+                              onDeleteVehicle(i);
+                            }
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        const PopupMenuItem(
+                          value: 'edit',
+                          child: ListTile(
+                            dense: true,
+                            leading: Icon(Icons.edit_outlined, size: 19),
+                            title: Text('Edit'),
+                          ),
+                        ),
+                        const PopupMenuItem(
+                          value: 'share',
+                          child: ListTile(
+                            dense: true,
+                            leading: Icon(Icons.qr_code_2_rounded, size: 19),
+                            title: Text('Share setup'),
+                          ),
+                        ),
+                        if (vehicles.length > 1)
+                          const PopupMenuItem(
+                            value: 'remove',
+                            child: ListTile(
+                              dense: true,
+                              leading: Icon(Icons.delete_outline_rounded, size: 19, color: AppColors.danger),
+                              title: Text('Remove', style: TextStyle(color: AppColors.danger)),
+                            ),
+                          ),
+                      ],
+                    ),
                   ],
                 ),
                 onTap: () {
@@ -210,11 +222,18 @@ Future<void> showVehicleSwitcherSheet({
                 Navigator.pop(ctx);
                 showVehicleTemplatePickerSheet(
                   context: context,
-                  onSelectTemplate: (tpl) => onAddVehicle(
-                    tpl.instantiate(
+                  onSelectTemplate: (tpl) async {
+                    var car = tpl.instantiate(
                       customId: '${tpl.templateId}_${DateTime.now().millisecondsSinceEpoch}',
-                    ),
-                  ),
+                    );
+                    // A second car of the same model: offer a nickname so the
+                    // two can be told apart (home, switcher, notifications).
+                    if (vehicles.any((v) => v.displayName == car.name) && context.mounted) {
+                      final nick = await promptNickname(context, car.name);
+                      if (nick != null) car = car.copyWith(nickname: nick);
+                    }
+                    onAddVehicle(car);
+                  },
                 );
               },
             ),
@@ -267,6 +286,7 @@ Future<void> showVehicleEditorDialog({
 }) {
   final isEdit = existing != null;
   final nameCtrl = TextEditingController(text: existing?.name ?? '');
+  final nickCtrl = TextEditingController(text: existing?.nickname ?? '');
   final subCtrl = TextEditingController(text: existing?.subtitle ?? '');
   final trunkCtrl = TextEditingController(
     text: existing?.trunkLabel ?? 'Tailgate',
@@ -287,7 +307,7 @@ Future<void> showVehicleEditorDialog({
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setDialogState) => AlertDialog(
-        title: Text(isEdit ? 'Edit ${existing.name}' : 'Add Vehicle'),
+        title: Text(isEdit ? 'Edit ${existing.displayName}' : 'Add Vehicle'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -298,6 +318,19 @@ Future<void> showVehicleEditorDialog({
                 decoration: const InputDecoration(
                   labelText: 'Vehicle Name',
                   hintText: 'e.g. 2015 Camry, 2025 Civic, or My Daily',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const ValueKey('nickname_field'),
+                controller: nickCtrl,
+                maxLength: VehicleProfile.maxNicknameLength,
+                textCapitalization: TextCapitalization.words,
+                decoration: const InputDecoration(
+                  labelText: 'Nickname (optional)',
+                  hintText: 'e.g. Sarah\'s Corolla, Work Car',
+                  helperText: 'Shown instead of the name on the home screen and in notifications',
+                  counterText: '',
                 ),
               ),
               const SizedBox(height: 10),
@@ -425,6 +458,8 @@ Future<void> showVehicleEditorDialog({
                 onSave(
                   existing.copyWith(
                     name: name,
+                    nickname: nickCtrl.text,
+                    clearNickname: VehicleProfile.cleanNickname(nickCtrl.text) == null,
                     subtitle: subtitle,
                     bodyStyle: bodyStyle,
                     paintColor: paintColor,
@@ -438,6 +473,7 @@ Future<void> showVehicleEditorDialog({
                   VehicleProfile(
                     id: 'veh_${DateTime.now().millisecondsSinceEpoch}',
                     name: name,
+                    nickname: nickCtrl.text,
                     subtitle: subtitle,
                     bodyStyle: bodyStyle,
                     paintColor: paintColor,
@@ -473,16 +509,7 @@ Future<void> showVehicleTemplatePickerSheet({
         controller: scrollCtrl,
         padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
         children: [
-          Center(
-            child: Container(
-              width: 36,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.white24,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-          ),
+          const SheetGrabber(),
           const SizedBox(height: 14),
           const Text(
             'Sample Vehicle Templates',
@@ -534,4 +561,69 @@ Future<void> showVehicleTemplatePickerSheet({
       ),
     ),
   );
+}
+
+/// Removing a car also forgets its WiCAN pairing and walk-up settings, so it
+/// is never a single tap.
+Future<bool> _confirmRemove(BuildContext context, VehicleProfile v) async {
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (dctx) => AlertDialog(
+      title: Text('Remove ${v.displayName}?'),
+      content: const Text(
+        'Its WiCAN pairing, walk-up settings and battery history are removed from this phone. '
+        'The WiCAN itself and its scripts are not changed.',
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dctx, false), child: const Text('Cancel')),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: AppColors.danger, foregroundColor: Colors.white),
+          onPressed: () => Navigator.pop(dctx, true),
+          child: const Text('Remove'),
+        ),
+      ],
+    ),
+  );
+  return ok ?? false;
+}
+
+/// Asks for a nickname for another car of model [model]. Null = skipped.
+Future<String?> promptNickname(BuildContext context, String model) async {
+  final ctrl = TextEditingController();
+  final result = await showDialog<String>(
+    context: context,
+    builder: (dctx) => AlertDialog(
+      title: const Text('Nickname this car?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'You already have a $model. A nickname keeps the two apart on the home screen '
+            'and in unlock notifications.',
+            style: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const ValueKey('nickname_prompt_field'),
+            controller: ctrl,
+            autofocus: true,
+            maxLength: VehicleProfile.maxNicknameLength,
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(
+              labelText: 'Nickname',
+              hintText: 'e.g. Sarah\'s Corolla',
+              counterText: '',
+            ),
+            onSubmitted: (t) => Navigator.pop(dctx, t),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dctx), child: const Text('Skip')),
+        FilledButton(onPressed: () => Navigator.pop(dctx, ctrl.text), child: const Text('Save')),
+      ],
+    ),
+  );
+  return VehicleProfile.cleanNickname(result);
 }

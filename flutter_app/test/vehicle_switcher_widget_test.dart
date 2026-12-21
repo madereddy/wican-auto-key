@@ -100,4 +100,52 @@ void main() {
     expect(saved!.berryPack, 'toyota_2015_main_body');
     expect(saved!.drivewayTestConfirmed, isFalse);
   });
+
+  testWidgets('removing a car takes the overflow menu and a confirmation', (tester) async {
+    tallScreen(tester);
+    final cars = VehicleProfile.defaults();
+    final removed = <int>[];
+    final selected = <int>[];
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Builder(
+          builder: (ctx) => ElevatedButton(
+            onPressed: () => showVehicleSwitcherSheet(
+              context: ctx,
+              vehicles: cars,
+              selectedIndex: 0,
+              onSelect: selected.add,
+              onAddVehicle: (_) {},
+              onEditVehicle: (_, _) {},
+              onDeleteVehicle: removed.add,
+            ),
+            child: const Text('Open'),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+
+    final second = cars[1].name;
+    await tester.tap(find.byTooltip('More for $second'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remove'));
+    await tester.pumpAndSettle();
+    expect(find.text('Remove $second?'), findsOneWidget);
+
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(removed, isEmpty);
+
+    await tester.tap(find.byTooltip('More for $second'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remove'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
+    await tester.pumpAndSettle();
+    expect(removed, [1]);
+    expect(selected, isEmpty);
+  });
 }

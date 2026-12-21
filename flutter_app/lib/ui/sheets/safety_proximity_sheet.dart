@@ -8,6 +8,8 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import '../../models/vehicle_profile.dart';
 import '../../protocol/wican_ble_http.dart';
 import '../../services/capability_enforcement.dart';
+import '../theme/app_theme.dart';
+import '../widgets/sheet_chrome.dart';
 
 /// Dedicated Walk-Up Safety & Purse RSSI Calibration sheet (Android + iOS).
 Future<void> showSafetyProximitySheet({
@@ -134,47 +136,21 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
         controller: scrollCtrl,
         padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
         children: [
-          Center(
-            child: Container(
-              width: 36,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.white24,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              const Icon(Icons.shield_outlined, color: Color(0xFF22C55E)),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Walk-Up Safety • ${widget.vehicle.name}',
-                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          const Text(
-            'Designed for dark parking lots: unlocks only at close door-handle range after a full walk-away cooldown.',
-            style: TextStyle(fontSize: 12, color: Colors.white60),
+          SheetHeader(
+            leading: const Icon(Icons.shield_outlined, color: AppColors.armed),
+            title: 'Walk-Up Unlock',
+            subtitle: '${widget.vehicle.displayName} · Built for dark parking lots: unlocks only at the '
+                'door handle, after a full walk-away cooldown.',
           ),
           const SizedBox(height: 14),
 
           if (!paired)
             Container(
               padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: const Color.fromRGBO(245, 158, 11, 0.14),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color.fromRGBO(245, 158, 11, 0.4)),
-              ),
+              decoration: glassCardDecoration(tint: AppColors.amber, radius: 14),
               child: const Text(
                 'Pair this vehicle to its WiCAN PRO first before enabling walk-up auto-unlock.',
-                style: TextStyle(fontSize: 12, color: Color(0xFFFCD34D)),
+                style: TextStyle(fontSize: 12, color: Color(0xFFFFE1A8)),
               ),
             ),
 
@@ -182,17 +158,13 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
             Container(
               margin: const EdgeInsets.only(bottom: 10),
               padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: const Color.fromRGBO(245, 158, 11, 0.14),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color.fromRGBO(245, 158, 11, 0.4)),
-              ),
+              decoration: glassCardDecoration(tint: AppColors.amber, radius: 14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
                     _gate.reason,
-                    style: const TextStyle(fontSize: 12, color: Color(0xFFFCD34D)),
+                    style: const TextStyle(fontSize: 12, color: Color(0xFFFFE1A8)),
                   ),
                   if (_gate.needsDrivewayConfirmation)
                     Align(
@@ -305,7 +277,7 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
                           fontFamily: 'monospace',
                           fontSize: 14,
                           color: _liveRssi != null
-                              ? const Color(0xFF38BDF8)
+                              ? AppColors.link
                               : Colors.white70,
                         ),
                       ),
@@ -342,7 +314,7 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text('~12 ft (-78)', style: TextStyle(fontSize: 11, color: Colors.white38)),
-              Text('~4 ft (-62)', style: TextStyle(fontSize: 11, color: Color(0xFF22C55E))),
+              Text('~4 ft (-62)', style: TextStyle(fontSize: 11, color: AppColors.armed)),
               Text('At glass (-48)', style: TextStyle(fontSize: 11, color: Colors.white38)),
             ],
           ),

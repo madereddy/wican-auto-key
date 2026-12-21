@@ -191,7 +191,20 @@ class _BringupWizardScreenState extends State<BringupWizardScreen> {
     final stop = _session.blockingFailure(_plan);
     return Scaffold(
       appBar: AppBar(
-        title: Text('Bring-up • ${widget.vehicleName}'),
+        backgroundColor: Colors.black,
+        surfaceTintColor: Colors.transparent,
+        titleSpacing: 0,
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Bring-Up Checklist',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+            Text(widget.vehicleName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12, color: Colors.white54)),
+          ],
+        ),
         actions: [
           IconButton(
             key: const ValueKey('copy_report'),
