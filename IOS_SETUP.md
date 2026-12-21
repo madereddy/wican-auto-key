@@ -67,6 +67,7 @@ iOS gives apps no background timers, so the native guard is driven entirely by C
 ## 5. Signing & Distribution (Avoid the 7-Day Free Apple ID Trap)
 - **Free Apple ID sideloading:** Provisioning profiles expire every **7 days**, causing the app to silently refuse to launch until re-signed from a Mac. Do **not** rely on 7-day sideloading for a daily-driver car key.
 - **Recommended (Apple Developer Program + TestFlight):** Archive in Xcode → Upload to **App Store Connect → TestFlight** → Invite the tester's Apple ID as an **Internal Tester**. TestFlight builds stay valid for **90 days**, update over-the-air with zero cables, and never require App Store public review.
+- **Every TestFlight upload needs a new, higher build number** (App Store Connect rejects one it has seen). Build with `flutter build ipa --build-number=$(git rev-list --count HEAD)` from `main`, the same number the Android build uses. After installing an update, open the app once: the launch restarts the away clock (walk-up never arms from an update).
 
 ## 6. iOS Troubleshooting Reminders
 - **After flashing a WiCAN PRO firmware update:** iOS caches GATT tables aggressively. If `FFF3`/`FFF4` stop responding, go to **iOS Settings → Bluetooth → (i) next to WiCAN → Forget This Device**, then re-pair inside the app.
