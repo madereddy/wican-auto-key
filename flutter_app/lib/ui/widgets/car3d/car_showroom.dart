@@ -9,6 +9,7 @@ import '../../theme/app_theme.dart';
 import '../ambient_backdrop.dart';
 import 'car_assets.dart';
 import 'car_model.dart';
+import 'car_openings.dart';
 import 'car_renderer.dart';
 
 /// Opens the full-screen 3D showroom for [vehicle].
@@ -69,6 +70,7 @@ class _CarShowroomScreenState extends State<CarShowroomScreen>
   static const CarCamera _home = CarCamera(zoom: 1.3);
   CarCamera _camera = _home;
   bool _lights = true;
+  CarOpenings _openings = CarOpenings.closed;
   late bool _turntable = widget.autoRotate;
   bool _dragging = false;
   ImportedCarModel? _imported;
@@ -238,14 +240,62 @@ class _CarShowroomScreenState extends State<CarShowroomScreen>
                     headlightsOn: _lights,
                     taillightsOn: _lights,
                     groundRatio: 0.70,
+                    openings: _openings,
                   ),
                 ),
               ),
               const Text(
                 'Drag to rotate · Pinch to zoom · Double-tap to reset',
+                textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 11.5, color: AppColors.textTertiary),
               ),
               const SizedBox(height: 14),
+              // An imported model is one solid piece: nothing to open.
+              if (_imported == null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                  child: Row(
+                    children: [
+                      for (final (id, label, open, next) in [
+                        (
+                          'doors',
+                          'Doors',
+                          _openings.doors > 0,
+                          (double v) =>
+                              CarOpenings(doors: v, hood: _openings.hood, trunk: _openings.trunk),
+                        ),
+                        (
+                          'hood',
+                          'Hood',
+                          _openings.hood > 0,
+                          (double v) =>
+                              CarOpenings(doors: _openings.doors, hood: v, trunk: _openings.trunk),
+                        ),
+                        (
+                          'trunk',
+                          widget.vehicle.trunkLabel,
+                          _openings.trunk > 0,
+                          (double v) =>
+                              CarOpenings(doors: _openings.doors, hood: _openings.hood, trunk: v),
+                        ),
+                      ])
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            child: _PanelToggle(
+                              key: ValueKey('open_$id'),
+                              label: label,
+                              open: open,
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                setState(() => _openings = next(open ? 0 : 1));
+                              },
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Row(
@@ -393,6 +443,50 @@ class _RoundToggle extends StatelessWidget {
   }
 }
 
+/// Opens or shuts part of the model. It never sends anything to the car.
+class _PanelToggle extends StatelessWidget {
+  final String label;
+  final bool open;
+  final VoidCallback onTap;
+
+  const _PanelToggle({super.key, required this.label, required this.open, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      toggled: open,
+      label: '$label on the 3D model',
+      excludeSemantics: true,
+      onTap: onTap,
+      child: Material(
+        color: open ? Colors.white : AppColors.glassFill,
+        shape: const StadiumBorder(side: BorderSide(color: AppColors.glassBorder)),
+        child: InkWell(
+          customBorder: const StadiumBorder(),
+          onTap: onTap,
+          child: Container(
+            height: 44,
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: open ? Colors.black : Colors.white,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _SpecTile extends StatelessWidget {
   final String label;
   final String value;
@@ -415,13 +509,16 @@ class _SpecTile extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 2),
-          Text(
-            label.toUpperCase(),
-            style: const TextStyle(
-              fontSize: 9.5,
-              letterSpacing: 0.9,
-              color: AppColors.textSecondary,
-              fontWeight: FontWeight.w600,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              label.toUpperCase(),
+              style: const TextStyle(
+                fontSize: 9.5,
+                letterSpacing: 0.9,
+                color: AppColors.textSecondary,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
           Text(

@@ -1505,6 +1505,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
                             connected: isSelected && connected,
                             proximityArmed: _effective(v).proximity.enabled,
                             flashLights: isSelected && _flashLights,
+                            dragZone: _vehicles.length > 1 ? 0.64 : 1,
                             height: 200,
                           ),
                         ),
@@ -1540,14 +1541,26 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
               mainAxisAlignment: MainAxisAlignment.center,
               children: List.generate(_vehicles.length, (i) {
                 final active = i == _selectedIndex;
-                return AnimatedContainer(
-                  duration: const Duration(milliseconds: 220),
-                  margin: const EdgeInsets.symmetric(horizontal: 3),
-                  width: active ? 16 : 5,
-                  height: 5,
-                  decoration: BoxDecoration(
-                    color: active ? Colors.white : Colors.white24,
-                    borderRadius: BorderRadius.circular(3),
+                return Semantics(
+                  button: true,
+                  selected: active,
+                  label: 'Show ${_vehicles[i].displayName}',
+                  child: GestureDetector(
+                    key: ValueKey('vehicle_dot_$i'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: active ? null : () => unawaited(_switchVehicle(i)),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 220),
+                        width: active ? 16 : 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          color: active ? Colors.white : Colors.white24,
+                          borderRadius: BorderRadius.circular(3),
+                        ),
+                      ),
+                    ),
                   ),
                 );
               }),

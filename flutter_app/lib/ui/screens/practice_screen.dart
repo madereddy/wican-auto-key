@@ -17,6 +17,7 @@ import '../sheets/activity_sheet.dart' show ActivityRow;
 import '../sheets/health_scan_sheet.dart';
 import '../theme/app_theme.dart';
 import '../widgets/car3d/car_model.dart';
+import '../widgets/car3d/car_openings.dart';
 import '../widgets/home_controls.dart';
 import '../widgets/vehicle_silhouette.dart';
 
@@ -155,6 +156,7 @@ class _PracticeScreenState extends State<PracticeScreen> {
                               connected: _s.link.isConnected,
                               proximityArmed: _s.guardState == ProximityState.armedAway,
                               flashLights: _flashing,
+                              openings: CarOpenings(trunk: _s.car.trunkOpen ? 1 : 0),
                               height: 190,
                             ),
                           ),
@@ -180,6 +182,14 @@ class _PracticeScreenState extends State<PracticeScreen> {
                           color: _s.car.locked ? AppColors.textPrimary : AppColors.amber,
                         ),
                       ),
+                      if (_s.car.trunkOpen)
+                        Center(
+                          child: TextButton(
+                            key: const Key('practice_close_trunk'),
+                            onPressed: () => setState(() => _s.car.trunkOpen = false),
+                            child: const Text('Close the trunk by hand'),
+                          ),
+                        ),
                       const SizedBox(height: 18),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceEvenly,

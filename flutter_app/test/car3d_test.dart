@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:wican_auto_key/models/vehicle_profile.dart';
 import 'package:wican_auto_key/ui/widgets/car3d/car_model.dart';
+import 'package:wican_auto_key/ui/widgets/car3d/car_openings.dart';
 import 'package:wican_auto_key/ui/widgets/car3d/car_renderer.dart';
 import 'package:wican_auto_key/ui/widgets/car3d/car_showroom.dart';
 import 'package:wican_auto_key/ui/widgets/home_controls.dart';
+import 'package:wican_auto_key/ui/widgets/vehicle_silhouette.dart';
 
 void main() {
   test('every built-in template has its own 3D shape with matching body style', () {
@@ -73,6 +75,115 @@ void main() {
       expect(along(s.rearGlassBase, s.roofRear), {CarMaterial.glass}, reason: '${s.key} rear window');
       expect(along(s.roofRear, s.roofFront), {CarMaterial.paint}, reason: '${s.key} roof');
     }
+  });
+
+  test('doors, hood and trunk swing outward on every shape', () {
+    ({double x0, double z}) box(CarMesh m) {
+      double hi(double Function(Vec3) f) => m.positions.map(f).reduce((a, b) => a > b ? a : b);
+      return (
+        x0: -hi((p) => -p.x),
+        z: hi((p) => p.z.abs()),
+      );
+    }
+
+    double hoodTop(CarMesh m, CarShape s) => m.positions
+        .where((p) => p.x > s.length * (s.windshieldBase - 0.5) + 0.3)
+        .map((p) => p.y)
+        .reduce((a, b) => a > b ? a : b);
+
+    for (final s in CarShape.catalog.values) {
+      final shut = s.build();
+      final b = box(shut);
+      expect(identical(s.build(const CarOpenings()), shut), isTrue);
+
+      final doors = s.build(const CarOpenings(doors: 1));
+      expect(box(doors).z, greaterThan(b.z + 0.4), reason: '${s.key} doors');
+      // Both sides open, not just one.
+      expect(doors.positions.map((p) => p.z).reduce((a, b) => a < b ? a : b), lessThan(-b.z - 0.4));
+
+      final hood = s.build(const CarOpenings(hood: 1));
+      expect(hoodTop(hood, s), greaterThan(hoodTop(shut, s) + 0.3), reason: '${s.key} hood');
+      expect(box(hood).z, closeTo(b.z, 0.01));
+
+      final open = s.build(const CarOpenings(trunk: 1));
+      final trunk = box(open);
+      double tailTop(CarMesh m) => m.positions
+          .where((p) => p.x < -s.length * 0.38)
+          .map((p) => p.y)
+          .reduce((a, b) => a > b ? a : b);
+      if (s.style == VehicleBodyStyle.sedan) {
+        expect(tailTop(open), greaterThan(tailTop(shut) + 0.2), reason: '${s.key} trunk goes up');
+      } else {
+        expect(trunk.x0, lessThan(b.x0 - 0.3), reason: '${s.key} gate swings out behind');
+      }
+
+      for (final o in const [CarOpenings(doors: 0.5), CarOpenings(doors: 1, hood: 1, trunk: 1)]) {
+        final m = s.build(o);
+        expect(m.indices.length, m.triangleCount * 3);
+        expect(m.depthBias.length, m.triangleCount);
+        expect(m.normals.length, m.positions.length);
+        expect(m.indices.every((i) => i >= 0 && i < m.positions.length), isTrue);
+        expect(m.positions.every((p) => p.x.isFinite && p.y.isFinite && p.z.isFinite), isTrue);
+        expect(m.positions.every((p) => p.y > -0.001), isTrue, reason: '${s.key} through the floor');
+      }
+    }
+  });
+
+  CarRenderPainter painterOf(WidgetTester t) => t
+      .widgetList<CustomPaint>(find.byType(CustomPaint))
+      .map((w) => w.painter)
+      .whereType<CarRenderPainter>()
+      .single;
+
+  testWidgets('Showroom turns by itself and opens doors, hood and trunk', (t) async {
+    await t.pumpWidget(MaterialApp(home: CarShowroomScreen(vehicle: VehicleProfile.defaults().first)));
+    final yaw = painterOf(t).camera.yaw;
+    for (var i = 0; i < 10; i++) {
+      await t.pump(const Duration(milliseconds: 100));
+    }
+    expect(painterOf(t).camera.yaw, greaterThan(yaw + 0.1), reason: 'turntable');
+
+    for (final id in ['doors', 'hood', 'trunk']) {
+      await t.tap(find.byKey(ValueKey('open_$id')));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 300));
+      expect(painterOf(t).openings.isClosed, isFalse);
+      await t.pump(const Duration(milliseconds: 800));
+    }
+    expect(painterOf(t).openings, const CarOpenings(doors: 1, hood: 1, trunk: 1));
+    await t.tap(find.byKey(const ValueKey('open_doors')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 800));
+    expect(painterOf(t).openings, const CarOpenings(hood: 1, trunk: 1));
+  });
+
+  testWidgets('Dragging the home car turns it; the edges still swipe to the next car', (t) async {
+    final pages = PageController();
+    addTearDown(pages.dispose);
+    await t.pumpWidget(MaterialApp(
+      home: PageView(
+        controller: pages,
+        children: [
+          for (final style in [VehicleBodyStyle.sedan, VehicleBodyStyle.suv])
+            VehicleHeroStage(
+              bodyStyle: style,
+              connected: false,
+              proximityArmed: false,
+              flashLights: false,
+              dragZone: 0.64,
+            ),
+        ],
+      ),
+    ));
+    final yaw = painterOf(t).camera.yaw;
+    await t.drag(find.byKey(const ValueKey('hero_drag_zone')), const Offset(-150, 0));
+    await t.pumpAndSettle();
+    expect(painterOf(t).camera.yaw, greaterThan(yaw + 1));
+    expect(pages.page, 0);
+
+    await t.dragFrom(const Offset(780, 100), const Offset(-600, 0));
+    await t.pumpAndSettle();
+    expect(pages.page, 1);
   });
 
   testWidgets('Car3DView paints every model at several camera angles', (tester) async {

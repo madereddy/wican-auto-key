@@ -2,11 +2,13 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 
 import '../../models/vehicle_profile.dart';
 import '../theme/app_theme.dart';
 import 'car3d/car_assets.dart';
 import 'car3d/car_model.dart';
+import 'car3d/car_openings.dart';
 import 'car3d/car_renderer.dart';
 
 /// Body colour ramp (highlight, mid, shadow) for each paint finish.
@@ -43,6 +45,14 @@ class VehicleHeroStage extends StatefulWidget {
   final CarCamera camera;
   final double height;
 
+  /// Doors, hood and trunk. Only for a car whose state is really known (the
+  /// practice car): a real one gives no such feedback.
+  final CarOpenings openings;
+
+  /// Middle share of the width where a sideways drag turns the car. Below 1
+  /// the outer edges stay free, e.g. to swipe to the next car.
+  final double dragZone;
+
   const VehicleHeroStage({
     super.key,
     required this.bodyStyle,
@@ -53,6 +63,8 @@ class VehicleHeroStage extends StatefulWidget {
     this.shape,
     this.camera = CarCamera.hero,
     this.height = 200,
+    this.openings = CarOpenings.closed,
+    this.dragZone = 1,
   });
 
   @override
@@ -60,8 +72,12 @@ class VehicleHeroStage extends StatefulWidget {
 }
 
 class _VehicleHeroStageState extends State<VehicleHeroStage>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   static const double _groundRatio = 0.80;
+  static const double _yawPerPixel = 0.011; // same feel as the showroom
+
+  late final AnimationController _yaw =
+      AnimationController.unbounded(vsync: this, value: widget.camera.yaw);
 
   late final AnimationController _pulse = AnimationController(
     vsync: this,
@@ -93,6 +109,7 @@ class _VehicleHeroStageState extends State<VehicleHeroStage>
   @override
   void dispose() {
     _pulse.dispose();
+    _yaw.dispose();
     super.dispose();
   }
 
@@ -134,13 +151,36 @@ class _VehicleHeroStageState extends State<VehicleHeroStage>
                 ),
               ),
               Positioned.fill(
-                child: VehicleCar3D(
-                  shape: widget.shape ?? CarShape.forStyle(widget.bodyStyle),
-                  paintColor: widget.paintColor,
-                  camera: widget.camera,
-                  headlightsOn: widget.connected || widget.flashLights,
-                  taillightsOn: widget.flashLights,
-                  groundRatio: _groundRatio,
+                child: AnimatedBuilder(
+                  animation: _yaw,
+                  builder: (_, _) => VehicleCar3D(
+                    shape: widget.shape ?? CarShape.forStyle(widget.bodyStyle),
+                    paintColor: widget.paintColor,
+                    camera: widget.camera.copyWith(yaw: _yaw.value),
+                    headlightsOn: widget.connected || widget.flashLights,
+                    taillightsOn: widget.flashLights,
+                    groundRatio: _groundRatio,
+                    openings: widget.openings,
+                  ),
+                ),
+              ),
+              Positioned(
+                left: c.maxWidth * (1 - widget.dragZone) / 2,
+                width: c.maxWidth * widget.dragZone,
+                top: 0,
+                bottom: 0,
+                // Sideways only, so the page still scrolls up and down.
+                child: GestureDetector(
+                  key: const ValueKey('hero_drag_zone'),
+                  behavior: HitTestBehavior.translucent,
+                  onHorizontalDragStart: (_) => _yaw.stop(),
+                  onHorizontalDragUpdate: (d) => _yaw.value -= d.delta.dx * _yawPerPixel,
+                  onHorizontalDragEnd: (d) => _yaw.animateWith(FrictionSimulation(
+                    0.04,
+                    _yaw.value,
+                    -d.velocity.pixelsPerSecond.dx * _yawPerPixel * 0.5,
+                    tolerance: const Tolerance(velocity: 0.02, distance: 0.002),
+                  )),
                 ),
               ),
             ],

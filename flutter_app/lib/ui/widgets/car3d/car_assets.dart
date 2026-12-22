@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart';
 
 import '../../../models/vehicle_profile.dart';
 import 'car_model.dart';
+import 'car_openings.dart';
 import 'car_renderer.dart';
 import 'gltf_loader.dart';
 
@@ -98,6 +99,10 @@ class VehicleCar3D extends StatefulWidget {
   final bool headlightsOn;
   final bool taillightsOn;
   final double groundRatio;
+
+  /// Doors, hood and trunk; a change swings them there. Imported models are
+  /// one solid piece and stay shut.
+  final CarOpenings openings;
   final ValueChanged<ImportedCarModel?>? onModel;
 
   const VehicleCar3D({
@@ -108,6 +113,7 @@ class VehicleCar3D extends StatefulWidget {
     this.headlightsOn = false,
     this.taillightsOn = false,
     this.groundRatio = 0.78,
+    this.openings = CarOpenings.closed,
     this.onModel,
   });
 
@@ -144,14 +150,27 @@ class _VehicleCar3DState extends State<VehicleCar3D> {
 
   @override
   Widget build(BuildContext context) {
-    return Car3DView(
-      shape: widget.shape,
-      mesh: _model?.mesh,
-      paintColor: widget.paintColor,
-      camera: widget.camera,
-      headlightsOn: widget.headlightsOn,
-      taillightsOn: widget.taillightsOn,
-      groundRatio: widget.groundRatio,
+    return TweenAnimationBuilder<CarOpenings>(
+      tween: _OpeningsTween(begin: widget.openings, end: widget.openings),
+      duration: const Duration(milliseconds: 750),
+      curve: Curves.easeInOutCubic,
+      builder: (_, openings, _) => Car3DView(
+        shape: widget.shape,
+        mesh: _model?.mesh,
+        paintColor: widget.paintColor,
+        camera: widget.camera,
+        headlightsOn: widget.headlightsOn,
+        taillightsOn: widget.taillightsOn,
+        groundRatio: widget.groundRatio,
+        openings: openings,
+      ),
     );
   }
+}
+
+class _OpeningsTween extends Tween<CarOpenings> {
+  _OpeningsTween({super.begin, super.end});
+
+  @override
+  CarOpenings lerp(double t) => CarOpenings.lerp(begin!, end!, t);
 }

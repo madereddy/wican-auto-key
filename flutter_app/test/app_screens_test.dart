@@ -204,7 +204,8 @@ void main() {
     await s.open(find.text('Check Engine'), 'check_engine_empty');
     await s.open(find.text('Is my WiCAN ready?'), 'ready_check');
     await s.open(find.text('Practice Mode'), 'practice');
-    expect(s.shots, hasLength(12));
+    await s.open(find.byTooltip('View in 3D'), 'showroom');
+    expect(s.shots, hasLength(13));
   });
 
   testWidgets('phone, paired with history: status cards, switcher, wizard', (t) async {
@@ -234,6 +235,19 @@ void main() {
     await s.open(find.text('Sensors'), 'sensors');
     await s.open(find.text('Drive Cockpit'), 'drive');
     await s.open(find.text('Practice Mode'), 'practice');
+    await s.open(find.byTooltip('View in 3D'), 'showroom', popBack: false);
+    for (final id in ['doors', 'hood', 'trunk']) {
+      await t.tap(find.byKey(ValueKey('open_$id')));
+    }
+    await s.settle();
+    await s.shot('showroom_open');
+    await s.back();
+    // The page dots switch cars too: the middle of the stage turns the car.
+    await t.tap(find.byKey(const ValueKey('vehicle_dot_1')));
+    await s.settle();
+    await s.scrollHomeToTop();
+    await s.shot('home_second_car');
+    expect(find.text(VehicleProfile.defaults()[1].displayName), findsWidgets);
   });
 
   testWidgets('small phone, large text, paired', (t) async {

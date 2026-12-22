@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import '../../../models/vehicle_profile.dart';
 import '../vehicle_silhouette.dart' show paintRamp;
 import 'car_model.dart';
+import 'car_openings.dart';
 
 /// Orbit camera around the car. [yaw] 0 = pure side view (right side facing
 /// the viewer); positive yaw swings the nose toward the viewer.
@@ -53,6 +54,9 @@ class CarRenderPainter extends CustomPainter {
   final bool reflection;
   final bool shadow;
 
+  /// Doors, hood and trunk pose; ignored for an imported [mesh].
+  final CarOpenings openings;
+
   /// Fraction of the canvas height where the ground line sits.
   final double groundRatio;
 
@@ -65,6 +69,7 @@ class CarRenderPainter extends CustomPainter {
     this.taillightsOn = false,
     this.reflection = true,
     this.shadow = true,
+    this.openings = CarOpenings.closed,
     this.groundRatio = 0.78,
   });
 
@@ -74,7 +79,7 @@ class CarRenderPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
-    final mesh = this.mesh ?? shape.build();
+    final mesh = this.mesh ?? shape.build(openings);
     final proj = _Projector(mesh, camera, size, groundRatio);
 
     if (shadow) _paintShadow(canvas, proj, mesh);
@@ -248,6 +253,17 @@ class CarRenderPainter extends CustomPainter {
       case CarMaterial.bedliner:
         r = g = b = 0.035;
         ambK = 0.7;
+      case CarMaterial.interior:
+        r = 0.115;
+        g = 0.12;
+        b = 0.13;
+        ambK = 0.55 + 0.35 * sky;
+      case CarMaterial.seat:
+        r = 0.27;
+        g = 0.265;
+        b = 0.26;
+        specK = 0.08;
+        ambK = 0.35 + 0.35 * sky;
       case CarMaterial.headlight:
         if (headlightsOn) return const Color(0xFFF4FAFF).toARGB32();
         r = 0.55;
@@ -286,6 +302,7 @@ class CarRenderPainter extends CustomPainter {
       old.taillightsOn != taillightsOn ||
       old.reflection != reflection ||
       old.shadow != shadow ||
+      old.openings != openings ||
       old.groundRatio != groundRatio;
 }
 
@@ -354,6 +371,7 @@ class Car3DView extends StatelessWidget {
   final bool taillightsOn;
   final bool reflection;
   final double groundRatio;
+  final CarOpenings openings;
 
   const Car3DView({
     super.key,
@@ -365,6 +383,7 @@ class Car3DView extends StatelessWidget {
     this.taillightsOn = false,
     this.reflection = true,
     this.groundRatio = 0.78,
+    this.openings = CarOpenings.closed,
   });
 
   @override
@@ -381,6 +400,7 @@ class Car3DView extends StatelessWidget {
           taillightsOn: taillightsOn,
           reflection: reflection,
           groundRatio: groundRatio,
+          openings: openings,
         ),
       ),
     );

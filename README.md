@@ -27,7 +27,7 @@ Includes starter vehicle templates for both **2015-era** and **2025-era** vehicl
 - **Check Engine:** trouble codes in plain words, with the scan date and earlier codes.
 
 ### 2. Live Driving Cockpit & OBD-II Sensors
-- **Tesla-Authentic Single-Scroll Home Screen:** No bottom tab bar—swipe horizontally across vehicles, long-press the 3–5 icon monochrome Quick Controls bar to customize, and open full-screen **Drive Cockpit** or **Sensors & Health** views.
+- **Tesla-Authentic Single-Scroll Home Screen:** No bottom tab bar—drag the 3D car to turn it, swipe from the screen edges (or tap the dots) to change vehicles, open its doors, hood and trunk in the 3D studio, long-press the 3–5 icon monochrome Quick Controls bar to customize, and open full-screen **Drive Cockpit** or **Sensors & Health** views.
 - **Sweeping Digital Tachometer + Speedometer Cluster:** Animated RPM arc with redline zone, tabular MPH / km/h readout, Engine Load & Throttle bars, and automatic **2-column Landscape Dash Mode** (`>= 680 px`) with screen keep-awake (`wakelock_plus`).
 - **Thermal Monitor Trio (with Rolling 60-Point Sparklines):** Coolant Temp (`01 05`), Engine Oil Temp (`01 5C`, shows `N/A` cleanly on engines without a thermistor), and Trans/CVT Fluid Temp (with automatic `SVC WINDOW` indicator for 35–45 °C checks).
 - **Custom Thermal Alert Chimes, 0–60 Timer & Auto-Drive:** Configurable caution/critical alert ceilings with chimes & haptics, automatic 0–60 mph / 0–100 km/h stopwatch, trip computer + CSV export, and optional auto-switch to Drive mode on engine start.

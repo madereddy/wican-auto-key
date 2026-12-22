@@ -2,6 +2,7 @@
 import 'dart:math' as math;
 
 import '../../../models/vehicle_profile.dart';
+import 'car_openings.dart';
 
 /// A 3D point / direction (metres). Tiny on purpose: the renderer only needs
 /// add, scale, dot, cross and normalise.
@@ -33,6 +34,10 @@ enum CarMaterial {
   bedliner,
   headlight,
   taillight,
+
+  /// Inner skins, carpets and dashboard, seen once a panel is open.
+  interior,
+  seat,
 
   /// Imported-model surface with its own base colour (see [CarMesh.customColors]).
   custom,
@@ -289,10 +294,23 @@ class CarShape {
 
   // ---- Mesh generation ----------------------------------------------------
 
-  static final Map<String, CarMesh> _cache = {};
+  static final Map<String, CarRig> _cache = {};
 
-  /// Builds (and caches) the triangle mesh.
-  CarMesh build() => _cache.putIfAbsent(_cacheKey, () => _CarMeshBuilder(this).build());
+  /// Last posed mesh: a still car is redrawn from every angle, so only
+  /// re-pose while a panel moves.
+  static (String, CarOpenings, CarMesh)? _lastPose;
+
+  /// Builds (and caches) the triangle mesh, with panels opened as asked.
+  CarMesh build([CarOpenings openings = CarOpenings.closed]) {
+    final key = _cacheKey;
+    final rig = _cache.putIfAbsent(key, () => _CarMeshBuilder(this).build());
+    if (openings.isClosed) return rig.closed;
+    final last = _lastPose;
+    if (last != null && last.$1 == key && last.$2 == openings) return last.$3;
+    final mesh = rig.pose(openings);
+    _lastPose = (key, openings, mesh);
+    return mesh;
+  }
 
   String get _cacheKey =>
       '$key|$length|$width|$height|$wheelbase|$wheelRadius|$windshieldBase|$roofRear|$rearGlassBase|$deckRatio|$hoodRatio|$grille|$chromeWing|$roofRails|$archCladding';
@@ -327,7 +345,13 @@ class _CarMeshBuilder {
   final List<int> _idx = [];
   final List<CarMaterial> _mat = [];
   final List<double> _bias = [];
+  final List<CarPanel?> _panels = [];
+  final List<bool> _shell = [], _covered = [];
   double _currentBias = 0;
+
+  /// Tags for the triangles being added (see [CarRig]).
+  CarPanel? _panel;
+  bool _isShell = false, _isCovered = false;
 
   static const int _ring = 28;
 
@@ -341,6 +365,9 @@ class _CarMeshBuilder {
     _idx..add(a)..add(b)..add(c);
     _mat.add(m);
     _bias.add(_currentBias);
+    _panels.add(_panel);
+    _shell.add(_isShell);
+    _covered.add(_isCovered);
   }
 
   double _x(double t) => -s.length / 2 + t * s.length;
@@ -441,6 +468,12 @@ class _CarMeshBuilder {
         ts.add((ax + e * r * 1.004 + s.length / 2) / s.length);
       }
     }
+    ts.addAll([
+      _doorRear, _bPillar - _pillarHalf, _bPillar + _pillarHalf, _doorFront,
+      _hoodRear, _hoodFront,
+      if (s.style != VehicleBodyStyle.truck) _lidFront,
+      s.rearGlassBase, s.windshieldBase,
+    ]);
     return ts.where((t) => t >= 0 && t <= 1).toList()..sort();
   }();
 
@@ -451,11 +484,69 @@ class _CarMeshBuilder {
   late final double _doorRear = math.max((_rearAxleX + s.wheelRadius * 1.05 + s.length / 2) / s.length,
       s.style == VehicleBodyStyle.truck ? s.roofRear + 0.008 : 0);
   late final double _bPillar = (_doorFront + _doorRear) / 2;
+  static const double _pillarHalf = 0.007;
 
-  CarMesh build() {
+  /// Hood and boot-lid shut lines (the liftgate takes the whole tail).
+  late final double _hoodRear = s.windshieldBase + 0.008;
+  static const double _hoodFront = 0.972;
+  late final double _lidFront =
+      s.style == VehicleBodyStyle.sedan ? s.rearGlassBase - 0.012 : s.rearGlassBase;
+
+  /// Ring segments between which panels are cut out of the body shell.
+  static const int _shoulder = 4, _sill = -3;
+
+  CarPanel? _doorAt(double t, double side) {
+    if (t <= _doorRear || t >= _doorFront || (t - _bPillar).abs() < _pillarHalf) return null;
+    // The nose is +x and up is +y, so the car's right-hand side is +z.
+    return t > _bPillar
+        ? (side > 0 ? CarPanel.frontRightDoor : CarPanel.frontLeftDoor)
+        : (side > 0 ? CarPanel.rearRightDoor : CarPanel.rearLeftDoor);
+  }
+
+  /// Panel at station [t], ring segment [k] of the body shell.
+  CarPanel? _shellPanel(double t, int k) {
+    if (k >= _shoulder && k < _ring ~/ 2 - _shoulder) {
+      if (t > _hoodRear && t < _hoodFront) return CarPanel.hood;
+      if (s.style != VehicleBodyStyle.truck && t < _lidFront) return CarPanel.trunk;
+      return null;
+    }
+    final right = k > _ring ~/ 2 ? k - _ring : k;
+    if (right >= _sill && right < _shoulder) return _doorAt(t, 1);
+    final left = _ring ~/ 2 - 1 - k;
+    if (left >= _sill && left < _shoulder) return _doorAt(t, -1);
+    return null;
+  }
+
+  Map<CarPanel, CarHinge> _hinges() {
+    double top(double t) => _surf(t, math.pi / 2).y;
+    const up = Vec3(0, 1, 0), across = Vec3(0, 0, 1);
+    CarHinge door(double t, double side) =>
+        CarHinge(Vec3(_x(t), 0, side * _halfWidth(t)), up, side * 1.05);
+    return {
+      CarPanel.frontLeftDoor: door(_doorFront, -1),
+      CarPanel.frontRightDoor: door(_doorFront, 1),
+      CarPanel.rearLeftDoor: door(_bPillar - _pillarHalf, -1),
+      CarPanel.rearRightDoor: door(_bPillar - _pillarHalf, 1),
+      CarPanel.hood: CarHinge(Vec3(_x(_hoodRear), top(_hoodRear), 0), across, 0.95),
+      CarPanel.trunk: switch (s.style) {
+        VehicleBodyStyle.sedan =>
+          CarHinge(Vec3(_x(_lidFront), top(_lidFront), 0), across, -1.25),
+        VehicleBodyStyle.suv =>
+          CarHinge(Vec3(_x(s.roofRear), s.height * 0.985, 0), across, -1.45),
+        VehicleBodyStyle.truck => CarHinge(_surf(0, _gateSill * 2 * math.pi / _ring), across, 1.5),
+      },
+    };
+  }
+
+  /// Lowest ring level of the opening in the rear face.
+  late final int _gateSill = s.style == VehicleBodyStyle.sedan ? 0 : -1;
+
+  CarRig build() {
+    _isShell = true;
     _buildBody();
     _currentBias = -0.35;
     _buildGreenhouse();
+    _isShell = false;
     _currentBias = -0.08;
     _buildDoors();
     _currentBias = -0.30;
@@ -469,17 +560,34 @@ class _CarMeshBuilder {
         _buildWheel(ax, side);
       }
     }
-    return CarMesh(
-      positions: _pos,
-      normals: _smoothNormals(),
-      indices: _idx,
-      materials: _mat,
-      depthBias: _bias,
-      length: s.length,
-      width: s.width,
-      height: s.height,
+    CarMesh part(void Function(_CarMeshBuilder) fill) {
+      final b = _CarMeshBuilder(s).._currentBias = 0.10;
+      fill(b);
+      return b._mesh();
+    }
+
+    return CarRig(
+      closed: _mesh(),
+      panels: _panels,
+      shell: _shell,
+      covered: _covered,
+      hinges: _hinges(),
+      cabin: part((b) => b._buildCabin()),
+      engineBay: part((b) => b._buildEngineBay()),
+      cargo: part((b) => b._buildCargo()),
     );
   }
+
+  CarMesh _mesh() => CarMesh(
+        positions: _pos,
+        normals: _smoothNormals(),
+        indices: _idx,
+        materials: _mat,
+        depthBias: _bias,
+        length: s.length,
+        width: s.width,
+        height: s.height,
+      );
 
   void _buildBody() {
     final rings = <List<int>>[
@@ -499,30 +607,59 @@ class _CarMeshBuilder {
             math.sin(ang) > 0.93) {
           m = CarMaterial.bedliner;
         }
+        _panel = _shellPanel(t, k);
+        // The loft runs on under the cabin; it would cut the open cabin in half.
+        _isCovered = k >= _shoulder &&
+            k < _ring ~/ 2 - _shoulder &&
+            t > s.rearGlassBase &&
+            t < s.windshieldBase;
         _tri(a, c, b, m);
         _tri(a, d, c, m);
       }
     }
-    // End caps (bumpers).
+    _panel = null;
+    _isCovered = false;
+    // End caps (bumpers), in level strips cut in three so the boot lid or
+    // tailgate can be taken out of the middle.
+    const half = _ring ~/ 2, top = _ring ~/ 4;
+    final keep = s.style == VehicleBodyStyle.truck ? 0.76 : 0.46;
     for (final end in [0, rings.length - 1]) {
-      final ring = rings[end];
-      var cx = 0.0, cy = 0.0, cz = 0.0;
-      for (final i in ring) {
-        cx += _pos[i].x;
-        cy += _pos[i].y;
-        cz += _pos[i].z;
-      }
       final n = Vec3(end == 0 ? -1 : 1, 0, 0);
-      final center = _v(Vec3(cx / ring.length, cy / ring.length, cz / ring.length), n);
-      final capRing = [for (final i in ring) _v(_pos[i], n)];
-      for (var k = 0; k < _ring; k++) {
-        final a = capRing[k], b = capRing[(k + 1) % _ring];
-        if (end == 0) {
-          _tri(center, a, b, CarMaterial.paint);
-        } else {
-          _tri(center, b, a, CarMaterial.paint);
+      final cut = _halfWidth(_bodyT[end]) * keep;
+      final levels = [
+        for (var j = -top; j <= top; j++)
+          () {
+            final r = _pos[rings[end][j % _ring]], l = _pos[rings[end][(half - j) % _ring]];
+            final c = math.min(cut, r.z.abs() * 0.98);
+            return [
+              _v(l, n), _v(Vec3(l.x, l.y, -c), n), _v(Vec3(r.x, r.y, c), n), _v(r, n), //
+            ];
+          }(),
+      ];
+      for (var j = 0; j + 1 < levels.length; j++) {
+        final lv = j - top;
+        for (var i = 0; i < 3; i++) {
+          final gate = end == 0 &&
+              lv >= _gateSill &&
+              (i == 1 ||
+                  s.style == VehicleBodyStyle.suv ||
+                  (s.style == VehicleBodyStyle.sedan && lv >= _shoulder));
+          _panel = gate ? CarPanel.trunk : null;
+          final a = levels[j][i], b = levels[j][i + 1];
+          final c = levels[j + 1][i + 1], d = levels[j + 1][i];
+          for (final t in [(a, b, c), (a, c, d)]) {
+            // Strips shrink to a point at the top and bottom of the face.
+            final area = (_pos[t.$2] - _pos[t.$1]).cross(_pos[t.$3] - _pos[t.$1]);
+            if (area.length < 1e-9) continue;
+            if (area.x * n.x > 0) {
+              _tri(t.$1, t.$2, t.$3, CarMaterial.paint);
+            } else {
+              _tri(t.$1, t.$3, t.$2, CarMaterial.paint);
+            }
+          }
         }
       }
+      _panel = null;
     }
   }
 
@@ -536,6 +673,7 @@ class _CarMeshBuilder {
     final ts = <double>{
       for (var i = 0; i <= 22; i++) t0 + (t1 - t0) * i / 22,
       s.roofFront, s.roofRear, b - 0.007, b + 0.007,
+      _doorFront, if (_doorRear > t0) _doorRear,
       // SUVs have a third side window behind the rear door.
       if (suv) ...[c0 - 0.007, c0 + 0.007, s.roofRear + 0.012],
     }.toList()
@@ -573,12 +711,18 @@ class _CarMeshBuilder {
         } else {
           m = t > s.roofFront || t < s.roofRear ? CarMaterial.glass : CarMaterial.paint;
         }
+        _panel = fromSide < 2
+            ? _doorAt(t, k < n ~/ 2 ? -1 : 1)
+            : suv && fromSide > 2 && t < s.roofRear
+                ? CarPanel.trunk
+                : null;
         final a = rings[i][k], b1 = rings[i][k + 1];
         final c = rings[i + 1][k + 1], d = rings[i + 1][k];
         _tri(a, b1, c, m);
         _tri(a, c, d, m);
       }
     }
+    _panel = null;
   }
 
   /// A panel lying on the body side, given by corners in (t, angle) and lifted
@@ -625,12 +769,15 @@ class _CarMeshBuilder {
         final p0 = _surf(tEdge, a(lo)), p1 = _surf(tEdge, a(hi));
         final x = p0.x + face * 0.007;
         final h = p1.y - p0.y;
+        // A liftgate carries the inner half of the tail lamps.
+        if (face < 0 && s.style == VehicleBodyStyle.suv) _panel = CarPanel.trunk;
         _face([
           Vec3(x, p0.y, p0.z),
           Vec3(x, p1.y, p1.z),
           Vec3(x, p1.y - h * 0.10, p1.z * inward),
           Vec3(x, p0.y + h * innerLift, p0.z * inward),
         ], m, Vec3(face, 0, 0));
+        _panel = null;
       }
 
       lamp(1.0, tall ? 0.945 : 0.925, 0.09, 0.50, 0.30, 0.56, 0.52, 0.35, CarMaterial.headlight);
@@ -652,9 +799,11 @@ class _CarMeshBuilder {
             CarMaterial.trim, nu: 1, nv: 8, lift: 0.003);
       }
       for (final t in [_bPillar + 0.022, rear + 0.022]) {
+        _panel = _doorAt(t, side);
         _patch([(t, 0.155), (t + 0.034, 0.155), (t + 0.034, 0.215), (t, 0.215)], side,
             CarMaterial.chrome, nu: 1, nv: 1, lift: 0.018);
       }
+      _panel = null;
     }
   }
 
@@ -680,8 +829,13 @@ class _CarMeshBuilder {
         const from = -0.30, to = math.pi + 0.30;
         for (var k = 0; k < segs; k++) {
           final a0 = from + (to - from) * k / segs, a1 = from + (to - from) * (k + 1) / segs;
+          final mid = at((r0 + r1) / 2, (a0 + a1) / 2);
+          final tMid = (mid.x + s.length / 2) / s.length;
+          final onDoor = mid.y > _surf(tMid, (_sill + 1.5) * 2 * math.pi / _ring).y;
+          _panel = onDoor ? _doorAt(tMid, side) : null;
           _face([at(r0, a0), at(r1, a0), at(r1, a1), at(r0, a1)], CarMaterial.trim,
               Vec3(0, 0, side));
+          _panel = null;
         }
       }
     }
@@ -764,6 +918,7 @@ class _CarMeshBuilder {
     final ym = _spline(_topLine, tm) + 0.035;
     final hwm = _halfWidth(tm) * 0.97;
     for (final side in [-1.0, 1.0]) {
+      _panel = side > 0 ? CarPanel.frontRightDoor : CarPanel.frontLeftDoor;
       _box(Vec3(_x(tm), ym, side * (hwm + 0.045)), const Vec3(0.045, 0.04, 0.06),
           CarMaterial.paint);
       _face([
@@ -773,6 +928,7 @@ class _CarMeshBuilder {
         Vec3(_x(tm) - 0.047, ym - 0.03, side * (hwm + 0.095)),
       ], CarMaterial.glass, const Vec3(-1, 0, 0));
     }
+    _panel = null;
     _currentBias = -0.45;
 
     // Roof rails.
@@ -794,12 +950,142 @@ class _CarMeshBuilder {
         ? s.beltRatio * s.height * 0.62
         : _spline(_topLine, 0.0) * 0.78;
     final xr = -s.length / 2 - 0.006;
+    _panel = CarPanel.trunk;
     _face([
       Vec3(xr, yr - 0.08, -0.17),
       Vec3(xr, yr + 0.08, -0.17),
       Vec3(xr, yr + 0.08, 0.17),
       Vec3(xr, yr - 0.08, 0.17),
     ], CarMaterial.trim, const Vec3(-1, 0, 0));
+    _panel = null;
+  }
+
+  // ---- What you see with something open -----------------------------------
+
+  static const _up = Vec3(0, 1, 0);
+
+  /// Half width between the wheels, clear of the tyres.
+  late final double _tub = s.width * 0.37 - 0.075;
+
+  /// Wall across the car at station [t], visible from both sides.
+  void _bulkhead(double t) {
+    final pts = [
+      for (var k = 0; k < _ring; k++)
+        () {
+          final p = _surf(t, k / _ring * 2 * math.pi);
+          return Vec3(p.x, p.y - 0.08, p.z * 0.95);
+        }(),
+    ];
+    _face(pts, CarMaterial.interior, const Vec3(1, 0, 0));
+    _face(pts, CarMaterial.interior, const Vec3(-1, 0, 0));
+  }
+
+  /// Floor at [y] from [x0] to [x1] with side walls up to [wall].
+  void _tray(double x0, double x1, double y, double wall) {
+    const n = 5;
+    for (var i = 0; i < n; i++) {
+      final a = x0 + (x1 - x0) * i / n, b = x0 + (x1 - x0) * (i + 1) / n;
+      _face([Vec3(a, y, -_tub), Vec3(b, y, -_tub), Vec3(b, y, _tub), Vec3(a, y, _tub)],
+          CarMaterial.interior, _up);
+      if (wall <= y) continue;
+      for (final side in [-1.0, 1.0]) {
+        final z = side * _tub, zo = side * s.width * 0.40;
+        _face([Vec3(a, y, z), Vec3(b, y, z), Vec3(b, wall, z), Vec3(a, wall, z)],
+            CarMaterial.interior, Vec3(0, 0, -side));
+        _face([Vec3(a, wall, z), Vec3(b, wall, z), Vec3(b, wall, zo), Vec3(a, wall, zo)],
+            CarMaterial.interior, _up);
+      }
+    }
+  }
+
+  late final double _rearSeatX = _x(_doorRear) + 0.26;
+
+  void _buildCabin() {
+    final h = s.height, belt = s.beltRatio * h;
+    final floor = s.groundClearance + 0.10;
+    final xDash = _x(s.windshieldBase) - 0.10;
+    _tray(_rearSeatX - 0.3, _x(s.windshieldBase), floor, 0);
+    _bulkhead(s.windshieldBase + 0.004);
+    if (s.style != VehicleBodyStyle.suv) {
+      _bulkhead((_rearSeatX - 0.40 + s.length / 2) / s.length);
+    }
+
+    void seat(double x, double z, double w) {
+      final y = floor + h * 0.17;
+      _box(Vec3(x, y, z), Vec3(0.25, 0.07, w), CarMaterial.seat);
+      _box(Vec3(x, (floor + y) / 2 - 0.03, z), Vec3(0.20, (y - floor) / 2 - 0.03, w * 0.8),
+          CarMaterial.interior);
+      _box(Vec3(x - 0.27, y + h * 0.20, z), Vec3(0.06, h * 0.21, w), CarMaterial.seat);
+    }
+
+    final zs = s.width * 0.205;
+    for (final z in [-zs, zs]) {
+      seat(_x(_bPillar) + 0.12, z, 0.24);
+      _box(Vec3(_x(_bPillar) - 0.16, floor + h * 0.62, z), const Vec3(0.045, 0.07, 0.12),
+          CarMaterial.seat);
+    }
+    seat(_rearSeatX, 0, s.width * 0.34);
+
+    _box(Vec3(xDash, belt - 0.13, 0), Vec3(0.13, 0.11, s.width * 0.37), CarMaterial.interior);
+    _box(Vec3((xDash + _x(_bPillar)) / 2, floor + 0.17, 0), const Vec3(0.40, 0.15, 0.10),
+        CarMaterial.interior);
+    // Steering wheel, left-hand drive.
+    const segs = 14;
+    Vec3 rim(double r, int k) {
+      final a = k / segs * 2 * math.pi;
+      return Vec3(xDash - 0.24 + math.sin(a) * r * 0.35, belt - 0.07 + math.sin(a) * r,
+          -zs + math.cos(a) * r);
+    }
+
+    for (var k = 0; k < segs; k++) {
+      for (final f in [-1.0, 1.0]) {
+        _face([rim(0.15, k), rim(0.185, k), rim(0.185, k + 1), rim(0.15, k + 1)],
+            CarMaterial.trim, Vec3(f, -0.35 * f, 0));
+      }
+    }
+  }
+
+  void _buildEngineBay() {
+    final x0 = _x(_hoodRear) - 0.02, x1 = _x(_hoodFront);
+    final lid = _spline(_topLine, (_hoodRear + _hoodFront) / 2);
+    final floor = s.groundClearance + 0.15;
+    final deck = _spline(_topLine, 0.95) - 0.10;
+    final len = x1 - x0, xm = (x0 + x1) / 2;
+    _bulkhead(s.windshieldBase + 0.004);
+    _tray(x0, x1, floor, deck);
+
+    // Engine with its cover, battery, air box, strut towers, radiator support.
+    final top = lid - 0.13;
+    _box(Vec3(xm, (floor + top) / 2 - 0.05, 0), Vec3(len * 0.24, (top - floor) / 2 - 0.05, 0.27),
+        CarMaterial.rimDark);
+    _box(Vec3(xm, top - 0.04, 0), Vec3(len * 0.21, 0.035, 0.23), CarMaterial.seat);
+    _box(Vec3(xm, top, 0), Vec3(len * 0.15, 0.008, 0.035), CarMaterial.chrome);
+    final zb = _tub - 0.13;
+    _box(Vec3(xm + len * 0.12, deck - 0.09, -zb), const Vec3(0.12, 0.10, 0.09), CarMaterial.trim);
+    for (final dx in [-0.07, 0.07]) {
+      _box(Vec3(xm + len * 0.12 + dx, deck + 0.02, -zb), const Vec3(0.016, 0.015, 0.016),
+          CarMaterial.rim);
+    }
+    _box(Vec3(xm + len * 0.10, deck - 0.08, zb), const Vec3(0.17, 0.09, 0.10),
+        CarMaterial.interior);
+    for (final z in [-_tub, _tub]) {
+      _box(Vec3(x0 + len * 0.26, deck, z), const Vec3(0.09, 0.03, 0.08), CarMaterial.rim);
+    }
+    _box(Vec3(x1 - 0.06, deck - 0.04, 0), Vec3(0.04, 0.04, _tub), CarMaterial.trim);
+  }
+
+  void _buildCargo() {
+    final truck = s.style == VehicleBodyStyle.truck;
+    final front = truck ? _x(s.bedFront) - 0.05 : _rearSeatX - 0.36;
+    final floor = s.groundClearance +
+        switch (s.style) {
+          VehicleBodyStyle.sedan => 0.20,
+          VehicleBodyStyle.suv => 0.36,
+          VehicleBodyStyle.truck => 0.34,
+        };
+    final wall = _spline(_topLine, 0.05) - 0.12;
+    _tray(-s.length / 2 + 0.03, front, floor, wall);
+    if (truck) _bulkhead(s.bedFront - 0.01);
   }
 
   void _buildWheel(double ax, double side) {
