@@ -329,7 +329,6 @@ class _CarMeshBuilder {
   final List<double> _bias = [];
   double _currentBias = 0;
 
-  static const int _stations = 34;
   static const int _ring = 28;
 
   int _v(Vec3 p, [Vec3? n]) {
@@ -360,8 +359,8 @@ class _CarMeshBuilder {
         [s.bedFront, belt],
         [s.windshieldBase, belt],
         [0.90, s.hoodRatio * h],
-        [0.975, s.hoodRatio * h * 0.93],
-        [1.0, s.hoodRatio * h * 0.70],
+        [0.975, s.hoodRatio * h * 0.95],
+        [1.0, s.hoodRatio * h * 0.82],
       ];
     }
     return [
@@ -369,10 +368,11 @@ class _CarMeshBuilder {
       [0.03, s.deckRatio * h * 0.97],
       [s.rearGlassBase, s.deckRatio * h],
       [(s.rearGlassBase + s.windshieldBase) / 2, belt * 0.99],
-      [s.windshieldBase, belt * 0.95],
-      [0.88, s.hoodRatio * h * 0.97],
-      [0.96, s.hoodRatio * h * 0.86],
-      [1.0, s.hoodRatio * h * 0.55],
+      [s.windshieldBase, math.max(belt * 0.95, s.hoodRatio * h * 1.01)],
+      [0.88, s.hoodRatio * h * 0.98],
+      [0.955, s.hoodRatio * h * 0.90],
+      [0.985, s.hoodRatio * h * 0.82],
+      [1.0, s.hoodRatio * h * 0.70],
     ];
   }();
 
@@ -406,14 +406,60 @@ class _CarMeshBuilder {
   /// Half width with rounded corners at the bumpers (plan view).
   double _halfWidth(double t) {
     final e = (2 * t - 1).abs();
-    final taper = 1 - 0.22 * math.pow(e, 7).toDouble();
+    final taper = 1 - 0.06 * math.pow(e, 4) - 0.17 * math.pow(e, 16);
     return s.width / 2 * taper;
   }
+
+  /// Superellipse exponent of the body cross-section: flat sides, rounded
+  /// shoulders.
+  static const double _p = 0.42;
+
+  /// A point on the lower body. [a] runs around the cross-section: 0 = widest
+  /// point of the +z side, pi/2 = top, pi = the other side.
+  Vec3 _surf(double t, double a) {
+    final x = _x(t);
+    final top = _spline(_topLine, t);
+    final bottom = math.min(_bottomAt(x), top - 0.08);
+    final mid = (top + bottom) / 2, hh = (top - bottom) / 2;
+    final c = math.cos(a), sn = math.sin(a);
+    final up = sn.sign * math.pow(sn.abs(), _p).toDouble();
+    // Sides lean in a little above the crease and tuck under at the sill.
+    final lean = up > 0 ? 1 - 0.05 * up : 1 - 0.04 * up * up;
+    return Vec3(x, mid + hh * up, _halfWidth(t) * lean * c.sign * math.pow(c.abs(), _p));
+  }
+
+  /// Body stations: even spacing, plus points that trace each wheel arch so
+  /// the cut-outs are round.
+  late final List<double> _bodyT = () {
+    final ts = <double>{for (var i = 0; i <= 36; i++) i / 36, 0.008, 0.992};
+    final r = s.wheelRadius * 1.12;
+    for (final ax in [_frontAxleX, _rearAxleX]) {
+      for (var k = 0; k <= 12; k++) {
+        ts.add((ax + r * 0.999 * math.cos(math.pi * k / 12) + s.length / 2) / s.length);
+      }
+      for (final e in [-1.0, 1.0]) {
+        ts.add((ax + e * r * 1.004 + s.length / 2) / s.length);
+      }
+    }
+    return ts.where((t) => t >= 0 && t <= 1).toList()..sort();
+  }();
+
+  /// Shut lines: front door's leading edge, rear door's trailing edge, and the
+  /// B-pillar midway between them.
+  late final double _doorFront = math.min(
+      s.windshieldBase - 0.035, (_frontAxleX - s.wheelRadius * 1.25 + s.length / 2) / s.length);
+  late final double _doorRear = math.max((_rearAxleX + s.wheelRadius * 1.05 + s.length / 2) / s.length,
+      s.style == VehicleBodyStyle.truck ? s.roofRear + 0.008 : 0);
+  late final double _bPillar = (_doorFront + _doorRear) / 2;
 
   CarMesh build() {
     _buildBody();
     _currentBias = -0.35;
     _buildGreenhouse();
+    _currentBias = -0.08;
+    _buildDoors();
+    _currentBias = -0.30;
+    if (s.archCladding) _buildArchCladding();
     _currentBias = -0.45;
     _buildLights();
     _buildDetails();
@@ -436,29 +482,12 @@ class _CarMeshBuilder {
   }
 
   void _buildBody() {
-    final rings = <List<int>>[];
-    for (var i = 0; i < _stations; i++) {
-      final t = i / (_stations - 1);
-      final x = _x(t);
-      final top = _spline(_topLine, t);
-      final bottom = math.min(_bottomAt(x), top - 0.08);
-      final hw = _halfWidth(t);
-      final mid = (top + bottom) / 2;
-      final hh = (top - bottom) / 2;
-      final ring = <int>[];
-      for (var k = 0; k < _ring; k++) {
-        final a = k / _ring * 2 * math.pi;
-        final c = math.cos(a), sn = math.sin(a);
-        // Superellipse cross-section: flat sides, rounded shoulders.
-        const p = 0.42;
-        final z = hw * c.sign * math.pow(c.abs(), p);
-        final yy = mid + hh * sn.sign * math.pow(sn.abs(), p);
-        ring.add(_v(Vec3(x, yy, z)));
-      }
-      rings.add(ring);
-    }
+    final rings = <List<int>>[
+      for (final t in _bodyT)
+        [for (var k = 0; k < _ring; k++) _v(_surf(t, k / _ring * 2 * math.pi))],
+    ];
     for (var i = 0; i + 1 < rings.length; i++) {
-      final t = (i + 0.5) / (_stations - 1);
+      final t = (_bodyT[i] + _bodyT[i + 1]) / 2;
       for (var k = 0; k < _ring; k++) {
         final a = rings[i][k], b = rings[i][(k + 1) % _ring];
         final c = rings[i + 1][(k + 1) % _ring], d = rings[i + 1][k];
@@ -466,10 +495,6 @@ class _CarMeshBuilder {
         // Lower cladding / bumpers: bottom quarter of the ring.
         final ang = (k + 0.5) / _ring * 2 * math.pi;
         if (math.sin(ang) < -0.80) m = CarMaterial.trim;
-        if (s.archCladding &&
-            _nearArch((_pos[a] + _pos[b] + _pos[c] + _pos[d]) * 0.25)) {
-          m = CarMaterial.trim;
-        }
         if (s.style == VehicleBodyStyle.truck && t < s.bedFront - 0.01 && t > 0.02 &&
             math.sin(ang) > 0.93) {
           m = CarMaterial.bedliner;
@@ -501,78 +526,165 @@ class _CarMeshBuilder {
     }
   }
 
+  /// Cabin: side windows, windshield and rear window in glass; roof, A- and
+  /// C-pillars in body colour; black B-pillar.
   void _buildGreenhouse() {
-    const segs = 22;
-    const ringPts = 12;
     final t0 = s.rearGlassBase, t1 = s.windshieldBase;
+    final b = _bPillar;
+    final suv = s.style == VehicleBodyStyle.suv;
+    final c0 = _doorRear - 0.02;
+    final ts = <double>{
+      for (var i = 0; i <= 22; i++) t0 + (t1 - t0) * i / 22,
+      s.roofFront, s.roofRear, b - 0.007, b + 0.007,
+      // SUVs have a third side window behind the rear door.
+      if (suv) ...[c0 - 0.007, c0 + 0.007, s.roofRear + 0.012],
+    }.toList()
+      ..sort();
+    // Height (0 = belt, 1 = roof) and width (1 = belt) of one half section:
+    // side glass up to 2, pillar/roof rail to 3, then the roof or windshield.
+    const hs = [0.0, 0.45, 0.86, 0.96, 1.0, 1.0];
+    const ws = [1.0, 0.915, 0.82, 0.74, 0.50, 0.0];
     final rings = <List<int>>[];
-    for (var i = 0; i < segs; i++) {
-      final t = t0 + (t1 - t0) * i / (segs - 1);
-      final x = _x(t);
-      final base = _spline(_topLine, t) - 0.01;
-      final roof = math.max(math.min(_spline(_roofLine, t), s.height), base + 0.004);
-      final hwBase = _halfWidth(t) * 0.90;
-      final hwTop = hwBase * 0.80; // tumblehome
-      final ring = <int>[];
-      for (var k = 0; k < ringPts; k++) {
-        // Arc from left base, over the roof, to right base.
-        final a = math.pi * k / (ringPts - 1);
-        final c = -math.cos(a), sn = math.sin(a);
-        final yy = base + (roof - base) * math.pow(sn, 0.35);
-        final hw = hwBase + (hwTop - hwBase) * math.pow(sn, 2.5);
-        ring.add(_v(Vec3(x, yy.toDouble(), hw * c.sign * math.pow(c.abs(), 0.6))));
-      }
-      rings.add(ring);
+    for (final t in ts) {
+      final belt = _spline(_topLine, t) - 0.05;
+      final roof = math.max(math.min(_spline(_roofLine, t), s.height), belt + 0.004);
+      final hw = _halfWidth(t) * 0.90;
+      Vec3 at(int k, double side) =>
+          Vec3(_x(t), belt + (roof - belt) * hs[k], side * hw * ws[k]);
+      rings.add([
+        for (var k = 0; k < hs.length; k++) _v(at(k, -1)),
+        for (var k = hs.length - 2; k >= 0; k--) _v(at(k, 1)),
+      ]);
     }
+    final n = rings.first.length;
     for (var i = 0; i + 1 < rings.length; i++) {
-      for (var k = 0; k + 1 < ringPts; k++) {
-        final a = rings[i][k], b = rings[i][k + 1];
+      final t = (ts[i] + ts[i + 1]) / 2;
+      for (var k = 0; k + 1 < n; k++) {
+        final fromSide = math.min(k, n - 2 - k); // 0,1 side glass, 2 rail, 3+ top
+        final CarMaterial m;
+        if (fromSide < 2) {
+          m = (t - b).abs() < 0.007 || (suv && (t - c0).abs() < 0.007)
+              ? CarMaterial.trim
+              : t < s.roofRear - (s.style == VehicleBodyStyle.sedan ? 0.035 : -0.012)
+                  ? CarMaterial.paint // C-pillar
+                  : CarMaterial.glass;
+        } else if (fromSide == 2) {
+          m = CarMaterial.paint;
+        } else {
+          m = t > s.roofFront || t < s.roofRear ? CarMaterial.glass : CarMaterial.paint;
+        }
+        final a = rings[i][k], b1 = rings[i][k + 1];
         final c = rings[i + 1][k + 1], d = rings[i + 1][k];
-        // Roof panel (top-most strips) in paint, the rest glass; B-pillar
-        // band in black trim.
-        final roofStrip = k >= 4 && k < ringPts - 5;
-        final tMid = t0 + (t1 - t0) * (i + 0.5) / (segs - 1);
-        final pillar = !roofStrip &&
-            ((tMid - (s.roofRear + s.roofFront) / 2 - 0.02).abs() < 0.012);
-        final m = roofStrip ? CarMaterial.paint : (pillar ? CarMaterial.trim : CarMaterial.glass);
-        _tri(a, b, c, m);
+        _tri(a, b1, c, m);
         _tri(a, c, d, m);
       }
     }
   }
 
-  void _buildLights() {
-    final h = s.height;
-    // Front light bars (slim, Tesla/Rivian-style signatures).
-    for (final side in [-1.0, 1.0]) {
-      final tFront = 0.985;
-      final y = _spline(_topLine, tFront) - 0.06;
-      final zIn = side * s.width * 0.18, zOut = side * _halfWidth(tFront) * 0.95;
-      final x = _x(tFront) + 0.025;
-      _quad(Vec3(x, y + 0.045, zIn), Vec3(x - 0.10, y + 0.06, zOut),
-          Vec3(x - 0.10, y - 0.01, zOut), Vec3(x, y - 0.005, zIn), CarMaterial.headlight,
-          const Vec3(1, 0, 0), side < 0);
-      // Tail light bar wraps to the rear face.
-      final tRear = 0.012;
-      final yr = _spline(_topLine, tRear) - (s.style == VehicleBodyStyle.truck ? h * 0.12 : 0.07);
-      final xr = _x(tRear) - 0.02;
-      final zr = side * _halfWidth(tRear) * 0.97;
-      _quad(Vec3(xr, yr + 0.06, side * s.width * 0.08), Vec3(xr + 0.09, yr + 0.06, zr),
-          Vec3(xr + 0.09, yr - 0.03, zr), Vec3(xr, yr - 0.03, side * s.width * 0.08),
-          CarMaterial.taillight, const Vec3(-1, 0, 0), side > 0);
+  /// A panel lying on the body side, given by corners in (t, angle) and lifted
+  /// slightly off it. [side] +1 / -1 picks the side of the car.
+  void _patch(List<(double, double)> q, double side, CarMaterial m,
+      {int nu = 4, int nv = 2, double lift = 0.006}) {
+    double a(double v) => side > 0 ? v : math.pi - v;
+    Vec3 at(double u, double v) {
+      final t = (1 - v) * ((1 - u) * q[0].$1 + u * q[1].$1) + v * ((1 - u) * q[3].$1 + u * q[2].$1);
+      final g = (1 - v) * ((1 - u) * q[0].$2 + u * q[1].$2) + v * ((1 - u) * q[3].$2 + u * q[2].$2);
+      return _surf(t, a(g)) + Vec3(0, 0, side * lift);
+    }
+
+    final ids = [
+      for (var j = 0; j <= nv; j++) [for (var i = 0; i <= nu; i++) _v(at(i / nu, j / nv))],
+    ];
+    for (var j = 0; j < nv; j++) {
+      for (var i = 0; i < nu; i++) {
+        for (final t in [
+          [ids[j][i], ids[j][i + 1], ids[j + 1][i + 1]],
+          [ids[j][i], ids[j + 1][i + 1], ids[j + 1][i]],
+        ]) {
+          final n = (_pos[t[1]] - _pos[t[0]]).cross(_pos[t[2]] - _pos[t[0]]);
+          if (n.z * side >= 0) {
+            _tri(t[0], t[1], t[2], m);
+          } else {
+            _tri(t[0], t[2], t[1], m);
+          }
+        }
+      }
     }
   }
 
-  bool _nearArch(Vec3 p) {
-    final r = s.wheelRadius;
-    for (final ax in [_frontAxleX, _rearAxleX]) {
-      final dx = p.x - ax, dy = p.y - r;
-      final d = math.sqrt(dx * dx + dy * dy);
-      if (d < r * 1.42 && d > r * 0.9 && p.y > r * 0.6 && p.z.abs() > s.width * 0.30) {
-        return true;
+  /// Lamps wrap from the flank onto the flat front / rear face.
+  void _buildLights() {
+    final truck = s.style == VehicleBodyStyle.truck;
+    final tall = truck || s.style == VehicleBodyStyle.suv;
+    for (final side in [-1.0, 1.0]) {
+      double a(double v) => side > 0 ? v : math.pi - v;
+      void lamp(double tEdge, double tBack, double lo, double hi, double backLo, double backHi,
+          double inward, double innerLift, CarMaterial m) {
+        final face = tEdge > 0.5 ? 1.0 : -1.0;
+        _patch([(tBack, backLo), (tEdge, lo), (tEdge, hi), (tBack, backHi)], side, m);
+        final p0 = _surf(tEdge, a(lo)), p1 = _surf(tEdge, a(hi));
+        final x = p0.x + face * 0.007;
+        final h = p1.y - p0.y;
+        _face([
+          Vec3(x, p0.y, p0.z),
+          Vec3(x, p1.y, p1.z),
+          Vec3(x, p1.y - h * 0.10, p1.z * inward),
+          Vec3(x, p0.y + h * innerLift, p0.z * inward),
+        ], m, Vec3(face, 0, 0));
+      }
+
+      lamp(1.0, tall ? 0.945 : 0.925, 0.09, 0.50, 0.30, 0.56, 0.52, 0.35, CarMaterial.headlight);
+      if (tall) {
+        lamp(0.0, 0.03, 0.02, 0.62, 0.02, 0.62, truck ? 0.80 : 0.72, 0.0, CarMaterial.taillight);
+      } else {
+        lamp(0.0, 0.055, 0.10, 0.62, 0.26, 0.62, 0.50, 0.30, CarMaterial.taillight);
       }
     }
-    return false;
+  }
+
+  /// Door shut lines and handles.
+  void _buildDoors() {
+    final front = _doorFront, rear = _doorRear;
+    const w = 0.0013;
+    for (final side in [-1.0, 1.0]) {
+      for (final t in [front, _bPillar, rear]) {
+        _patch([(t - w, -0.55), (t + w, -0.55), (t + w, 0.85), (t - w, 0.85)], side,
+            CarMaterial.trim, nu: 1, nv: 8, lift: 0.003);
+      }
+      for (final t in [_bPillar + 0.022, rear + 0.022]) {
+        _patch([(t, 0.155), (t + 0.034, 0.155), (t + 0.034, 0.215), (t, 0.215)], side,
+            CarMaterial.chrome, nu: 1, nv: 1, lift: 0.018);
+      }
+    }
+  }
+
+  /// Black plastic flares: a band around each wheel arch, laid on the flank.
+  void _buildArchCladding() {
+    const segs = 20;
+    final r0 = s.wheelRadius * 1.12, r1 = s.wheelRadius * 1.30;
+    for (final ax in [_frontAxleX, _rearAxleX]) {
+      for (final side in [-1.0, 1.0]) {
+        Vec3 at(double r, double a) {
+          final x = ax + math.cos(a) * r;
+          final y = s.wheelRadius * (a < 0 || a > math.pi ? 0.98 : 1) + math.sin(a) * r * 0.96;
+          final t = (x + s.length / 2) / s.length;
+          // Height -> angle on the cross-section, then the flank at that angle.
+          final top = _spline(_topLine, t);
+          final bottom = math.min(_bottomAt(x), top - 0.08);
+          final up = ((y - (top + bottom) / 2) / ((top - bottom) / 2)).clamp(-0.96, 0.96);
+          final g = up.sign * math.asin(math.pow(up.abs(), 1 / _p).toDouble());
+          final z = _surf(t, g).z;
+          return Vec3(x, y, side * (z + 0.012));
+        }
+
+        const from = -0.30, to = math.pi + 0.30;
+        for (var k = 0; k < segs; k++) {
+          final a0 = from + (to - from) * k / segs, a1 = from + (to - from) * (k + 1) / segs;
+          _face([at(r0, a0), at(r1, a0), at(r1, a1), at(r0, a1)], CarMaterial.trim,
+              Vec3(0, 0, side));
+        }
+      }
+    }
   }
 
   /// A planar polygon facing [outward]; winding is fixed up automatically.
@@ -665,6 +777,7 @@ class _CarMeshBuilder {
 
     // Roof rails.
     if (s.roofRails) {
+      _currentBias = -0.9; // on top of the (biased) roof
       final mid = (s.roofRear + s.roofFront) / 2;
       final halfSpan = (s.roofFront - s.roofRear) * 0.36;
       final len = halfSpan * 2 * s.length;
@@ -673,6 +786,7 @@ class _CarMeshBuilder {
         _box(Vec3(_x(mid), s.height - 0.005, zr), Vec3(len / 2, 0.018, 0.022),
             CarMaterial.trim);
       }
+      _currentBias = -0.45;
     }
 
     // Rear licence-plate recess.
@@ -688,19 +802,8 @@ class _CarMeshBuilder {
     ], CarMaterial.trim, const Vec3(-1, 0, 0));
   }
 
-  void _quad(Vec3 a, Vec3 b, Vec3 c, Vec3 d, CarMaterial m, Vec3 n, bool flip) {
-    final ia = _v(a, n), ib = _v(b, n), ic = _v(c, n), id = _v(d, n);
-    if (flip) {
-      _tri(ia, ic, ib, m);
-      _tri(ia, id, ic, m);
-    } else {
-      _tri(ia, ib, ic, m);
-      _tri(ia, ic, id, m);
-    }
-  }
-
   void _buildWheel(double ax, double side) {
-    const segs = 22;
+    const segs = 28;
     final r = s.wheelRadius;
     final tw = s.width * 0.13;
     final zOuter = side * (s.width / 2 - 0.035);
@@ -725,36 +828,45 @@ class _CarMeshBuilder {
         _tri(a, d, c, CarMaterial.tire);
       }
     }
-    // Sidewall ring + rim face with alternating spoke wedges.
+    // Inner side, so the far wheels look solid under the car.
+    final back = [
+      for (var k = 0; k < segs; k++) _pos[inner[k]],
+    ];
+    _face(back, CarMaterial.tire, Vec3(0, 0, -side));
+
+    // Sidewall, rim lip, dark barrel and five split spokes.
     final face = Vec3(0, 0, side);
-    final zf = zOuter + side * 0.004;
-    final center = _v(Vec3(ax, cy, zf + side * 0.02), face);
-    final rimR = r * 0.68;
-    final rimPts = <int>[], wallIn = <int>[], wallOut = <int>[];
-    for (var k = 0; k < segs; k++) {
-      final a = k / segs * 2 * math.pi;
-      rimPts.add(_v(Vec3(ax + math.cos(a) * rimR, cy + math.sin(a) * rimR, zf), face));
-      wallIn.add(_v(Vec3(ax + math.cos(a) * rimR, cy + math.sin(a) * rimR, zf), face));
-      wallOut.add(_v(Vec3(ax + math.cos(a) * r, cy + math.sin(a) * r, zOuter), face));
-    }
-    for (var k = 0; k < segs; k++) {
-      final m = (k % 2 == 0) ? CarMaterial.rim : CarMaterial.rimDark;
-      final a = rimPts[k], b = rimPts[(k + 1) % segs];
-      if (side > 0) {
-        _tri(center, a, b, m);
-      } else {
-        _tri(center, b, a, m);
-      }
-      final wa = wallIn[k], wb = wallIn[(k + 1) % segs];
-      final oa = wallOut[k], ob = wallOut[(k + 1) % segs];
-      if (side > 0) {
-        _tri(wa, oa, ob, CarMaterial.tire);
-        _tri(wa, ob, wb, CarMaterial.tire);
-      } else {
-        _tri(wa, ob, oa, CarMaterial.tire);
-        _tri(wa, wb, ob, CarMaterial.tire);
+    Vec3 at(double radius, double a, double lift) =>
+        Vec3(ax + math.cos(a) * radius, cy + math.sin(a) * radius, zOuter + side * lift);
+    void ring(double r0, double r1, double l0, double l1, CarMaterial m) {
+      for (var k = 0; k < segs; k++) {
+        final a0 = k / segs * 2 * math.pi, a1 = (k + 1) / segs * 2 * math.pi;
+        _face([at(r0, a0, l0), at(r1, a0, l1), at(r1, a1, l1), at(r0, a1, l0)], m, face);
       }
     }
+
+    final rimR = r * 0.70;
+    ring(rimR, r, 0.006, 0, CarMaterial.tire);
+    _currentBias = -0.01;
+    ring(rimR * 0.92, rimR, 0.004, 0.008, CarMaterial.rim);
+    _face([for (var k = 0; k < segs; k++) at(rimR * 0.92, k / segs * 2 * math.pi, 0.002)],
+        CarMaterial.rimDark, face);
+    _currentBias = -0.03;
+    for (var k = 0; k < 5; k++) {
+      final a = math.pi / 2 + k * 2 * math.pi / 5;
+      for (final e in [-1.0, 1.0]) {
+        _face([
+          at(rimR * 0.16, a + e * 0.10, 0.012),
+          at(rimR * 0.16, a + e * 0.75, 0.012),
+          at(rimR * 0.95, a + e * 0.27, 0.008),
+          at(rimR * 0.95, a + e * 0.11, 0.008),
+        ], CarMaterial.rim, face);
+      }
+    }
+    _currentBias = -0.05;
+    _face([for (var k = 0; k < 10; k++) at(rimR * 0.20, k / 10 * 2 * math.pi, 0.014)],
+        CarMaterial.rim, face);
+    _currentBias = 0;
   }
 
   List<Vec3> _smoothNormals() {

@@ -1886,7 +1886,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
               icon: Icons.history_rounded,
               title: 'Activity',
               subtitle: lastActivity == null
-                  ? 'What was sent, and why something did not happen'
+                  ? 'What was sent, and what did not happen'
                   : '${lastActivity.title} · ${_ago(lastActivity.at)}',
               onTap: _openActivitySheet,
             ),

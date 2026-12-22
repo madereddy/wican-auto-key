@@ -54,6 +54,27 @@ void main() {
     }
   });
 
+  test('windshield and rear window are glass, the roof is paint', () {
+    for (final s in CarShape.catalog.values) {
+      final m = s.build();
+      Set<CarMaterial> along(double from, double to) => {
+            for (var t = 0; t < m.triangleCount; t++)
+              if (() {
+                final c = (m.positions[m.indices[t * 3]] +
+                        m.positions[m.indices[t * 3 + 1]] +
+                        m.positions[m.indices[t * 3 + 2]]) *
+                    (1 / 3);
+                final u = c.x / s.length + 0.5;
+                return u > from && u < to && c.z.abs() < s.width * 0.24 && c.y > s.height * 0.75;
+              }())
+                m.materials[t],
+          };
+      expect(along(s.roofFront, s.windshieldBase), {CarMaterial.glass}, reason: '${s.key} windshield');
+      expect(along(s.rearGlassBase, s.roofRear), {CarMaterial.glass}, reason: '${s.key} rear window');
+      expect(along(s.roofRear, s.roofFront), {CarMaterial.paint}, reason: '${s.key} roof');
+    }
+  });
+
   testWidgets('Car3DView paints every model at several camera angles', (tester) async {
     for (final shape in CarShape.catalog.values) {
       for (final yaw in [0.0, 0.62, 3.14]) {

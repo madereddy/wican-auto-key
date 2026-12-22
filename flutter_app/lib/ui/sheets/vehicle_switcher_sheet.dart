@@ -259,7 +259,7 @@ Future<void> showVehicleSwitcherSheet({
               leading: const Icon(Icons.add_circle_outline, color: Colors.white70),
               title: const Text('Add Custom Vehicle'),
               subtitle: const Text(
-                'Uses standard veh_* Berry Script Contract',
+                'For a car that is not in the list',
                 style: TextStyle(fontSize: 12, color: Colors.white54),
               ),
               onTap: () {
