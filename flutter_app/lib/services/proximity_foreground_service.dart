@@ -14,6 +14,7 @@ import 'proximity_engine.dart';
 import 'walk_away_relock.dart';
 import 'background_battery_warning.dart';
 import 'battery_drain_tracker.dart';
+import 'guard_health.dart';
 import 'held_link_tracker.dart';
 import 'link_rssi_confirm.dart';
 import 'signal_distance.dart';
@@ -260,6 +261,9 @@ class ProximityServiceController {
     await FlutterForegroundTask.removeData(key: kStoreVehiclesJson);
     await FlutterForegroundTask.removeData(key: kStoreLegacyVehicleJson);
     if (await FlutterForegroundTask.isRunningService) {
+      // On purpose: the silence that follows is not Android killing the guard.
+      await FlutterForegroundTask.saveData(
+          key: kStoreGuardStoppedAt, value: DateTime.now().toUtc().toIso8601String());
       await FlutterForegroundTask.stopService();
     }
   }
@@ -355,9 +359,42 @@ class ProximityBleTaskHandler extends TaskHandler {
   bool _bluetoothWasOff = false;
   bool _tickBusy = false;
 
+  /// Longest any one Bluetooth question may take. Without a limit, a call that
+  /// never answers would stop sampling for good.
+  static const Duration _radioTimeout = Duration(seconds: 5);
+
+  GuardHealthRecorder _health = GuardHealthRecorder();
+
+  Future<void> _loadHealth() async {
+    try {
+      final raw = await FlutterForegroundTask.getData<String>(key: kStoreGuardHealth);
+      final stopped = await FlutterForegroundTask.getData<String>(key: kStoreGuardStoppedAt);
+      await FlutterForegroundTask.removeData(key: kStoreGuardStoppedAt);
+      Object? json;
+      try {
+        json = raw == null ? null : jsonDecode(raw);
+      } catch (_) {}
+      _health = GuardHealthRecorder(log: GuardHealthLog.fromJson(json))
+        ..onStart(stoppedAt: stopped == null ? null : DateTime.tryParse(stopped));
+    } catch (_) {
+      _health = GuardHealthRecorder()..onStart();
+    }
+    await _saveHealth();
+  }
+
+  /// A courtesy like the activity history: it can never stop the guard.
+  Future<void> _saveHealth() async {
+    if (!_health.needsSave) return;
+    _health.markSaved();
+    try {
+      await FlutterForegroundTask.saveData(key: kStoreGuardHealth, value: jsonEncode(_health.log.toJson()));
+    } catch (_) {}
+  }
+
   @override
   Future<void> onStart(DateTime timestamp, TaskStarter starter) async {
     WidgetsFlutterBinding.ensureInitialized();
+    await _loadHealth();
     await _loadConfigFromStore();
     _scanSub = FlutterBluePlus.onScanResults.listen(_onScanResults);
   }
@@ -510,18 +547,34 @@ class ProximityBleTaskHandler extends TaskHandler {
   void onRepeatEvent(DateTime timestamp) {
     if (_tickBusy) return;
     _tickBusy = true;
-    unawaited(_tick().whenComplete(() => _tickBusy = false));
+    unawaited(_tick().whenComplete(() {
+      _tickBusy = false;
+      unawaited(_saveHealth());
+    }));
+  }
+
+  /// Throws when the phone will not say (e.g. permission taken away).
+  Future<bool> _bluetoothOn() async {
+    try {
+      final state = await FlutterBluePlus.adapterState.first.timeout(_radioTimeout);
+      final on = state == BluetoothAdapterState.on;
+      _health.onTick(bluetoothOn: on);
+      return on;
+    } catch (_) {
+      _health.onTick(bluetoothOn: true);
+      _health.onScanFailed();
+      rethrow;
+    }
   }
 
   Future<void> _tick() async {
-    if (_router.isEmpty) {
-      await _stopScanIfRunning();
-      return;
-    }
-
     try {
-      final adapterState = await FlutterBluePlus.adapterState.first;
-      if (adapterState != BluetoothAdapterState.on) {
+      final bluetoothOn = await _bluetoothOn();
+      if (_router.isEmpty) {
+        await _stopScanIfRunning();
+        return;
+      }
+      if (!bluetoothOn) {
         if (!_bluetoothWasOff) {
           _bluetoothWasOff = true;
           _activeScanMode = null;
@@ -553,6 +606,7 @@ class ProximityBleTaskHandler extends TaskHandler {
       // The app (Drive, Sensors, Connect) may hold a link too. Ask Android
       // itself, so an app that crashed cannot leave the guard stuck.
       final held = _heldLinks.update(connectedIds: await _connectedCars(), ownLinkOpen: ownLinkOpen);
+      if (held.queryFailed) _health.onLinkQueryFailed();
       held.atCar.forEach(_router.markAtCar);
 
       final result = _router.tick(linkOpen: held.linkOpen);
@@ -562,6 +616,7 @@ class ProximityBleTaskHandler extends TaskHandler {
       for (final u in result.updates) {
         _pushStatusToUi(u.vehicleId, u.evaluation.reason, u.rssi);
         if (u.stateChanged) needsNotification = true;
+        if (u.rssi != null) _health.onCarSeen();
         final car = _router.vehicle(u.vehicleId);
         if (car != null) {
           unawaited(_record(car.id, _explainer.onUpdate(car, u.evaluation, u.rssi, DateTime.now())));
@@ -623,7 +678,7 @@ class ProximityBleTaskHandler extends TaskHandler {
   /// Watched cars that are connected to this phone, or null if unknown.
   Future<Set<String>?> _connectedCars() async {
     try {
-      final devices = await FlutterBluePlus.systemDevices([WicanBleUuids.service]);
+      final devices = await FlutterBluePlus.systemDevices([WicanBleUuids.service]).timeout(_radioTimeout);
       return _router.connectedVehicleIds(
           devices.map((d) => (address: d.remoteId.str, name: d.platformName)));
     } catch (_) {
@@ -654,11 +709,17 @@ class ProximityBleTaskHandler extends TaskHandler {
 
     _lastScanStart = now;
     _activeScanMode = wanted;
-    await FlutterBluePlus.startScan(
-      withServices: [WicanBleUuids.service],
-      continuousUpdates: true,
-      androidScanMode: wanted,
-    );
+    try {
+      await FlutterBluePlus.startScan(
+        withServices: [WicanBleUuids.service],
+        continuousUpdates: true,
+        androidScanMode: wanted,
+      ).timeout(_radioTimeout);
+    } catch (_) {
+      _activeScanMode = null; // not running: try again after the restart gap
+      _health.onScanFailed();
+      rethrow;
+    }
   }
 
   Future<void> _stopScanIfRunning() async {
