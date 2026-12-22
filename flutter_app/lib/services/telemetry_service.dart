@@ -11,7 +11,7 @@ import 'trip_tracker.dart';
 /// OR runs a realistic driving simulator so you can preview & test the full
 /// cockpit without being connected to the car.
 class TelemetryService {
-  final WicanBleHttpClient client;
+  final TelemetryReader client;
   final TelemetryParser parser = TelemetryParser();
   final TripTracker trip = TripTracker();
   final void Function(String message)? onLog;
@@ -20,7 +20,12 @@ class TelemetryService {
       StreamController<TelemetrySnapshot>.broadcast();
 
   Timer? _timer;
-  bool _pollInFlight = false;
+  /// The read in progress, if any. Kept after [stop]: the link is only free
+  /// once it has really ended.
+  Future<void>? _poll;
+
+  /// Goes up with every [stop]: a read started before it may not go on.
+  int _generation = 0;
   bool _simulationMode = false;
   bool _simulateOilSensor = false; // Toggled by vehicle.supportsFactoryOilTemp
   int _tick = 0;
@@ -65,7 +70,26 @@ class TelemetryService {
   void stop() {
     _timer?.cancel();
     _timer = null;
-    _pollInFlight = false;
+    _generation += 1;
+  }
+
+  /// Stops live polling and frees the link for a command: waits for the
+  /// current read, but at most [wait], then gives up on it. Returns whether
+  /// live polling was on.
+  Future<bool> pause({Duration wait = const Duration(seconds: 1)}) async {
+    final wasPolling = isPolling && !_simulationMode;
+    if (wasPolling) stop();
+    final poll = _poll;
+    if (poll != null) {
+      try {
+        await poll.timeout(wait);
+      } on TimeoutException {
+        try {
+          await client.abortRequest().timeout(wait);
+        } catch (_) {}
+      }
+    }
+    return wasPolling;
   }
 
   void resetSession() {
@@ -78,13 +102,17 @@ class TelemetryService {
     _controller.close();
   }
 
-  Future<void> _pollOnce() async {
-    if (_pollInFlight || !client.isConnected) return;
-    _pollInFlight = true;
+  void _pollOnce() {
+    if (_poll != null || !client.isConnected) return;
+    _poll = _read(_generation).whenComplete(() => _poll = null);
+  }
 
+  Future<void> _read(int generation) async {
+    bool stopped() => generation != _generation;
     try {
       // Primary live sensor snapshot endpoint on WiCAN PRO v6
       final dataRes = await client.get('/api/autopid/data');
+      if (stopped()) return;
       Map<String, dynamic> flat = {};
       if (dataRes.isOk) {
         final decoded = jsonDecode(dataRes.bodyText);
@@ -97,6 +125,7 @@ class TelemetryService {
       // Every 5th cycle (~6s), check /api/battery (12V battery) & /api/autopid (pause reason)
       if (_tick % 5 == 0) {
         final vbat = await client.readBatteryVoltage();
+        if (stopped()) return;
         if (vbat != null) _lastBatteryV = vbat;
 
         try {
@@ -116,6 +145,7 @@ class TelemetryService {
             }
           }
         } catch (_) {}
+        if (stopped()) return;
       }
       _tick += 1;
 
@@ -133,12 +163,11 @@ class TelemetryService {
         _controller.add(snap);
       }
     } catch (e) {
+      if (stopped()) return;
       _consecutiveErrors += 1;
       if (_consecutiveErrors == 1 || _consecutiveErrors % 5 == 0) {
         onLog?.call('Telemetry poll warning: $e');
       }
-    } finally {
-      _pollInFlight = false;
     }
   }
 

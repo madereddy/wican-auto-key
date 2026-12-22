@@ -428,6 +428,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     if (_telemetry.isSimulating) return;
 
     final shouldPoll = _isCurrentVehicleConnected &&
+        !_runner.busy &&
         (inDrive || inSensors || _settings.autoSwitchToDriveOnStart);
     if (shouldPoll) {
       if (!_telemetry.isPolling) {
@@ -740,13 +741,13 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
   /// ble_manager settings). Only named fields are evaluated; the bodies (the
   /// settings may hold the passkey) are never logged or kept.
   Future<void> _checkBleSecurity() async {
-    if (!_client.isConnected) return;
+    if (!_client.isConnected || _runner.busy) return;
     final id = _vehicle.id;
     try {
       final ble = await _client.get('/api/ble');
       int? mgrStatus;
       String? mgrBody;
-      if (ble.isOk) {
+      if (ble.isOk && !_runner.busy) {
         try {
           final mgr = await _client.get('/api/settings/ble_manager');
           mgrStatus = mgr.statusCode;
@@ -771,7 +772,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
   }
 
   Future<void> _refreshTelemetrySilent() async {
-    if (!_client.isConnected) return;
+    if (!_client.isConnected || _runner.busy) return;
     final vbat = await _client.readBatteryVoltage();
     if (vbat != null && mounted) {
       setState(() => _vehicle.lastVoltage = vbat);
@@ -787,9 +788,11 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         keepLinkOpenOf: () =>
             _activeView == _ActiveView.driveCockpit || _activeView == _ActiveView.sensorsMatrix,
         askPermissions: _ensurePermissions,
-        pauseTelemetryFn: () {
-          final wasPolling = _telemetry.isPolling && !_telemetry.isSimulating;
-          if (wasPolling) _telemetry.stop();
+        pauseTelemetryFn: () async {
+          final wasPolling = await _telemetry.pause();
+          // Anything still running is a read of this screen (every script goes
+          // through the runner, one at a time).
+          await _client.abortRequest();
           return wasPolling;
         },
         resumeTelemetryFn: _syncTelemetryAndWakelock,
@@ -809,6 +812,8 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
             _busy = busy;
             _runningActionId = actionId;
           });
+          // Drive may have been opened meanwhile.
+          if (!busy) _syncTelemetryAndWakelock();
         },
         logFn: _appendLog,
       );

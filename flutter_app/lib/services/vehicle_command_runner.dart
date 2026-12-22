@@ -69,8 +69,9 @@ abstract class CommandHost {
   /// Asks for Bluetooth permission (and explains a refusal itself).
   Future<bool> ensurePermissions();
 
-  /// Stops live telemetry polling; returns whether it was polling.
-  bool pauseTelemetry();
+  /// Stops live telemetry polling and completes once no sensor read holds the
+  /// link; returns whether it was polling.
+  Future<bool> pauseTelemetry();
   void resumeTelemetry();
 
   /// Store [verdict] on the current vehicle and re-sync the walk-up guard (a
@@ -279,8 +280,9 @@ class VehicleCommandRunner {
 
     _busy = true;
     host.onBusyChanged(true, actionId);
-    final wasPolling = host.pauseTelemetry();
+    var wasPolling = false;
     try {
+      wasPolling = await host.pauseTelemetry();
       if (!connectedToVehicle) {
         try {
           await link.connect(deviceId);
@@ -316,7 +318,7 @@ class CallbackCommandHost implements CommandHost {
   final bool Function() autoDisconnectOf;
   final bool Function() keepLinkOpenOf;
   final Future<bool> Function() askPermissions;
-  final bool Function() pauseTelemetryFn;
+  final Future<bool> Function() pauseTelemetryFn;
   final void Function() resumeTelemetryFn;
   final Future<void> Function(PackIdentity verdict) storeIdentity;
   final void Function(bool locked) lockCommanded;
@@ -348,7 +350,7 @@ class CallbackCommandHost implements CommandHost {
   @override
   Future<bool> ensurePermissions() => askPermissions();
   @override
-  bool pauseTelemetry() => pauseTelemetryFn();
+  Future<bool> pauseTelemetry() => pauseTelemetryFn();
   @override
   void resumeTelemetry() => resumeTelemetryFn();
   @override

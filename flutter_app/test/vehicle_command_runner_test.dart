@@ -5,6 +5,7 @@
 // by the WiCAN answers recorded from the simulated car
 // (test/fixtures/sim_car_runs.json, tools/gen_sim_car_fixtures.py) and the
 // real pack manifests in assets/packs/.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -101,6 +102,9 @@ class FakeHost implements CommandHost {
   final List<String> logs = [];
   final List<bool> busyChanges = [];
 
+  /// When set, a sensor read still holds the link until it completes.
+  Completer<void>? pauseGate;
+
   FakeHost(this._vehicle, this.caps, this.calls);
 
   @override
@@ -108,8 +112,9 @@ class FakeHost implements CommandHost {
   @override
   Future<bool> ensurePermissions() async => permission;
   @override
-  bool pauseTelemetry() {
+  Future<bool> pauseTelemetry() async {
     calls.add('pause telemetry');
+    await pauseGate?.future;
     final was = polling;
     polling = false;
     return was;
@@ -178,6 +183,28 @@ PackIdentity matched(String pack) =>
     PackIdentity(state: PackIdentityState.match, detectedPack: pack, detectedContract: 1, checkedAt: DateTime.now());
 
 void main() {
+  test('nothing is sent until the sensor read has let go of the link', () async {
+    final r = Rig(corolla, {'veh_lock': 'lock_idling'}, identity: matched(corolla));
+    r.host.pauseGate = Completer<void>();
+    final done = r.runner.run('veh_lock');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(r.calls, ['pause telemetry']);
+    expect((await r.runner.run('veh_lock')).status, CommandStatus.busy, reason: 'one command at a time');
+    r.host.pauseGate!.complete();
+    expect((await done).ran, isTrue);
+  });
+
+  test('a pause that fails does not leave the runner busy', () async {
+    final r = Rig(corolla, {'veh_lock': 'lock_idling'}, identity: matched(corolla));
+    r.host.pauseGate = Completer<void>()
+      ..future.ignore()
+      ..completeError(StateError('x'));
+    await r.runner.run('veh_lock');
+    r.host.pauseGate = null;
+    expect(r.runner.busy, isFalse);
+    expect((await r.runner.run('veh_lock')).ran, isTrue);
+  });
+
   group('Sent, but the answer was lost', () {
     test('an unlock counts as a possible unlock: Lock me in + relock, never "sent"', () async {
       final r = Rig(corolla, {'veh_unlock_safe': 'unlock_safe_asleep'}, identity: matched(corolla));

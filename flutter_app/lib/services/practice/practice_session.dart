@@ -290,7 +290,7 @@ class PracticeSession implements CommandHost {
   @override
   Future<bool> ensurePermissions() async => true;
   @override
-  bool pauseTelemetry() => false;
+  Future<bool> pauseTelemetry() async => false;
   @override
   void resumeTelemetry() {}
   @override
