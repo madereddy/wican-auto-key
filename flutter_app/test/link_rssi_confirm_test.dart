@@ -34,13 +34,13 @@ void main() {
   });
 
   test('The Android guard confirms on the link before a hands-free unlock', () {
-    final src = File('lib/services/proximity_foreground_service.dart').readAsStringSync();
+    final src = File('lib/services/walk_up_guard.dart').readAsStringSync();
     final unlockCase = RegExp(r'case RouterActionKind\.unlock:[\s\S]*?break;').firstMatch(src)!.group(0)!;
     expect(unlockCase, contains('confirmLinkProximity: true'));
     // The check runs right after connect, before the voltage read and the run.
-    final connect = src.indexOf('await client.connect(device);');
+    final connect = src.indexOf('await link.connect(vehicle.bleDeviceId!);');
     final confirm = src.indexOf('confirmDoorstepOnLink(readings');
-    final run = src.indexOf('client.runBerryScript(scriptName)');
+    final run = src.indexOf('link.runScript(scriptName)');
     expect(connect, greaterThan(0));
     expect(confirm, greaterThan(connect));
     expect(run, greaterThan(confirm));
