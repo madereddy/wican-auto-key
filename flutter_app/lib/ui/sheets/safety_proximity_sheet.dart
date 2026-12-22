@@ -8,6 +8,7 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import '../../models/vehicle_profile.dart';
 import '../../protocol/wican_ble_http.dart';
 import '../../services/capability_enforcement.dart';
+import '../../services/signal_distance.dart';
 import '../theme/app_theme.dart';
 import '../widgets/sheet_chrome.dart';
 
@@ -19,6 +20,8 @@ Future<void> showSafetyProximitySheet({
   required VoidCallback onConfirmDrivewayTest,
   required ValueChanged<ProximityConfig> onSaveConfig,
   required VoidCallback onForceArmTest,
+  required VoidCallback onOpenChecklist,
+  bool metric = false,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -29,6 +32,8 @@ Future<void> showSafetyProximitySheet({
       onConfirmDrivewayTest: onConfirmDrivewayTest,
       onSaveConfig: onSaveConfig,
       onForceArmTest: onForceArmTest,
+      onOpenChecklist: onOpenChecklist,
+      metric: metric,
     ),
   );
 }
@@ -39,6 +44,8 @@ class _SafetyProximityContent extends StatefulWidget {
   final VoidCallback onConfirmDrivewayTest;
   final ValueChanged<ProximityConfig> onSaveConfig;
   final VoidCallback onForceArmTest;
+  final VoidCallback onOpenChecklist;
+  final bool metric;
 
   const _SafetyProximityContent({
     required this.vehicle,
@@ -46,6 +53,8 @@ class _SafetyProximityContent extends StatefulWidget {
     required this.onConfirmDrivewayTest,
     required this.onSaveConfig,
     required this.onForceArmTest,
+    required this.onOpenChecklist,
+    required this.metric,
   });
 
   @override
@@ -119,6 +128,8 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
     if (mounted) setState(() => _calibrating = false);
   }
 
+  String _dist(int dbm) => approxDistance(dbm, metric: widget.metric);
+
   void _update(ProximityConfig next) {
     setState(() => _cfg = next);
     widget.onSaveConfig(next);
@@ -166,17 +177,26 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
                     _gate.reason,
                     style: const TextStyle(fontSize: 12, color: Color(0xFFFFE1A8)),
                   ),
-                  if (_gate.needsDrivewayConfirmation)
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton(
+                  if (_gate.needsDrivewayConfirmation) ...[
+                    const SizedBox(height: 10),
+                    Wrap(spacing: 8, runSpacing: 4, children: [
+                      FilledButton(
+                        key: const Key('open_checklist'),
+                        onPressed: () {
+                          Navigator.pop(context);
+                          widget.onOpenChecklist();
+                        },
+                        child: const Text('Open the checklist'),
+                      ),
+                      TextButton(
                         onPressed: () {
                           widget.onConfirmDrivewayTest();
                           setState(() => _gate = const WalkUpGate(WalkUpDecision.allowed));
                         },
                         child: const Text('I completed the driveway test'),
                       ),
-                    ),
+                    ]),
+                  ],
                 ],
               ),
             ),
@@ -190,9 +210,9 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
                   ? (_cfg.enabled ? 'Paused — see above' : 'Unavailable — see above')
                   : _cfg.enabled
                   ? (Platform.isIOS
-                      ? 'iOS CoreBluetooth State Restoration active (${_cfg.unlockScriptName})'
-                      : 'Android Foreground BLE guard active (${_cfg.unlockScriptName})')
-                  : 'Off — manual remote buttons only',
+                      ? 'On. iPhone watches for the car in the background'
+                      : 'On. Watching for the car in the background')
+                  : 'Off: buttons only',
               style: const TextStyle(fontSize: 12, color: Colors.white54),
             ),
             value: _cfg.enabled && _gate.allowed,
@@ -249,7 +269,7 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
                   children: [
                     const Expanded(
                       child: Text(
-                        'Purse / Pocket RSSI Calibration',
+                        'Calibrate for your purse or pocket',
                         style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
                       ),
                     ),
@@ -260,7 +280,7 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
                   ],
                 ),
                 const Text(
-                  'Stand right next to the driver door handle with the phone inside a purse or pocket, tap Measure Live, then lock in the reading.',
+                  'Stand at the driver door with the phone where you carry it, tap Measure Live, then tap Set Here.',
                   style: TextStyle(fontSize: 12, color: Colors.white54),
                 ),
                 const SizedBox(height: 10),
@@ -269,12 +289,11 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
                     Expanded(
                       child: Text(
                         _liveRssi != null
-                            ? 'Live Signal: $_liveRssi dBm'
+                            ? 'Now: ${_dist(_liveRssi!)} ($_liveRssi dBm)'
                             : (_calibrating
                                 ? 'Listening for WiCAN PRO...'
-                                : 'Current Doorstep: ${_cfg.unlockRssiDbm} dBm'),
+                                : 'Unlocks at ${_dist(_cfg.unlockRssiDbm)}'),
                         style: TextStyle(
-                          fontFamily: 'monospace',
                           fontSize: 14,
                           color: _liveRssi != null
                               ? AppColors.link
@@ -299,7 +318,7 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
           const SizedBox(height: 16),
 
           Text(
-            'Doorstep Unlock Range: ${_cfg.unlockRssiDbm} dBm (Tighter = Safer)',
+            'Unlock when you are ${_dist(_cfg.unlockRssiDbm)} away (closer is safer)',
             style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
           ),
           Slider(
@@ -307,22 +326,26 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
             max: -48,
             divisions: 30,
             value: _cfg.unlockRssiDbm.toDouble().clamp(-78, -48),
-            label: '${_cfg.unlockRssiDbm} dBm',
+            label: _dist(_cfg.unlockRssiDbm),
             onChanged: (v) => _update(_cfg.copyWith(unlockRssiDbm: v.round())),
           ),
           const Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text('~12 ft (-78)', style: TextStyle(fontSize: 11, color: Colors.white38)),
-              Text('~4 ft (-62)', style: TextStyle(fontSize: 11, color: AppColors.armed)),
-              Text('At glass (-48)', style: TextStyle(fontSize: 11, color: Colors.white38)),
+              Text('Farther', style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+              Text('At the glass', style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
             ],
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Distances are estimates: a purse, your body or a parked car weakens the signal.',
+            style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
           ),
 
           const SizedBox(height: 16),
 
           Text(
-            'Away Cooldown Before Re-Arming: ${_cfg.awayCooldownSeconds}s',
+            'Time away before it is ready again: ${_cfg.awayCooldownSeconds} s',
             style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
           ),
           Slider(
@@ -339,9 +362,9 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
           SwitchListTile(
             dense: true,
             contentPadding: EdgeInsets.zero,
-            title: const Text('Stage 1 Welcome Lights (~10–15 ft)'),
+            title: const Text('Welcome Lights First'),
             subtitle: Text(
-              'Illuminates area around car at ${_cfg.welcomeLightsRssiDbm} dBm before doors unlock',
+              'Lights the car at ${_dist(_cfg.welcomeLightsRssiDbm)}, before the doors unlock',
               style: const TextStyle(fontSize: 12, color: Colors.white54),
             ),
             value: _cfg.stage1WelcomeLights,
@@ -351,9 +374,9 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
           SwitchListTile(
             dense: true,
             contentPadding: EdgeInsets.zero,
-            title: const Text('Require Tap-to-Confirm on Lock Screen'),
+            title: const Text('Ask Before Unlocking'),
             subtitle: const Text(
-              'Posts an "Unlock Now" notification button instead of silent purse unlock',
+              'Shows an Unlock button in the notification instead of unlocking by itself',
               style: TextStyle(fontSize: 12, color: Colors.white54),
             ),
             value: _cfg.requireTapConfirmation,
@@ -363,9 +386,9 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
           SwitchListTile(
             dense: true,
             contentPadding: EdgeInsets.zero,
-            title: const Text('Engine-Running Voltage Interlock'),
+            title: const Text('Never Unlock While the Engine Runs'),
             subtitle: Text(
-              'Refuses auto-unlock if 12V reads ≥ ${_cfg.runningVoltageCutoff.toStringAsFixed(1)} V (engine running)',
+              'The phone checks the car battery first (${_cfg.runningVoltageCutoff.toStringAsFixed(1)} V or more means running)',
               style: const TextStyle(fontSize: 12, color: Colors.white54),
             ),
             value: _cfg.enableVoltageInterlock,
@@ -392,7 +415,7 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
             title: const Text('Relock If I Walk Away'),
             subtitle: Text(
               'Within ${(_cfg.walkAwayRelockWindowSeconds / 60).round()} min of an unlock, locks again if '
-              'the signal fades below ${_cfg.walkAwayLockRssiDbm} dBm (you turned back). '
+              'you get ${_dist(_cfg.walkAwayLockRssiDbm)} away. '
               'Needs the walk-up guard on.',
               style: const TextStyle(fontSize: 12, color: Colors.white54),
             ),
@@ -405,7 +428,7 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
               max: -70,
               divisions: 20,
               value: _cfg.walkAwayLockRssiDbm.toDouble().clamp(-90, -70),
-              label: '${_cfg.walkAwayLockRssiDbm} dBm',
+              label: _dist(_cfg.walkAwayLockRssiDbm),
               onChanged: (v) => _update(_cfg.copyWith(walkAwayLockRssiDbm: v.round())),
             ),
 

@@ -8,14 +8,17 @@ import 'package:wican_device_lock/wican_device_lock.dart';
 
 import '../models/vehicle_profile.dart';
 import '../protocol/wican_ble_http.dart';
+import 'activity_log.dart';
 import 'multi_vehicle_proximity_router.dart';
 import 'proximity_engine.dart';
 import 'walk_away_relock.dart';
 import 'background_battery_warning.dart';
 import 'battery_drain_tracker.dart';
 import 'link_rssi_confirm.dart';
+import 'signal_distance.dart';
 import 'script_run_result.dart';
 import 'storage_service.dart';
+import 'walk_up_explainer.dart';
 
 const String kNotifBtnUnlock = 'btn_quick_unlock';
 const String kNotifBtnLockMeIn = 'btn_lock_me_in';
@@ -129,6 +132,10 @@ String appendBufferedBatteryReading(String? raw, String vehicleId, DateTime at, 
   return jsonEncode(list);
 }
 
+/// Activity history the guard wrote while the app may not be running
+/// ([appendBufferedActivity]); the dashboard moves it into each car's log.
+const String kStoreActivity = 'activity_json';
+
 /// Legacy single-vehicle key; read once as a fallback, then removed.
 const String kStoreLegacyVehicleJson = 'active_vehicle_json';
 
@@ -240,6 +247,14 @@ class ProximityServiceController {
     return parseBufferedBatteryReadings(raw);
   }
 
+  /// Takes (and clears) the activity entries the guard buffered.
+  static Future<List<({String vehicleId, ActivityEntry entry})>> takeBufferedActivity() async {
+    final raw = await FlutterForegroundTask.getData<String>(key: kStoreActivity);
+    if (raw == null) return const [];
+    await FlutterForegroundTask.removeData(key: kStoreActivity);
+    return parseBufferedActivity(raw);
+  }
+
   static Future<void> stop() async {
     await FlutterForegroundTask.removeData(key: kStoreVehiclesJson);
     await FlutterForegroundTask.removeData(key: kStoreLegacyVehicleJson);
@@ -300,6 +315,32 @@ class ProximityBleTaskHandler extends TaskHandler {
   static const Duration _postScriptSettle = Duration(milliseconds: 1500);
 
   final MultiVehicleProximityRouter _router = MultiVehicleProximityRouter();
+  final WalkUpExplainer _explainer = WalkUpExplainer();
+
+  // One at a time: entries written together must not overwrite each other.
+  Future<void> _activityChain = Future<void>.value();
+
+  /// Adds [entry] to [vehicleId]'s history. A courtesy like the battery
+  /// warning: it never throws and nothing in the unlock path waits for it.
+  Future<void> _record(String vehicleId, ActivityEntry? entry) {
+    if (entry == null) return _activityChain;
+    return _activityChain = _activityChain.then((_) async {
+      try {
+        final raw = await FlutterForegroundTask.getData<String>(key: kStoreActivity);
+        await FlutterForegroundTask.saveData(
+            key: kStoreActivity, value: appendBufferedActivity(raw, vehicleId, entry));
+      } catch (_) {}
+    });
+  }
+
+  void _recordNotSent(String vehicleId, String script, String why, ActivityOrigin origin) => unawaited(_record(
+      vehicleId, activityNotSent(script: script, why: why, origin: origin, at: DateTime.now())));
+
+  static ActivityOrigin _originOf({required bool isRelock, required bool pressed}) => isRelock
+      ? ActivityOrigin.relock
+      : pressed
+          ? ActivityOrigin.button
+          : ActivityOrigin.walkUp;
 
   StreamSubscription<List<ScanResult>>? _scanSub;
   AndroidScanMode? _activeScanMode;
@@ -425,6 +466,10 @@ class ProximityBleTaskHandler extends TaskHandler {
         notificationButtons: _kButtonsLocked,
       );
       _pushStatusToUi(null, 'Unlock refused: phone is locked', null);
+      final id = _router.resolveButtonTarget(NotificationButtonKind.unlock);
+      if (id != null) {
+        _recordNotSent(id, 'veh_unlock', 'The phone was locked. Unlock the phone first.', ActivityOrigin.button);
+      }
       return;
     }
     _runButton(NotificationButtonKind.unlock);
@@ -479,6 +524,17 @@ class ProximityBleTaskHandler extends TaskHandler {
           _bluetoothWasOff = true;
           _activeScanMode = null;
           _pushStatusToUi(null, 'Bluetooth is OFF', null);
+          for (final id in _router.vehicleIds) {
+            unawaited(_record(
+              id,
+              ActivityEntry(
+                at: DateTime.now(),
+                kind: ActivityKind.info,
+                title: 'Phone Bluetooth is off',
+                detail: 'Walk-up unlock and relock cannot work until it is back on.',
+              ),
+            ));
+          }
         }
         return;
       }
@@ -500,6 +556,10 @@ class ProximityBleTaskHandler extends TaskHandler {
       for (final u in result.updates) {
         _pushStatusToUi(u.vehicleId, u.evaluation.reason, u.rssi);
         if (u.stateChanged) needsNotification = true;
+        final car = _router.vehicle(u.vehicleId);
+        if (car != null) {
+          unawaited(_record(car.id, _explainer.onUpdate(car, u.evaluation, u.rssi, DateTime.now())));
+        }
       }
 
       for (final action in result.actions) {
@@ -535,6 +595,15 @@ class ProximityBleTaskHandler extends TaskHandler {
             break;
           case RouterActionKind.requestTapConfirm:
             needsNotification = true;
+            unawaited(_record(
+              vehicle.id,
+              ActivityEntry(
+                at: DateTime.now(),
+                kind: ActivityKind.info,
+                title: 'Asked you to tap Unlock',
+                detail: 'You were at the door. Tap-to-confirm is on, so nothing was sent until you tap.',
+              ),
+            ));
             break;
         }
       }
@@ -597,6 +666,14 @@ class ProximityBleTaskHandler extends TaskHandler {
       // (it would take WiCAN off Wi-Fi) or report it as sent.
       final n = guardSkipNotice(vehicle, scriptName, isRelock: isRelock, pressed: pressed);
       _pushStatusToUi(vehicle.id, n.status, null);
+      _recordNotSent(
+        vehicle.id,
+        scriptName,
+        vehicle.proximity.guardScripts == null
+            ? 'Open the app once so the guard gets this car\'s settings.'
+            : 'Not available on this car yet.',
+        _originOf(isRelock: isRelock, pressed: pressed),
+      );
       if (n.notify) {
         unawaited(FlutterForegroundTask.updateService(
           notificationTitle: n.title,
@@ -673,6 +750,7 @@ class ProximityBleTaskHandler extends TaskHandler {
     bool confirmLinkProximity = false,
   }) async {
     final client = WicanBleHttpClient();
+    final origin = _originOf(isRelock: isRelock, pressed: pressed);
     var reachedCar = false;
     try {
       final device = BluetoothDevice.fromId(vehicle.bleDeviceId!);
@@ -694,6 +772,14 @@ class ProximityBleTaskHandler extends TaskHandler {
           await FlutterForegroundTask.updateService(
             notificationTitle: 'Auto-Key • ${vehicle.displayName}',
             notificationText: check.reason,
+          );
+          _recordNotSent(
+            vehicle.id,
+            scriptName,
+            check.averageDbm == null
+                ? 'The signal could not be checked at the car.'
+                : 'The car measured you ${approxDistance(check.averageDbm!)} away, not at the door.',
+            origin,
           );
           return; // nothing sent; the finally block releases the link
         }
@@ -721,6 +807,8 @@ class ProximityBleTaskHandler extends TaskHandler {
             'Blocked $scriptName: engine running (${vbat!.toStringAsFixed(1)} V)',
             null,
           );
+          _recordNotSent(vehicle.id, scriptName,
+              'The engine was running (${vbat.toStringAsFixed(1)} V).', origin);
           return;
         }
       }
@@ -739,6 +827,9 @@ class ProximityBleTaskHandler extends TaskHandler {
         run = ScriptRunResult.answerLost('${e.cause}');
       }
       reachedCar = true;
+      // Written before the event below, so the dashboard finds it at once.
+      final recorded =
+          _record(vehicle.id, activityForRun(script: scriptName, run: run, origin: origin, at: DateTime.now()));
       final ok = run.done;
       final summary = ok
           ? (isRelock
@@ -779,6 +870,7 @@ class ProximityBleTaskHandler extends TaskHandler {
           notificationText: summary,
         );
       }
+      await recorded;
       FlutterForegroundTask.sendDataToMain({
         'type': 'script_triggered',
         'vehicleId': vehicle.id,
@@ -791,6 +883,7 @@ class ProximityBleTaskHandler extends TaskHandler {
       });
     } catch (e) {
       _pushStatusToUi(vehicle.id, 'Trigger $scriptName failed: $e', null);
+      if (!reachedCar) _recordNotSent(vehicle.id, scriptName, kCouldNotReachCar, origin);
       if (isRelock && !reachedCar) {
         // Out of reach already: say so loudly instead of failing silently.
         // (The car stays in the router's "unlocked" list, so the Lock me in

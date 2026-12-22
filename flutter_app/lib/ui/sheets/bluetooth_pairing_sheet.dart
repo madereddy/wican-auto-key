@@ -5,6 +5,7 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
 import '../../models/vehicle_profile.dart';
 import '../../protocol/wican_connect_error.dart';
+import '../../services/signal_distance.dart';
 import '../widgets/sheet_chrome.dart';
 
 Future<void> showBluetoothPairingSheet({
@@ -189,7 +190,7 @@ class _BluetoothPairingSheetBodyState extends State<_BluetoothPairingSheetBody> 
                         contentPadding: EdgeInsets.zero,
                         leading: const Icon(Icons.bluetooth, color: Color(0xFF38BDF8)),
                         title: Text(name),
-                        subtitle: Text('${r.device.remoteId.str} • ${r.rssi} dBm'),
+                        subtitle: Text('${approxDistance(r.rssi)} · ${r.device.remoteId.str}'),
                         trailing: FilledButton(
                           onPressed: widget.busy
                               ? null

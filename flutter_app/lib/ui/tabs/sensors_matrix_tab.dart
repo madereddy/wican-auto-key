@@ -9,7 +9,10 @@ class SensorsMatrixTab extends StatefulWidget {
   final bool connected;
   final bool isSimulating;
   final bool busy;
-  final String? lastDtcReport;
+
+  /// One line about the last health scan, or null before the first.
+  final String? healthSummary;
+  final VoidCallback onOpenHealth;
   final VoidCallback onRunHealthScan;
   final VoidCallback onToggleSimulation;
 
@@ -20,7 +23,8 @@ class SensorsMatrixTab extends StatefulWidget {
     required this.connected,
     required this.isSimulating,
     required this.busy,
-    required this.lastDtcReport,
+    required this.healthSummary,
+    required this.onOpenHealth,
     required this.onRunHealthScan,
     required this.onToggleSimulation,
   });
@@ -125,7 +129,7 @@ class _SensorsMatrixTabState extends State<SensorsMatrixTab> {
                   const SizedBox(width: 8),
                   const Expanded(
                     child: Text(
-                      'Check Engine / DTC Health Scan',
+                      'Check Engine',
                       style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
                     ),
                   ),
@@ -133,28 +137,22 @@ class _SensorsMatrixTabState extends State<SensorsMatrixTab> {
                     onPressed: widget.connected && !widget.busy
                         ? widget.onRunHealthScan
                         : null,
-                    child: const Text('Scan DTCs'),
+                    child: const Text('Scan'),
                   ),
                 ],
               ),
-              if (widget.lastDtcReport != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  widget.lastDtcReport!,
-                  style: const TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 11,
-                    color: Colors.white70,
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      widget.healthSummary ?? 'Reads the engine computer\'s trouble codes.',
+                      style: const TextStyle(fontSize: 12.5, color: Colors.white70),
+                    ),
                   ),
-                ),
-              ] else
-                const Padding(
-                  padding: EdgeInsets.only(top: 4),
-                  child: Text(
-                    'Runs veh_health_check on WiCAN PRO to scan stored & pending fault codes.',
-                    style: TextStyle(fontSize: 11, color: Colors.white54),
-                  ),
-                ),
+                  TextButton(onPressed: widget.onOpenHealth, child: const Text('Details')),
+                ],
+              ),
             ],
           ),
         ),

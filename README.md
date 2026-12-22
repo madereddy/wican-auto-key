@@ -21,6 +21,11 @@ Includes starter vehicle templates for both **2015-era** and **2025-era** vehicl
 - **Android Quick Settings tiles:** add *Lock car*, *Unlock car* and *Car panic* to the quick settings panel (edit the panel, drag them in). They work while the walk-up guard is on and pick the car the same way as the notification buttons. *Unlock car* asks you to unlock the phone first, and *Car panic* needs a second tap.
 - **Encrypted Bonded BLE (`LE Secure Connections`):** Uses WiCAN PRO's `sc_only` bonding and disconnects ~250 ms after each command to return the radio to Wi-Fi/advertising.
 
+- **Activity:** every lock, unlock and walk-up with its time, and the reason when one did not happen ("The engine was running", "You only got to about 6 ft").
+- **Is my WiCAN ready?** One tap reads the CAN, sleep, Bluetooth and script settings and says what to change.
+- **Practice Mode:** a pretend Corolla to lock, unlock and walk up to, before the WiCAN arrives. Nothing is sent to a real car.
+- **Check Engine:** trouble codes in plain words, with the scan date and earlier codes.
+
 ### 2. Live Driving Cockpit & OBD-II Sensors
 - **Tesla-Authentic Single-Scroll Home Screen:** No bottom tab bar—swipe horizontally across vehicles, long-press the 3–5 icon monochrome Quick Controls bar to customize, and open full-screen **Drive Cockpit** or **Sensors & Health** views.
 - **Sweeping Digital Tachometer + Speedometer Cluster:** Animated RPM arc with redline zone, tabular MPH / km/h readout, Engine Load & Throttle bars, and automatic **2-column Landscape Dash Mode** (`>= 680 px`) with screen keep-awake (`wakelock_plus`).

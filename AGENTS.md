@@ -141,6 +141,12 @@ wican-auto-key/
 │   │   │   ├── walk_away_relock.dart        # Pure-Dart relock-after-unlock watcher
 │   │   │   ├── battery_drain_tracker.dart   # Pure 12 V log + resting level / drain rate / days to WiCAN sleep
 │   │   │   ├── background_battery_warning.dart # Pure: when the Android guard posts the low-12 V notification
+│   │   │   ├── activity_log.dart            # Pure: per-car history + the guard's activity buffer (section 17)
+│   │   │   ├── walk_up_explainer.dart       # Pure: why a walk-up did not unlock
+│   │   │   ├── signal_distance.dart         # Pure: dBm -> "about 4 ft" (text only, never a decision)
+│   │   │   ├── ready_check.dart             # Pure: "Is my WiCAN ready?" rules (twin of settings_problems)
+│   │   │   ├── trouble_codes.dart           # Pure: veh_health_check output -> codes in plain words + scan log
+│   │   │   ├── practice/practice_session.dart # Pure: pretend car behind the real runner, router and gates
 │   │   │   ├── vehicle_command_runner.dart  # Foreground run path: gate/connect/identity/run/lock state/release (no UI)
 │   │   │   ├── ble_wican_link.dart          # WicanLink over the real BLE client
 │   │   │   ├── multi_vehicle_proximity_router.dart # Pure-Dart per-car routing for the multi-car Android guard
@@ -271,7 +277,7 @@ python3 tools/ble_ping_test.py --run-script veh_lights
 - **Design tokens:** `lib/ui/theme/app_theme.dart` (`AppColors`, `AppRadii`, `glassCardDecoration`, `buildAppTheme()`). Sheets inherit their surface/shape from the theme — don't hard-code sheet colours again.
 - **Home:** `AmbientBackdrop` (time-of-day sky, status-tinted horizon glow), parallax multi-vehicle `PageView`, Rivian-style status rail (`StatusCard`: Doors / 12V / Walk-Up / Signal / Engine), grouped `MenuGroup` rows, floating `StatusToastPill` (auto-hides after 4 s).
 - **Lock state is "last command sent", never a sensor:** `_lockedState` only changes after a successful `veh_lock` / `veh_unlock` / `veh_unlock_safe`. Don't present it as door feedback.
-- **Controls sheet (`berry_scripts_sheet.dart`):** every row goes through `gateScript` (placeholder/unsupported/unknown-pack/identity-mismatch rows show *Not available* with no run button); `veh_trunk`, `veh_panic` and any non-contract script on the WiCAN need a full hold (`RunPillButton`), like the home bar. Covered by `test/controls_sheet_test.dart`.
+- **Controls sheet (`berry_scripts_sheet.dart`):** every row goes through `gateScript` (placeholder/unsupported/unknown-pack/identity-mismatch rows show *Not available* with no run button); `veh_trunk`, `veh_panic` and any non-contract script on the WiCAN need a full hold (`RunPillButton`), like the home bar. While every usable command is still `unverified`, one notice at the top replaces the chip on each row; the chips return as soon as statuses differ. Covered by `test/controls_sheet_test.dart`.
 - **Every screen opens cleanly** (`test/app_screens_test.dart`): opens the real dashboard's home, sheets, Drive, Sensors, switcher and bring-up wizard (phone unpaired/paired, tablet) and fails on any error. Add a new screen or sheet there. With `--dart-define=SCREENSHOT_DIR=<dir>` it also writes PNGs (SDK Roboto + Material Icons); they are for looking at, never golden files.
 - **Sheets:** start with `SheetHeader` / `SheetGrabber` (`lib/ui/widgets/sheet_chrome.dart`); accents come from `AppColors`, selected chips/segments are white-on-black (theme).
 - **Removing a car** takes the switcher's overflow menu and a confirmation, keeps the car on screen selected, and clears that car's battery log and bring-up session.
@@ -315,3 +321,12 @@ python3 tools/ble_ping_test.py --run-script veh_lights
 - Saved data must survive updates: never rename a `StorageService` key or a guard store key without reading the old one; new JSON fields get safe defaults (`fromJson` of the first build's data is tested).
 - The Android guard restarts after an update (`autoRunOnMyPackageReplaced: true`, like `autoRunOnBoot`) from its stored config; every car starts in away-cooldown. Re-check the plugin's `RebootReceiver` when upgrading flutter_foreground_task.
 - Tests: `test/app_update_test.dart`.
+
+## 17. Activity, Ready Check, Trouble Codes, Practice Mode
+
+- **Activity** (`activity_log.dart`, per vehicle id, 200 entries / 60 days): every run is recorded through `activityForRun` / `activityNotSent`. Titles say "Unlock **sent**", never "unlocked": the car gives no door feedback. Entries hold plain text only, never BLE ids, raw errors or script output. The Android guard buffers entries in `kStoreActivity` (it may run while the app is closed); the dashboard drains them at start-up, on resume, on every guard event and when the sheet opens. `ActivityLog.add` ignores exact repeats, so draining twice is harmless. `WalkUpExplainer` only observes the engine's evaluations; it must never influence an unlock. iOS records only what happens while the app runs.
+- **Ready check** (`ready_check.dart`): reads `/api/can`, `/api/sleep`, `/api/ble`, `/api/scripts` through `VehicleCommandRunner.readPages`. It changes nothing on the WiCAN. Its rules are the twin of `settings_problems` in `tools/provision_wican.py`: change both. A page that could not be read is `unknown` and never counts as ready. The reported sleep voltage is copied into `VehicleProfile.wicanSleepVolts`.
+- **Trouble codes** (`trouble_codes.dart`): a refused, cut or garbled answer is never "No trouble codes". Maker-specific codes get no guessed meaning. When the text `veh_health_check` prints changes, regenerate the fixtures and fix `parseHealthScan`.
+- **Practice mode** (`practice/`, `practice_screen.dart`): MUST stay sealed off: no Bluetooth, plugin, `StorageService` or `ProximityCoordinator` import (tested), nothing saved, and the "pretend car" bar always visible. It runs the real runner, router and gates, so `test/practice_session_test.dart` checks its pretend answers against the sim-car recordings.
+- **Distances, not dBm, in the UI:** use `approxDistance`. Show dBm only next to a live measurement during calibration. All thresholds and decisions stay in dBm.
+- Removing a car also clears its activity and scans. Tests: `activity_log_test`, `walk_up_explainer_test`, `ready_check_test`, `trouble_codes_test`, `practice_session_test`.

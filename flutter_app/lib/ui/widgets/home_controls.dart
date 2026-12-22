@@ -462,7 +462,8 @@ class MenuGroup extends StatelessWidget {
                 borderRadius: BorderRadius.circular(AppRadii.card),
                 border: Border.all(color: AppColors.hairline),
               ),
-              child: Column(children: rows),
+              // Rows paint their ink here, above the card's own colour.
+              child: Material(type: MaterialType.transparency, child: Column(children: rows)),
             ),
           ),
         ],

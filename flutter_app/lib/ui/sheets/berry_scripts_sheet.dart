@@ -14,6 +14,9 @@ import '../widgets/sheet_chrome.dart';
 /// cannot know (bring-up probes).
 const Set<String> kHoldToRunScripts = {'veh_trunk', 'veh_panic'};
 
+const String kAllUnverifiedNote =
+    'Not proven on a real car yet. Try each one in a safe place first.';
+
 /// How one row of the Controls sheet presents a script.
 class ControlEntry {
   final String script;
@@ -118,6 +121,15 @@ class ControlsSheetBody extends StatelessWidget {
         .toList()
       ..sort();
 
+    // One line for the whole sheet instead of the same chip on every row. As
+    // soon as some commands are proven, the chips come back to tell them apart.
+    final usable = [
+      for (final e in entries)
+        if (!kReadOnlyScripts.contains(e.script) && gateScript(e.script, caps, identity).allowed)
+          caps.statusOf(e.script),
+    ];
+    final allUnverified = usable.isNotEmpty && usable.every((s) => s == CapabilityStatus.unverified);
+
     final String subtitle;
     if (!paired) {
       subtitle = 'Pair this car\'s WiCAN PRO to send commands.';
@@ -136,6 +148,10 @@ class ControlsSheetBody extends StatelessWidget {
           const SizedBox(height: 12),
           _Notice(text: identityMismatchMessage(caps, identity), color: AppColors.danger),
         ],
+        if (allUnverified) ...[
+          const SizedBox(height: 12),
+          const _Notice(text: kAllUnverifiedNote, color: AppColors.amber),
+        ],
         const SizedBox(height: 14),
         _Group(children: [
           for (final e in entries)
@@ -143,6 +159,7 @@ class ControlsSheetBody extends StatelessWidget {
               entry: e,
               gate: gateScript(e.script, caps, identity),
               status: caps.capabilityOf(e.script).status,
+              hideUnverified: allUnverified,
               missingOnWican: known.isNotEmpty && !known.contains(e.script),
               enabled: paired && !busy,
               requireHold: kHoldToRunScripts.contains(e.script),
@@ -248,6 +265,9 @@ class _ControlRow extends StatelessWidget {
   final bool enabled;
   final bool requireHold;
   final bool monoTitle;
+
+  /// The sheet already said that every command here is unverified.
+  final bool hideUnverified;
   final VoidCallback onRun;
 
   const _ControlRow({
@@ -259,6 +279,7 @@ class _ControlRow extends StatelessWidget {
     required this.requireHold,
     required this.onRun,
     this.monoTitle = false,
+    this.hideUnverified = false,
   });
 
   @override
@@ -314,8 +335,10 @@ class _ControlRow extends StatelessWidget {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    StatusChip.forScript(status: status, gate: gate, readOnly: readOnly),
+                    if (!(hideUnverified && gate.unverified && !readOnly)) ...[
+                      const SizedBox(width: 8),
+                      StatusChip.forScript(status: status, gate: gate, readOnly: readOnly),
+                    ],
                   ],
                 ),
                 const SizedBox(height: 2),

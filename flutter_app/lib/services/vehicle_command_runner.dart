@@ -49,6 +49,9 @@ abstract class WicanLink {
   Future<void> disconnect();
   Future<LinkResponse> runScript(String name);
   Future<double?> readBatteryVoltage();
+
+  /// `GET` of one of the WiCAN's status pages (read-only).
+  Future<LinkResponse> getPage(String path);
 }
 
 /// What the runner needs from the screen that owns it. Getters are read again
@@ -199,6 +202,34 @@ class VehicleCommandRunner {
       return const CommandOutcome(CommandStatus.ran);
     });
     return (volts: volts, outcome: outcome);
+  }
+
+  /// Reads WiCAN status [paths] (the ready check) over the same link lifecycle
+  /// as [run]. One page that fails is left out; a lost link ends the reading.
+  /// The pack identity is checked on the way when it is due.
+  Future<({Map<String, LinkResponse> pages, CommandOutcome outcome})> readPages(List<String> paths) async {
+    if (_busy) {
+      return (
+        pages: const <String, LinkResponse>{},
+        outcome: const CommandOutcome(CommandStatus.busy, reason: 'Another command is running. Try again in a moment.'),
+      );
+    }
+    final pages = <String, LinkResponse>{};
+    final outcome = await _withLink('ready_check', () async {
+      if (host.vehicle.packIdentity.needsCheck(DateTime.now())) await checkPackIdentity();
+      for (final p in paths) {
+        if (!link.isConnected) break;
+        try {
+          pages[p] = await link.getPage(p);
+        } catch (e) {
+          host.log('GET $p failed: $e');
+        }
+      }
+      return pages.isEmpty
+          ? const CommandOutcome(CommandStatus.error, reason: 'The WiCAN did not answer. Move closer and try again.')
+          : const CommandOutcome(CommandStatus.ran);
+    });
+    return (pages: pages, outcome: outcome);
   }
 
   /// Runs `veh_info` (read-only) and stores a conclusive verdict. Needs a live

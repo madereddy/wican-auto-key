@@ -38,4 +38,10 @@ class BleWicanLink implements WicanLink {
 
   @override
   Future<double?> readBatteryVoltage() => client.readBatteryVoltage();
+
+  @override
+  Future<LinkResponse> getPage(String path) async {
+    final res = await client.get(path);
+    return LinkResponse(res.statusCode, res.bodyText, res.latency);
+  }
 }

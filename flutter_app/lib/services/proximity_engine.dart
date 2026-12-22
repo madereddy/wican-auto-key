@@ -1,4 +1,5 @@
 import '../models/vehicle_profile.dart';
+import 'signal_distance.dart';
 
 enum ProximityState {
   /// Proximity monitoring paused or disabled.
@@ -155,7 +156,7 @@ class ProximityEngine {
           state: _state,
           trigger: ProximityTrigger.none,
           smoothedRssi: rssi.toDouble(),
-          reason: 'Near car ($rssi dBm) — cooldown active',
+          reason: 'Near the car. Walk-up gets ready once you have been away',
         );
       }
     }
@@ -193,7 +194,7 @@ class ProximityEngine {
           state: _state,
           trigger: trigger,
           smoothedRssi: avg,
-          reason: 'Doorstep confirmed (${avg.toStringAsFixed(1)} dBm)',
+          reason: 'At the door',
         );
       }
 
@@ -202,7 +203,7 @@ class ProximityEngine {
         trigger: ProximityTrigger.none,
         smoothedRssi: avg,
         reason:
-            'Confirming doorstep ($_doorstepHits/${_config.requiredConfirmSamples}, ${avg.toStringAsFixed(1)} dBm)',
+            'At the door, making sure ($_doorstepHits/${_config.requiredConfirmSamples})',
       );
     } else {
       // Reset consecutive doorstep hits if signal drops back below doorstep
@@ -219,7 +220,7 @@ class ProximityEngine {
         state: _state,
         trigger: ProximityTrigger.stage1WelcomeLights,
         smoothedRssi: avg,
-        reason: 'Outer approach (${avg.toStringAsFixed(1)} dBm) — turning on welcome lights',
+        reason: 'Coming closer: welcome lights',
       );
     }
 
@@ -227,7 +228,7 @@ class ProximityEngine {
       state: _state,
       trigger: ProximityTrigger.none,
       smoothedRssi: avg,
-      reason: 'Car detected (${avg.toStringAsFixed(1)} dBm, unlock at ${_config.unlockRssiDbm} dBm)',
+      reason: 'Car in range (${approxDistance(avg)}), not at the door yet',
     );
   }
 }

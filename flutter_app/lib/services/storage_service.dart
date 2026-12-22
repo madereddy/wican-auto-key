@@ -5,8 +5,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/drive_settings.dart';
 import '../models/telemetry_models.dart';
 import '../models/vehicle_profile.dart';
+import 'activity_log.dart';
 import 'battery_drain_tracker.dart';
 import 'bringup/bringup_session.dart';
+import 'trouble_codes.dart';
 
 class StorageService {
   static const String _vehiclesKey = 'wican_vehicles_v1';
@@ -16,6 +18,8 @@ class StorageService {
   static const String _driveSettingsKey = 'wican_drive_settings_v1';
   static const String _bringupKeyPrefix = 'wican_bringup_v1_';
   static const String _batteryKeyPrefix = 'wican_battery_log_v1_';
+  static const String _activityKeyPrefix = 'wican_activity_v1_';
+  static const String _healthKeyPrefix = 'wican_health_v1_';
 
   Future<List<VehicleProfile>> loadVehicles() async {
     final prefs = await SharedPreferences.getInstance();
@@ -137,4 +141,35 @@ class StorageService {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('$_batteryKeyPrefix$vehicleId');
   }
+
+  Future<ActivityLog> loadActivity(String vehicleId) async =>
+      ActivityLog.fromJson(await _loadJson('$_activityKeyPrefix$vehicleId'));
+
+  Future<void> saveActivity(String vehicleId, ActivityLog log) => _saveJson('$_activityKeyPrefix$vehicleId', log.toJson());
+
+  Future<void> clearActivity(String vehicleId) => _remove('$_activityKeyPrefix$vehicleId');
+
+  Future<HealthScanLog> loadHealthScans(String vehicleId) async =>
+      HealthScanLog.fromJson(await _loadJson('$_healthKeyPrefix$vehicleId'));
+
+  Future<void> saveHealthScans(String vehicleId, HealthScanLog log) =>
+      _saveJson('$_healthKeyPrefix$vehicleId', log.toJson());
+
+  Future<void> clearHealthScans(String vehicleId) => _remove('$_healthKeyPrefix$vehicleId');
+
+  /// The JSON stored under [key], or null when absent or damaged.
+  Future<Object?> _loadJson(String key) async {
+    final raw = (await SharedPreferences.getInstance()).getString(key);
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      return jsonDecode(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _saveJson(String key, Object value) async =>
+      (await SharedPreferences.getInstance()).setString(key, jsonEncode(value));
+
+  Future<void> _remove(String key) async => (await SharedPreferences.getInstance()).remove(key);
 }
