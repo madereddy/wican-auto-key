@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 import 'pack_identity.dart';
@@ -642,4 +644,23 @@ class VehicleProfile {
         templateCatalog[7].instantiate(), // 2025 Honda CR-V (SUV)
         templateCatalog[11].instantiate(), // 2025 Toyota Tacoma (Truck)
       ];
+}
+
+/// Reads a stored car list one car at a time: the cars that could be read, and
+/// how many could not. Text that is no list at all counts as one.
+(List<VehicleProfile>, int) parseVehicleList(String raw) {
+  final Object? list;
+  try {
+    list = jsonDecode(raw);
+  } catch (_) {
+    return (const [], 1);
+  }
+  if (list is! List) return (const [], 1);
+  final cars = <VehicleProfile>[];
+  for (final item in list) {
+    try {
+      cars.add(VehicleProfile.fromJson(Map<String, dynamic>.from(item as Map)));
+    } catch (_) {}
+  }
+  return (cars, list.length - cars.length);
 }

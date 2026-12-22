@@ -111,7 +111,6 @@ class PracticeSession implements CommandHost {
   static const double doorFeet = 2;
 
   final PracticeCar car = PracticeCar();
-  @override
   final VehicleCapabilities caps;
   final void Function() onChanged;
 
@@ -284,23 +283,27 @@ class PracticeSession implements CommandHost {
   @override
   VehicleProfile get vehicle => _vehicle;
   @override
+  VehicleProfile? vehicleById(String id) => id == _vehicle.id ? _vehicle : null;
+  @override
+  VehicleCapabilities capsFor(VehicleProfile v) => caps;
+  @override
   bool get autoDisconnect => true;
   @override
   bool get keepLinkOpen => false;
   @override
   Future<bool> ensurePermissions() async => true;
   @override
-  bool pauseTelemetry() => false;
+  Future<bool> pauseTelemetry() async => false;
   @override
   void resumeTelemetry() {}
   @override
-  Future<void> onPackIdentity(PackIdentity verdict) async {
+  Future<void> onPackIdentity(String vehicleId, PackIdentity verdict) async {
     _vehicle = _vehicle.copyWith(packIdentity: verdict);
     _syncGuard();
   }
 
   @override
-  void onLockCommanded(bool locked) => _router.onLockCommanded(_vehicle.id, locked: locked);
+  void onLockCommanded(String vehicleId, bool locked) => _router.onLockCommanded(vehicleId, locked: locked);
 
   @override
   void onBusyChanged(bool busy, String? actionId) {

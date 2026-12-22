@@ -5,6 +5,7 @@
 // by the WiCAN answers recorded from the simulated car
 // (test/fixtures/sim_car_runs.json, tools/gen_sim_car_fixtures.py) and the
 // real pack manifests in assets/packs/.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -37,6 +38,9 @@ class FakeLink implements WicanLink {
   Object? connectError;
   double? volts = 12.45;
   String? _connectedTo;
+  String? connectedId;
+  void Function()? onConnect;
+  void Function()? onRun;
 
   /// Scripts whose request goes out but whose answer is lost.
   final Set<String> answerLost = {};
@@ -53,7 +57,8 @@ class FakeLink implements WicanLink {
   Future<void> connect(String id) async {
     calls.add('connect');
     if (connectError != null) throw connectError!;
-    _connectedTo = id;
+    _connectedTo = connectedId = id;
+    onConnect?.call();
   }
 
   @override
@@ -66,6 +71,7 @@ class FakeLink implements WicanLink {
   Future<LinkResponse> runScript(String name) async {
     expect(isConnected, isTrue, reason: '$name sent without a link');
     calls.add('run $name');
+    onRun?.call();
     if (answerLost.contains(name)) throw const LinkAnswerLost('timed out');
     return answers[name] ?? const LinkResponse(404, '{"error":"not installed"}');
   }
@@ -88,7 +94,6 @@ class FakeLink implements WicanLink {
 
 class FakeHost implements CommandHost {
   VehicleProfile _vehicle;
-  @override
   final VehicleCapabilities caps;
   final List<String> calls;
   @override
@@ -101,15 +106,30 @@ class FakeHost implements CommandHost {
   final List<String> logs = [];
   final List<bool> busyChanges = [];
 
+  /// The car now on screen, when it changed during a command.
+  VehicleProfile? other;
+  bool removed = false;
+  final commandCars = <String>[];
+
+  /// When set, a sensor read still holds the link until it completes.
+  Completer<void>? pauseGate;
+
   FakeHost(this._vehicle, this.caps, this.calls);
 
   @override
-  VehicleProfile get vehicle => _vehicle;
+  VehicleProfile get vehicle => other ?? _vehicle;
+  @override
+  VehicleProfile? vehicleById(String id) => id == _vehicle.id
+      ? (removed ? null : _vehicle)
+      : (id == other?.id ? other : null);
+  @override
+  VehicleCapabilities capsFor(VehicleProfile v) => v.id == _vehicle.id ? caps : manifest(pilot);
   @override
   Future<bool> ensurePermissions() async => permission;
   @override
-  bool pauseTelemetry() {
+  Future<bool> pauseTelemetry() async {
     calls.add('pause telemetry');
+    await pauseGate?.future;
     final was = polling;
     polling = false;
     return was;
@@ -122,13 +142,15 @@ class FakeHost implements CommandHost {
   }
 
   @override
-  Future<void> onPackIdentity(PackIdentity verdict) async {
+  Future<void> onPackIdentity(String vehicleId, PackIdentity verdict) async {
+    commandCars.add(vehicleId);
     calls.add('identity ${verdict.state.name}');
     _vehicle = _vehicle.copyWith(packIdentity: verdict);
   }
 
   @override
-  void onLockCommanded(bool locked) {
+  void onLockCommanded(String vehicleId, bool locked) {
+    commandCars.add(vehicleId);
     calls.add('lock state ${locked ? 'locked' : 'unlocked'}');
     lockCommands.add(locked);
   }
@@ -178,6 +200,68 @@ PackIdentity matched(String pack) =>
     PackIdentity(state: PackIdentityState.match, detectedPack: pack, detectedContract: 1, checkedAt: DateTime.now());
 
 void main() {
+  test('nothing is sent until the sensor read has let go of the link', () async {
+    final r = Rig(corolla, {'veh_lock': 'lock_idling'}, identity: matched(corolla));
+    r.host.pauseGate = Completer<void>();
+    final done = r.runner.run('veh_lock');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(r.calls, ['pause telemetry']);
+    expect((await r.runner.run('veh_lock')).status, CommandStatus.busy, reason: 'one command at a time');
+    r.host.pauseGate!.complete();
+    expect((await done).ran, isTrue);
+  });
+
+  group('The car on screen changes during a command:', () {
+    final second = VehicleProfile(
+      id: 'second',
+      name: 'Second',
+      subtitle: '',
+      bodyStyle: VehicleBodyStyle.suv,
+      trunkLabel: 'Tailgate',
+      bleDeviceId: 'CC:DD',
+      berryPack: pilot,
+    );
+
+    test('while connecting: script, gate, identity and lock state stay with the first car', () async {
+      final r = Rig(corolla, {'veh_info': 'info', 'veh_lock': 'lock_idling'});
+      r.link.onConnect = () => r.host.other = second;
+      final out = await r.runner.run('veh_lock');
+      expect(out.ran, isTrue);
+      expect(r.link.connectedId, 'AA:BB');
+      expect(r.host.lockCommands, [true]);
+      expect(r.host.commandCars, ['car', 'car']);
+    });
+
+    test('while the script runs: the lock state is the first car\'s', () async {
+      final r = Rig(corolla, {'veh_lock': 'lock_idling'}, identity: matched(corolla));
+      r.link.onRun = () => r.host.other = second;
+      await r.runner.run('veh_lock');
+      expect(r.host.commandCars, ['car']);
+    });
+
+    test('the first car is removed before sending: nothing is sent', () async {
+      final r = Rig(corolla, {'veh_lock': 'lock_idling'}, identity: matched(corolla));
+      r.link.onConnect = () {
+        r.host.removed = true;
+        r.host.other = second;
+      };
+      final out = await r.runner.run('veh_lock');
+      expect(out.status, CommandStatus.notRun);
+      expect(r.calls.where((c) => c.contains('veh_')), isEmpty);
+    });
+  });
+
+  test('a pause that fails does not leave the runner busy', () async {
+    final r = Rig(corolla, {'veh_lock': 'lock_idling'}, identity: matched(corolla));
+    r.host.pauseGate = Completer<void>()
+      ..future.ignore()
+      ..completeError(StateError('x'));
+    await r.runner.run('veh_lock');
+    r.host.pauseGate = null;
+    expect(r.runner.busy, isFalse);
+    expect((await r.runner.run('veh_lock')).ran, isTrue);
+  });
+
   group('Sent, but the answer was lost', () {
     test('an unlock counts as a possible unlock: Lock me in + relock, never "sent"', () async {
       final r = Rig(corolla, {'veh_unlock_safe': 'unlock_safe_asleep'}, identity: matched(corolla));

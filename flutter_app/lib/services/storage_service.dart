@@ -10,8 +10,14 @@ import 'battery_drain_tracker.dart';
 import 'bringup/bringup_session.dart';
 import 'trouble_codes.dart';
 
+/// [damaged]: how many saved cars could not be read. [storageFailed]: the saved
+/// cars could not be opened at all, so [vehicles] are starters and nothing will
+/// be saved.
+typedef VehicleLoad = ({List<VehicleProfile> vehicles, int damaged, bool storageFailed});
+
 class StorageService {
   static const String _vehiclesKey = 'wican_vehicles_v1';
+  static const String _damagedKey = 'wican_vehicles_damaged_v1';
   static const String _selectedIndexKey = 'wican_selected_vehicle_idx_v1';
   static const String _autoDisconnectKey = 'wican_auto_disconnect_v1';
   static const String _unitSystemKey = 'wican_unit_system_v1';
@@ -21,25 +27,39 @@ class StorageService {
   static const String _activityKeyPrefix = 'wican_activity_v1_';
   static const String _healthKeyPrefix = 'wican_health_v1_';
 
-  Future<List<VehicleProfile>> loadVehicles() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_vehiclesKey);
-    if (raw == null || raw.isEmpty) {
-      return VehicleProfile.defaults();
-    }
+  Future<List<VehicleProfile>> loadVehicles() async => (await loadVehiclesChecked()).vehicles;
+
+  /// Set once the saved cars could not be opened: writing now would replace
+  /// them with whatever is on screen.
+  bool _storageFailed = false;
+
+  /// The saved cars, and what went wrong reading them. One unreadable car
+  /// costs only itself, and the original text is kept under [_damagedKey].
+  Future<VehicleLoad> loadVehiclesChecked() async {
+    final SharedPreferences prefs;
+    final String? raw;
     try {
-      final list = jsonDecode(raw) as List<dynamic>;
-      final parsed = list
-          .whereType<Map<String, dynamic>>()
-          .map(VehicleProfile.fromJson)
-          .toList();
-      return parsed.isEmpty ? VehicleProfile.defaults() : parsed;
+      prefs = await SharedPreferences.getInstance();
+      raw = prefs.getString(_vehiclesKey);
+      _storageFailed = false;
     } catch (_) {
-      return VehicleProfile.defaults();
+      _storageFailed = true;
+      return (vehicles: VehicleProfile.defaults(), damaged: 0, storageFailed: true);
     }
+    if (raw == null || raw.isEmpty) {
+      return (vehicles: VehicleProfile.defaults(), damaged: 0, storageFailed: false);
+    }
+    final (cars, damaged) = parseVehicleList(raw);
+    if (damaged > 0 && !prefs.containsKey(_damagedKey)) {
+      try {
+        await prefs.setString(_damagedKey, raw);
+      } catch (_) {}
+    }
+    return (vehicles: cars.isEmpty ? VehicleProfile.defaults() : cars, damaged: damaged, storageFailed: false);
   }
 
   Future<void> saveVehicles(List<VehicleProfile> vehicles) async {
+    if (_storageFailed) return;
     final prefs = await SharedPreferences.getInstance();
     final encoded = jsonEncode(vehicles.map((v) => v.toJson()).toList());
     await prefs.setString(_vehiclesKey, encoded);

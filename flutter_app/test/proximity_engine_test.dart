@@ -24,15 +24,22 @@ void main() {
         now = now.add(const Duration(seconds: 4));
       }
 
+      ProximityEvaluation awayFor(int seconds) {
+        late ProximityEvaluation e;
+        for (var t = 0; t < seconds; t += 2) {
+          now = now.add(const Duration(seconds: 2));
+          e = engine.onScanSample(rssi: null);
+        }
+        return e;
+      }
+
       // Walk away for 60s (< 90s cooldown) -> still not armed
       engine.onScanSample(rssi: null);
-      now = now.add(const Duration(seconds: 60));
-      var eval = engine.onScanSample(rssi: null);
+      var eval = awayFor(60);
       expect(eval.state, ProximityState.cooldownWaitingAway);
 
       // Stay away another 35s (total 95s >= 90s) -> armed!
-      now = now.add(const Duration(seconds: 35));
-      eval = engine.onScanSample(rssi: null);
+      eval = awayFor(35);
       expect(eval.state, ProximityState.armedAway);
     });
 
@@ -105,6 +112,37 @@ void main() {
       expect(engine.onScanSample(rssi: -58).trigger, ProximityTrigger.none);
       final eval = engine.onScanSample(rssi: -57);
       expect(eval.trigger, ProximityTrigger.stage2RequestTapConfirmation);
+    });
+
+    test('a long gap between samples adds at most 10 s of away time', () {
+      var now = DateTime(2026, 12, 22, 22);
+      final e = ProximityEngine(config: const ProximityConfig(enabled: true), clock: () => now);
+      e.onScanSample(rssi: null);
+      now = now.add(const Duration(hours: 2)); // Bluetooth off, or sampling paused
+      expect(e.onScanSample(rssi: null).state, ProximityState.cooldownWaitingAway);
+      expect(e.observedAway, ProximityEngine.maxAwayStep);
+    });
+
+    test('90 s of missed 2 s samples still arms', () {
+      var now = DateTime(2026, 12, 22, 22);
+      final e = ProximityEngine(config: const ProximityConfig(enabled: true), clock: () => now);
+      for (var s = 0; s <= 88; s += 2) {
+        expect(e.onScanSample(rssi: null).state, ProximityState.cooldownWaitingAway);
+        now = now.add(const Duration(seconds: 2));
+      }
+      expect(e.onScanSample(rssi: null).state, ProximityState.armedAway);
+    });
+
+    test('a clock that jumps back adds nothing, and a jump forward at most 10 s', () {
+      var now = DateTime(2026, 12, 22, 22);
+      final e = ProximityEngine(config: const ProximityConfig(enabled: true), clock: () => now);
+      e.onScanSample(rssi: null);
+      now = now.subtract(const Duration(hours: 1));
+      e.onScanSample(rssi: null);
+      expect(e.observedAway, Duration.zero);
+      now = now.add(const Duration(hours: 1));
+      e.onScanSample(rssi: null);
+      expect(e.observedAway, const Duration(seconds: 10));
     });
   });
 }

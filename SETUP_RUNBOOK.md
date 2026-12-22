@@ -8,7 +8,7 @@ Follow this sequence to flash, lock down, provision, and calibrate a **MeatPi Wi
 
 **On your computer**
 - [ ] Create the signing key: `python3 tools/setup_signing.py` (needs Java or Android Studio, and `gh auth login`). Back up the two files it names. Do this **before the first install**: an app signed with another key can't be updated later without uninstalling it.
-- [ ] Get the signed APK: GitHub → **Actions** → latest run → **Re-run all jobs**, then download `wican-auto-key-android-apk`. The *Debug-signed APK* warning must be gone. (Or build it: `cd flutter_app && flutter build apk --release`.)
+- [ ] Get the signed APK: GitHub → **Actions** → latest run on `main` → **Re-run all jobs**, then download `wican-auto-key-android-apk`. The *Debug-signed APK* warning must be gone. (Or build it: `cd flutter_app && flutter build apk --release`.)
 - [ ] Rehearse the script upload against a simulated Corolla, so Step 3 is familiar (needs git, make and a C compiler):
   ```bash
   tools/berry_sim/build_berry.sh
@@ -26,6 +26,9 @@ Follow this sequence to flash, lock down, provision, and calibrate a **MeatPi Wi
 - [ ] Install the signed APK. Add your cars (**Vehicles → Add from Vehicle Presets**), delete the ones you don't own, and set nicknames and paint.
 - [ ] Try **Setup → Practice Mode** (pretend car) and **Drive Cockpit → Demo**.
 - [ ] **Setup → Backup & Restore → Save a backup.**
+- [ ] **Android, a few days before the WiCAN arrives: try the background guard.** Open **Setup → Walk-up health**, fix any phone setting it marks, and tap **Start trial**. Nothing is sent to any car. Restart the phone once and swipe the app away once; the screen must still say *Running now*.
+  - To test walking up too, tap **Pick a stand-in**: a plugged-in Bluetooth device near your front door, or a parked car that still sends Bluetooth Low Energy signals 10 minutes after it was switched off (many don't).
+  - It passes after 48 hours with no gap over 5 minutes, unless Bluetooth was off. With a stand-in, also look for five homecomings logged as *Would have unlocked*, and none when you had not been away.
 
 **Optional**
 - [ ] Home Assistant: do Step 7 parts 1–3 now, except the App Token.

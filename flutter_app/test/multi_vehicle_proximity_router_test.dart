@@ -9,6 +9,13 @@ const _addrA = 'AA:AA:AA:AA:AA:01';
 const _addrB = 'BB:BB:BB:BB:BB:02';
 
 void main() {
+  test('one unreadable stored car does not stop the guard for the others', () {
+    final cars = [for (final v in VehicleProfile.defaults().take(2)) v.toJson()];
+    cars[0]['name'] = 5;
+    final parsed = parseStoredVehicles(vehiclesJson: jsonEncode(cars));
+    expect([for (final v in parsed) v.id], [VehicleProfile.defaults()[1].id]);
+  });
+
   late DateTime now;
   late MultiVehicleProximityRouter router;
   late VehicleProfile carA;

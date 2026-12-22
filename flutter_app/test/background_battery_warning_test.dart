@@ -132,12 +132,12 @@ void main() {
   });
 
   group('guard source', () {
-    final src = File('lib/services/proximity_foreground_service.dart').readAsStringSync();
+    final src = File('lib/services/walk_up_guard.dart').readAsStringSync();
 
     test('warns from the reading the voltage interlock already took, without waiting', () {
       final buffered = src.indexOf('appendBufferedBatteryReading(raw, vehicle.id');
       final warn = src.indexOf('unawaited(_warnIfBatteryLow(vehicle))');
-      final run = src.indexOf('client.runBerryScript(scriptName)');
+      final run = src.indexOf('link.runScript(scriptName)');
       expect(buffered, greaterThan(0));
       expect(warn, greaterThan(buffered));
       expect(warn, lessThan(run), reason: 'it must not wait for the script');
@@ -146,11 +146,11 @@ void main() {
     test('adds no Bluetooth traffic and uses the car\'s sleep voltage', () {
       final start = src.indexOf('Future<void> _checkBatteryAndWarn(');
       final body = src.substring(start, src.indexOf('Future<void> _executeScriptImmediate(', start));
-      expect(body, isNot(contains('client')));
+      expect(body, isNot(contains('link')));
       expect(body, isNot(contains('readBatteryVoltage')));
       expect(body, contains('BatteryThresholds(wicanSleep: vehicle.wicanSleepVolts)'));
-      expect(body, contains('loadBatteryLog(vehicle.id, fresh: true)'));
-      expect(body, contains('WicanAlerts.showBatteryWarning('));
+      expect(body, contains('_store.batteryLog(vehicle.id)'));
+      expect(body, contains('_notifier.batteryWarning('));
     });
   });
 }

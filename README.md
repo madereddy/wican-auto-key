@@ -23,6 +23,7 @@ Includes starter vehicle templates for both **2015-era** and **2025-era** vehicl
 
 - **Activity:** every lock, unlock and walk-up with its time, and the reason when one did not happen ("The engine was running", "You only got to about 6 ft").
 - **Is my WiCAN ready?** One tap reads the CAN, sleep, Bluetooth and script settings and says what to change.
+- **Walk-up health (Android):** shows whether the background guard stayed alive on your phone, and runs a trial of it before the WiCAN arrives. The trial sends nothing to any car.
 - **Practice Mode:** a pretend Corolla to lock, unlock and walk up to, before the WiCAN arrives. Nothing is sent to a real car.
 - **Backup & Restore:** one file with your cars, calibration, settings and history, for a new phone or a reinstall. It holds no PIN, password or pairing.
 - **Check Engine:** trouble codes in plain words, with the scan date and earlier codes.

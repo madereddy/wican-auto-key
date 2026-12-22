@@ -50,8 +50,8 @@ void main() {
 
   test('the guard checks guardMayRun before it opens a link', () {
     // Source check: the skip must come before the script is queued (and so
-    // before WicanBleHttpClient.connect), not after the run.
-    final src = File('lib/services/proximity_foreground_service.dart').readAsStringSync();
+    // before GuardLink.connect), not after the run.
+    final src = File('lib/services/walk_up_guard.dart').readAsStringSync();
     final enqueue = src.indexOf('void _enqueueScript(');
     final check = src.indexOf('guardMayRun(scriptName)', enqueue);
     final queued = src.indexOf('_scriptsInFlight += 1', enqueue);

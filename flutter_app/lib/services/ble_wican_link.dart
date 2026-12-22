@@ -5,6 +5,7 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
 import '../protocol/wican_ble_http.dart';
 import 'vehicle_command_runner.dart';
+import 'walk_up_guard.dart';
 
 class BleWicanLink implements WicanLink {
   final WicanBleHttpClient client;
@@ -43,5 +44,24 @@ class BleWicanLink implements WicanLink {
   Future<LinkResponse> getPage(String path) async {
     final res = await client.get(path);
     return LinkResponse(res.statusCode, res.bodyText, res.latency);
+  }
+}
+
+/// The background guard's link: also measures the signal of the car it really
+/// connected to.
+class BleGuardLink extends BleWicanLink implements GuardLink {
+  BleGuardLink(super.client);
+
+  @override
+  Future<int?> readRssi() async => client.connectedDevice?.readRssi(timeout: 3);
+
+  @override
+  Future<LinkResponse> runScript(String name) async {
+    try {
+      return await super.runScript(name);
+    } on LinkAnswerLost catch (e) {
+      final cause = e.cause;
+      throw LinkAnswerLost(cause is WicanAnswerLostException ? cause.cause : cause);
+    }
   }
 }

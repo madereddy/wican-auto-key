@@ -25,6 +25,30 @@ class WicanDeviceLock {
   }
 }
 
+/// Android's rules for Bluetooth scans.
+class WicanScanRules {
+  WicanScanRules._();
+
+  static bool? _needsLocation;
+
+  /// Before Android 12 a scan finds nothing while the phone's Location switch
+  /// is off. Later versions don't need it: BLUETOOTH_SCAN is declared
+  /// `neverForLocation`. Unknown counts as needed.
+  static Future<bool> needsLocationOn() async {
+    final known = _needsLocation;
+    if (known != null) return known;
+    try {
+      final sdk = await WicanDeviceLock.channel.invokeMethod<int>('sdkInt');
+      if (sdk != null) return _needsLocation = sdk < 31;
+    } on MissingPluginException {
+      // Unknown.
+    } on PlatformException {
+      // Unknown.
+    }
+    return true;
+  }
+}
+
 /// The walk-up guard's own notifications (Android only), on the same channel.
 class WicanAlerts {
   WicanAlerts._();

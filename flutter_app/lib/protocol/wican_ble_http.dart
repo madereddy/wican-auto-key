@@ -161,7 +161,22 @@ class WicanHttpResponse {
   dynamic get jsonBody => jsonDecode(bodyText);
 }
 
-class WicanBleHttpClient {
+/// What live telemetry needs from the client.
+abstract class TelemetryReader {
+  bool get isConnected;
+  Future<WicanHttpResponse> get(String path);
+  Future<double?> readBatteryVoltage();
+
+  /// Gives up on the current request, so that the next one can start. Returns
+  /// at once when there is none.
+  Future<void> abortRequest();
+}
+
+class _RequestCancelled extends StateError {
+  _RequestCancelled() : super('Request cancelled for a more important one');
+}
+
+class WicanBleHttpClient implements TelemetryReader {
   final void Function(String message)? onLog;
   final bool useNotifications;
   final WicanBleFrameCodec _codec = WicanBleFrameCodec();
@@ -174,6 +189,9 @@ class WicanBleHttpClient {
 
   int _nextSeq = 1;
   bool _inFlight = false;
+
+  /// Completes when the current [request] has let go of the link.
+  Completer<void>? _requestDone;
 
   /// Largest response body this client accepts. The app only reads small
   /// JSON answers (a script run is at most 4 KB); a peer that streams more is
@@ -206,6 +224,7 @@ class WicanBleHttpClient {
   /// Test seam: feed raw FFF3 bytes as if they had been notified.
   void debugFeed(List<int> chunk) => _onRawChunk(chunk);
 
+  @override
   bool get isConnected =>
       _device != null && _httpOutChar != null && _httpInChar != null;
   BluetoothDevice? get connectedDevice => _device;
@@ -318,7 +337,19 @@ class WicanBleHttpClient {
     return _httpOutChar != null && _httpInChar != null;
   }
 
-  Future<void> disconnect() async {
+  /// Lets go of the current request within about [wait]: cancels it, or drops
+  /// a link so stalled that not even that gets through.
+  Future<void> freeLink({Duration wait = const Duration(seconds: 1)}) async {
+    try {
+      await abortRequest().timeout(wait);
+    } on TimeoutException {
+      _log('The link is stalled: dropping it.');
+      await disconnect(queue: false).timeout(wait, onTimeout: () {});
+    }
+  }
+
+  /// [queue] false: do not wait for a Bluetooth operation still under way.
+  Future<void> disconnect({bool queue = true}) async {
     _failPending(StateError('Disconnected by client'));
     await _rxSub?.cancel();
     await _connSub?.cancel();
@@ -326,7 +357,7 @@ class WicanBleHttpClient {
     _cleanupRefs();
     if (dev != null) {
       try {
-        await dev.disconnect();
+        await dev.disconnect(queue: queue);
       } catch (_) {}
     }
   }
@@ -359,10 +390,12 @@ class WicanBleHttpClient {
     }
 
     _inFlight = true;
+    final done = _requestDone = Completer<void>();
     final seq = _nextSeq;
     _nextSeq = (_nextSeq % 65535) + 1;
 
     _resetResponseState(seq);
+    final answer = _pendingCompleter!.future;
 
     // True once the last frame of the request was written: from then on the
     // WiCAN may have acted, whatever happens to the answer.
@@ -403,7 +436,7 @@ class WicanBleHttpClient {
       }
 
       sent = true;
-      return await _pendingCompleter!.future.timeout(
+      return await answer.timeout(
         timeout,
         onTimeout: () async {
           await _sendAbort(seq);
@@ -411,13 +444,20 @@ class WicanBleHttpClient {
         },
       );
     } catch (e) {
+      // Still holding the link: no other request can mix with this frame.
+      if (e is _RequestCancelled && identical(_requestDone, done)) await _sendAbort(seq);
       if (sent && e is! WicanAnswerLostException) throw WicanAnswerLostException('$method $path', e);
       rethrow;
     } finally {
-      _inFlight = false;
-      _activeSeq = null;
-      _pendingCompleter = null;
-      _pendingStopwatch = null;
+      done.complete();
+      // After a disconnect a new request may already own this state.
+      if (identical(_requestDone, done)) {
+        _requestDone = null;
+        _inFlight = false;
+        _activeSeq = null;
+        _pendingCompleter = null;
+        _pendingStopwatch = null;
+      }
     }
   }
 
@@ -429,10 +469,21 @@ class WicanBleHttpClient {
     _expectedBodyCounter = 0;
     _creditedBytes = 0;
     _rspBodyBuilder.clear();
-    _pendingCompleter = Completer<WicanHttpResponse>();
+    // It can fail while the request is still being written, before anyone
+    // waits for it.
+    _pendingCompleter = Completer<WicanHttpResponse>()..future.ignore();
     _pendingStopwatch = Stopwatch()..start();
   }
 
+  @override
+  Future<void> abortRequest() async {
+    if (_pendingCompleter == null) return;
+    _failPending(_RequestCancelled());
+    _activeSeq = null; // a late answer belongs to nobody
+    await _requestDone?.future;
+  }
+
+  @override
   Future<WicanHttpResponse> get(String path) => request(method: 'GET', path: path);
 
   Future<WicanHttpResponse> postJson(String path, Map<String, dynamic> payload) =>
@@ -454,6 +505,7 @@ class WicanBleHttpClient {
   /// Reads the averaged 12V battery voltage from `GET /api/battery`
   /// (`{"voltage": 13.5}`; `null` before the first sample). Returns null on
   /// any error. Note: `/api/status` carries NO battery voltage.
+  @override
   Future<double?> readBatteryVoltage() async {
     try {
       final res = await get('/api/battery');

@@ -58,8 +58,13 @@ abstract class WicanLink {
 /// at every step, so an identity verdict stored mid-run is seen by the second
 /// gate.
 abstract class CommandHost {
+  /// The car on screen. A command reads it once, at its start.
   VehicleProfile get vehicle;
-  VehicleCapabilities get caps;
+
+  /// That car later in the command (with a stored identity), or null once it
+  /// was removed.
+  VehicleProfile? vehicleById(String id);
+  VehicleCapabilities capsFor(VehicleProfile v);
   bool get autoDisconnect;
 
   /// True while a screen that polls telemetry (Drive / Sensors) is open: the
@@ -69,17 +74,18 @@ abstract class CommandHost {
   /// Asks for Bluetooth permission (and explains a refusal itself).
   Future<bool> ensurePermissions();
 
-  /// Stops live telemetry polling; returns whether it was polling.
-  bool pauseTelemetry();
+  /// Stops live telemetry polling and completes once no sensor read holds the
+  /// link; returns whether it was polling.
+  Future<bool> pauseTelemetry();
   void resumeTelemetry();
 
-  /// Store [verdict] on the current vehicle and re-sync the walk-up guard (a
+  /// Store [verdict] on that vehicle and re-sync the walk-up guard (a
   /// mismatch must pause walk-up at once).
-  Future<void> onPackIdentity(PackIdentity verdict);
+  Future<void> onPackIdentity(String vehicleId, PackIdentity verdict);
 
   /// A lock / unlock went out: record "last command sent" and arm / cancel
   /// walk-away relock.
-  void onLockCommanded(bool locked);
+  void onLockCommanded(String vehicleId, bool locked);
 
   void onBusyChanged(bool busy, String? actionId);
   void log(String line);
@@ -147,32 +153,36 @@ class VehicleCommandRunner {
   /// `veh_info` itself.
   Future<CommandOutcome> run(String script, {String? actionId, Set<String>? bringupProbes}) async {
     final bringup = bringupProbes != null;
-    ScriptGate gate() => bringup
-        ? gateBringupScript(script, host.caps, host.vehicle.packIdentity, readOnlyProbes: bringupProbes)
-        : gateScript(script, host.caps, host.vehicle.packIdentity);
+    ScriptGate gate(VehicleProfile v) => bringup
+        ? gateBringupScript(script, host.capsFor(v), v.packIdentity, readOnlyProbes: bringupProbes)
+        : gateScript(script, host.capsFor(v), v.packIdentity);
 
     if (_busy) return const CommandOutcome(CommandStatus.busy, reason: 'Another command is running. Try again in a moment.');
+    // This command belongs to this car, whatever the screen shows later.
+    final started = host.vehicle;
     if (!bringup) {
       // Refuse early what no identity check could allow (placeholder, unknown pack).
-      final pre = gate();
+      final pre = gate(started);
       if (!pre.allowed) return CommandOutcome(CommandStatus.notRun, reason: pre.reason);
     }
 
-    return _withLink(actionId ?? script, () async {
+    return _withLink(started, actionId ?? script, () async {
       final identityFirst = bringup ? script != 'veh_info' : !kReadOnlyScripts.contains(script);
-      if (identityFirst && host.vehicle.packIdentity.needsCheck(DateTime.now())) {
+      if (identityFirst && (host.vehicleById(started.id)?.packIdentity.needsCheck(DateTime.now()) ?? false)) {
         // First actuation after (re)pairing: prove the WiCAN carries this car's
         // scripts BEFORE sending anything to it. Cached afterwards.
-        await checkPackIdentity();
+        await _checkIdentity(started);
       }
-      final g = gate();
+      final car = host.vehicleById(started.id);
+      if (car == null) return const CommandOutcome(CommandStatus.notRun, reason: 'Not sent: this car was removed.');
+      final g = gate(car);
       if (!g.allowed) return CommandOutcome(CommandStatus.notRun, reason: g.reason);
 
       LinkResponse? res;
       ScriptRunResult run;
       try {
         res = await link.runScript(script);
-        if (script == 'veh_info') await _storeIdentity(res);
+        if (script == 'veh_info') await _storeIdentity(car, res);
         // HTTP 200 also when the script declined (BLOCKED): read its log.
         run = ScriptRunResult.fromResponse(res.statusCode, res.bodyText);
       } on LinkAnswerLost catch (e) {
@@ -183,10 +193,10 @@ class VehicleCommandRunner {
 
       final locked = lockStateAfterRun(
         isLockScript: WalkAwayRelockGuard.isLockScript(script),
-        isUnlockScript: WalkAwayRelockGuard.isUnlockScript(script, host.vehicle.proximity),
+        isUnlockScript: WalkAwayRelockGuard.isUnlockScript(script, car.proximity),
         result: run,
       );
-      if (locked != null) host.onLockCommanded(locked);
+      if (locked != null) host.onLockCommanded(car.id, locked);
       return CommandOutcome(CommandStatus.ran, response: res, run: run, lockRecorded: locked);
     });
   }
@@ -197,7 +207,7 @@ class VehicleCommandRunner {
       return (volts: null, outcome: const CommandOutcome(CommandStatus.busy, reason: 'Another command is running. Try again in a moment.'));
     }
     double? volts;
-    final outcome = await _withLink('battery', () async {
+    final outcome = await _withLink(host.vehicle, 'battery', () async {
       volts = await link.readBatteryVoltage();
       return const CommandOutcome(CommandStatus.ran);
     });
@@ -215,8 +225,9 @@ class VehicleCommandRunner {
       );
     }
     final pages = <String, LinkResponse>{};
-    final outcome = await _withLink('ready_check', () async {
-      if (host.vehicle.packIdentity.needsCheck(DateTime.now())) await checkPackIdentity();
+    final car = host.vehicle;
+    final outcome = await _withLink(car, 'ready_check', () async {
+      if (car.packIdentity.needsCheck(DateTime.now())) await _checkIdentity(car);
       for (final p in paths) {
         if (!link.isConnected) break;
         try {
@@ -234,19 +245,20 @@ class VehicleCommandRunner {
 
   /// Runs `veh_info` (read-only) and stores a conclusive verdict. Needs a live
   /// link; does nothing on unknown packs. Inconclusive answers are not stored.
-  Future<void> checkPackIdentity() async {
-    final pack = host.vehicle.berryPack;
-    if (pack == null || host.caps.isFallback || !link.isConnected) return;
+  Future<void> checkPackIdentity() => _checkIdentity(host.vehicle);
+
+  Future<void> _checkIdentity(VehicleProfile car) async {
+    if (car.berryPack == null || host.capsFor(car).isFallback || !link.isConnected) return;
     try {
-      await _storeIdentity(await link.runScript('veh_info'));
+      await _storeIdentity(car, await link.runScript('veh_info'));
     } catch (e) {
       host.log('veh_info check failed: $e');
     }
   }
 
-  Future<void> _storeIdentity(LinkResponse res) async {
-    final pack = host.vehicle.berryPack;
-    final caps = host.caps;
+  Future<void> _storeIdentity(VehicleProfile car, LinkResponse res) async {
+    final pack = car.berryPack;
+    final caps = host.capsFor(car);
     if (pack == null || caps.isFallback) return;
     final verdict = PackIdentity.evaluate(
       statusCode: res.statusCode,
@@ -259,29 +271,31 @@ class VehicleCommandRunner {
       return;
     }
     host.log('veh_info: ${verdict.state.name} (${verdict.detectedPack ?? 'n/a'})');
-    await host.onPackIdentity(verdict);
+    await host.onPackIdentity(car.id, verdict);
   }
 
   /// Opens the link for one command and always gives it back: telemetry is
   /// paused first, and the link is released [releaseDelay] after the command
   /// whatever happened (answer, refusal, gate, error), unless the user turned
   /// auto-disconnect off or Drive / Sensors keeps it for telemetry.
-  Future<CommandOutcome> _withLink(String actionId, Future<CommandOutcome> Function() body) async {
-    final deviceId = host.vehicle.bleDeviceId;
+  Future<CommandOutcome> _withLink(
+      VehicleProfile car, String actionId, Future<CommandOutcome> Function() body) async {
+    final deviceId = car.bleDeviceId;
     if (deviceId == null) {
       return const CommandOutcome(CommandStatus.needsPairing,
           reason: 'Pair the WiCAN PRO first (Home → WiCAN Adapter).');
     }
-    if (!connectedToVehicle && !await host.ensurePermissions()) {
+    if (!link.isConnectedTo(deviceId) && !await host.ensurePermissions()) {
       return const CommandOutcome(CommandStatus.noPermission, reason: 'Bluetooth permission is needed.');
     }
     if (_busy) return const CommandOutcome(CommandStatus.busy, reason: 'Another command is running. Try again in a moment.');
 
     _busy = true;
     host.onBusyChanged(true, actionId);
-    final wasPolling = host.pauseTelemetry();
+    var wasPolling = false;
     try {
-      if (!connectedToVehicle) {
+      wasPolling = await host.pauseTelemetry();
+      if (!link.isConnectedTo(deviceId)) {
         try {
           await link.connect(deviceId);
         } catch (e) {
@@ -312,19 +326,21 @@ class VehicleCommandRunner {
 /// [CommandHost] from closures, for a screen that keeps its state itself.
 class CallbackCommandHost implements CommandHost {
   final VehicleProfile Function() vehicleOf;
-  final VehicleCapabilities Function() capsOf;
+  final VehicleProfile? Function(String id) vehicleByIdOf;
+  final VehicleCapabilities Function(VehicleProfile v) capsOf;
   final bool Function() autoDisconnectOf;
   final bool Function() keepLinkOpenOf;
   final Future<bool> Function() askPermissions;
-  final bool Function() pauseTelemetryFn;
+  final Future<bool> Function() pauseTelemetryFn;
   final void Function() resumeTelemetryFn;
-  final Future<void> Function(PackIdentity verdict) storeIdentity;
-  final void Function(bool locked) lockCommanded;
+  final Future<void> Function(String vehicleId, PackIdentity verdict) storeIdentity;
+  final void Function(String vehicleId, bool locked) lockCommanded;
   final void Function(bool busy, String? actionId) busyChanged;
   final void Function(String line) logFn;
 
   CallbackCommandHost({
     required this.vehicleOf,
+    required this.vehicleByIdOf,
     required this.capsOf,
     required this.autoDisconnectOf,
     required this.keepLinkOpenOf,
@@ -340,7 +356,9 @@ class CallbackCommandHost implements CommandHost {
   @override
   VehicleProfile get vehicle => vehicleOf();
   @override
-  VehicleCapabilities get caps => capsOf();
+  VehicleProfile? vehicleById(String id) => vehicleByIdOf(id);
+  @override
+  VehicleCapabilities capsFor(VehicleProfile v) => capsOf(v);
   @override
   bool get autoDisconnect => autoDisconnectOf();
   @override
@@ -348,13 +366,13 @@ class CallbackCommandHost implements CommandHost {
   @override
   Future<bool> ensurePermissions() => askPermissions();
   @override
-  bool pauseTelemetry() => pauseTelemetryFn();
+  Future<bool> pauseTelemetry() => pauseTelemetryFn();
   @override
   void resumeTelemetry() => resumeTelemetryFn();
   @override
-  Future<void> onPackIdentity(PackIdentity verdict) => storeIdentity(verdict);
+  Future<void> onPackIdentity(String vehicleId, PackIdentity verdict) => storeIdentity(vehicleId, verdict);
   @override
-  void onLockCommanded(bool locked) => lockCommanded(locked);
+  void onLockCommanded(String vehicleId, bool locked) => lockCommanded(vehicleId, locked);
   @override
   void onBusyChanged(bool busy, String? actionId) => busyChanged(busy, actionId);
   @override

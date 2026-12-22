@@ -48,6 +48,8 @@ public class WicanDeviceLockPlugin implements FlutterPlugin, MethodChannel.Metho
                 return;
             }
             result.success(km.isDeviceLocked());
+        } else if ("sdkInt".equals(call.method)) {
+            result.success(Build.VERSION.SDK_INT);
         } else if ("showBatteryWarning".equals(call.method)) {
             Integer id = call.argument("id");
             String title = call.argument("title");
