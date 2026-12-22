@@ -253,15 +253,35 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     _openBluetoothSheet();
   }
 
+  Future<void> _showStorageProblem(String title, String text) => showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(title),
+          content: Text(text),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+        ),
+      );
+
   Future<void> _bootstrapState() async {
-    final loaded = await _storage.loadVehicles();
-    final idx = await _storage.loadSelectedIndex(loaded.length);
-    final autoDisc = await _storage.loadAutoDisconnect();
-    final settings = await _storage.loadDriveSettings();
+    // One unreadable item must not leave the app on starter cars.
+    Future<T> read<T>(Future<T> Function() load, T fallback) async {
+      try {
+        return await load();
+      } catch (e) {
+        _appendLog('Could not read saved data: $e');
+        return fallback;
+      }
+    }
+
+    final stored = await _storage.loadVehiclesChecked();
+    final loaded = stored.vehicles;
+    final idx = await read(() => _storage.loadSelectedIndex(loaded.length), 0);
+    final autoDisc = await read(_storage.loadAutoDisconnect, true);
+    final settings = await read(_storage.loadDriveSettings, _settings);
     final catalog = await CapabilityCatalog.load();
-    final logs = {for (final v in loaded) v.id: await _storage.loadBatteryLog(v.id)};
-    final activity = {for (final v in loaded) v.id: await _storage.loadActivity(v.id)};
-    final health = {for (final v in loaded) v.id: await _storage.loadHealthScans(v.id)};
+    final logs = {for (final v in loaded) v.id: await read(() => _storage.loadBatteryLog(v.id), const BatteryLog())};
+    final activity = {for (final v in loaded) v.id: await read(() => _storage.loadActivity(v.id), const ActivityLog())};
+    final health = {for (final v in loaded) v.id: await read(() => _storage.loadHealthScans(v.id), const HealthScanLog())};
     if (!mounted) return;
     setState(() {
       _batteryLogs.addAll(logs);
@@ -275,6 +295,13 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     });
     if (_vehiclePageController.hasClients && idx != 0) {
       _vehiclePageController.jumpToPage(idx);
+    }
+    if (stored.storageFailed) {
+      unawaited(_showStorageProblem('Saved cars could not be opened',
+          'Changes will not be saved. Close the app and open it again.'));
+    } else if (stored.damaged > 0) {
+      unawaited(_showStorageProblem('Some cars could not be read',
+          'The original data is kept on this phone. If a car is missing, restore a backup in Setup → Backup & Restore.'));
     }
     if (_vehicles.any((v) => v.proximity.enabled && v.bleDeviceId != null)) {
       await _syncProximity();

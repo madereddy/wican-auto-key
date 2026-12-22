@@ -436,11 +436,7 @@ List<VehicleProfile> parseStoredVehicles({
 }) {
   try {
     if (vehiclesJson != null && vehiclesJson.isNotEmpty) {
-      final list = jsonDecode(vehiclesJson) as List<dynamic>;
-      return list
-          .whereType<Map>()
-          .map((m) => VehicleProfile.fromJson(Map<String, dynamic>.from(m)))
-          .toList();
+      return parseVehicleList(vehiclesJson).$1;
     }
     if (legacyVehicleJson != null && legacyVehicleJson.isNotEmpty) {
       return [
