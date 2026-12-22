@@ -254,6 +254,12 @@ class StatusCard extends StatelessWidget {
     this.onTap,
   });
 
+  /// Height of the rail that holds the cards: grows with the font size.
+  static double railHeight(BuildContext context) {
+    final scale = MediaQuery.textScalerOf(context).scale(20) / 20;
+    return 60 + 52 * (scale < 1 ? 1 : scale);
+  }
+
   @override
   Widget build(BuildContext context) {
     final tint = accent;

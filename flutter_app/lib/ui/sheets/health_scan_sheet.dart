@@ -192,8 +192,10 @@ class _CodeRow extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
-            width: 66,
+            width: MediaQuery.textScalerOf(context).scale(66),
             child: Text(code,
+                maxLines: 1,
+                softWrap: false,
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w600,

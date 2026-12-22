@@ -152,6 +152,25 @@ void main() {
     expect(fired, 1);
   });
 
+  testWidgets('status cards fit their rail at every font size', (t) async {
+    for (final scale in [0.85, 1.0, 1.3, 1.5, 2.0]) {
+      await t.pumpWidget(MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+          child: Builder(
+            builder: (context) => Center(
+              child: SizedBox(
+                height: StatusCard.railHeight(context),
+                child: const StatusCard(icon: Icons.lock, title: 'Doors', value: '12.5 V', caption: 'Healthy'),
+              ),
+            ),
+          ),
+        ),
+      ));
+      expect(t.takeException(), isNull, reason: 'font scale $scale');
+    }
+  });
+
   test('signal bars line up with the walk-up thresholds', () {
     expect(SignalBars.barsFor(null), 0);
     expect(SignalBars.barsFor(-60), 4);

@@ -148,6 +148,11 @@ class _Screens {
 
   /// Taps [finder] on the home screen, saves [name], then goes back.
   Future<void> open(Finder finder, String name, {bool popBack = true}) async {
+    // The home list builds its rows as they scroll into view.
+    for (var i = 0; i < 12 && finder.evaluate().isEmpty; i++) {
+      await t.drag(find.byType(ListView).first, const Offset(0, -250));
+      await t.pump(const Duration(milliseconds: 100));
+    }
     expect(finder, findsWidgets, reason: 'nothing to tap for $name');
     await t.ensureVisible(finder.first);
     await t.pump(const Duration(milliseconds: 300));
@@ -159,8 +164,10 @@ class _Screens {
   }
 }
 
-Future<_Screens> _pumpDashboard(WidgetTester t, {required bool paired, required Size size}) async {
+Future<_Screens> _pumpDashboard(WidgetTester t, {required bool paired, required Size size, double textScale = 1}) async {
   _mockPlugins();
+  t.platformDispatcher.textScaleFactorTestValue = textScale;
+  addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
   await t.runAsync(() => _seed(paired: paired));
   t.view.physicalSize = size * 2;
   t.view.devicePixelRatio = 2;
@@ -174,7 +181,7 @@ Future<_Screens> _pumpDashboard(WidgetTester t, {required bool paired, required 
       home: const VehicleDashboardScreen(),
     ),
   ));
-  final s = _Screens(t, '${paired ? 'paired' : 'unpaired'}_${size.width.round()}_');
+  final s = _Screens(t, '${paired ? 'paired' : 'unpaired'}_${size.width.round()}_${textScale == 1 ? '' : 'big_'}');
   await s.settle();
   return s;
 }
@@ -213,6 +220,31 @@ void main() {
     await s.open(find.text('Check Engine'), 'check_engine');
     await s.open(find.text('Is my WiCAN ready?'), 'ready_check');
     await s.open(find.text('Walk-Up Unlock'), 'walkup');
+  });
+
+  // A small phone with Android's font size turned up: nothing may overflow.
+  testWidgets('small phone, large text, unpaired', (t) async {
+    final s = await _pumpDashboard(t, paired: false, size: const Size(360, 640), textScale: 1.5);
+    await s.shot('home');
+    await s.open(find.text('Controls'), 'controls');
+    await s.open(find.text('Walk-Up Unlock'), 'walkup');
+    await s.open(find.text('Settings'), 'settings');
+    await s.open(find.text('Customize'), 'quick_controls');
+    await s.open(find.byTooltip('BLE Frame Diagnostics'), 'diagnostics');
+    await s.open(find.text('Sensors'), 'sensors');
+    await s.open(find.text('Drive Cockpit'), 'drive');
+    await s.open(find.text('Practice Mode'), 'practice');
+  });
+
+  testWidgets('small phone, large text, paired', (t) async {
+    final s = await _pumpDashboard(t, paired: true, size: const Size(360, 640), textScale: 1.5);
+    await s.shot('home');
+    await s.open(find.text('12V BATTERY'), 'battery');
+    await s.open(find.text('Daily Driver'), 'switcher');
+    await s.open(find.text('Bring-Up Checklist'), 'bringup');
+    await s.open(find.text('Activity'), 'activity');
+    await s.open(find.text('Check Engine'), 'check_engine');
+    await s.open(find.text('Is my WiCAN ready?'), 'ready_check');
   });
 
   testWidgets('tablet, landscape split layout', (t) async {

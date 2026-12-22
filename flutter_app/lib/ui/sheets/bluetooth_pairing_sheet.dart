@@ -74,7 +74,7 @@ class _BluetoothPairingSheetBodyState extends State<_BluetoothPairingSheetBody> 
   @override
   Widget build(BuildContext context) {
     return SafeArea(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
         child: Column(
           mainAxisSize: MainAxisSize.min,

@@ -1065,6 +1065,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         runScript: (name, {required readOnlyProbe}) =>
             _runScriptForBringup(name, readOnlyProbe ? plan.readOnlyProbeScripts : const {}),
         readBattery: _readBatteryForBringup,
+        onReadyCheck: _openReadyCheckSheet,
         onSessionChanged: (s) => unawaited(_storage.saveBringupSession(s)),
       ),
     ));
@@ -1365,10 +1366,20 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
               duration: const Duration(milliseconds: 220),
               transitionBuilder: (c, a) => ScaleTransition(scale: a, child: c),
               child: Icon(
-                locked == true ? Icons.lock_rounded : Icons.lock_open_rounded,
+                // Before the first command nothing is known: an open padlock
+                // would read as "your car is unlocked".
+                switch (locked) {
+                  true => Icons.lock_rounded,
+                  false => Icons.lock_open_rounded,
+                  null => Icons.lock_outline_rounded,
+                },
                 key: ValueKey(locked),
                 size: 22,
-                color: locked == false ? AppColors.amber : Colors.white,
+                color: switch (locked) {
+                  true => Colors.white,
+                  false => AppColors.amber,
+                  null => AppColors.textSecondary,
+                },
               ),
             ),
           ),
@@ -1555,11 +1566,11 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
             ),
           if (!connected && _vehicle.bleDeviceId == null)
             Padding(
-              padding: const EdgeInsets.only(top: 12),
+              padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
               child: FilledButton.icon(
                 onPressed: _busy ? null : _openBluetoothSheet,
                 icon: const Icon(Icons.bluetooth_rounded, size: 16),
-                label: Text('Pair ${_vehicle.displayName} WiCAN PRO'),
+                label: const Text('Pair WiCAN PRO'),
               ),
             ),
           if (!connected && _vehicle.bleDeviceId == null)
@@ -1794,7 +1805,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     ];
 
     return SizedBox(
-      height: 112,
+      height: StatusCard.railHeight(context),
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 16),
