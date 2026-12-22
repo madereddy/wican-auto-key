@@ -46,11 +46,18 @@ class ProximityEvaluation {
 /// - Supports optional Stage 1 welcome illumination before Stage 2 doorstep unlock.
 /// - Deterministic clock injection enables thorough unit testing.
 class ProximityEngine {
+  /// The most one away sample can add. Time nobody was looking (Bluetooth off,
+  /// sampling paused, a clock change) is not proof that the user walked away.
+  static const Duration maxAwayStep = Duration(seconds: 10);
+
   ProximityConfig _config;
   final DateTime Function() _clock;
 
   ProximityState _state;
-  DateTime? _awaySince;
+
+  /// Away time seen so far: only what samples actually covered counts.
+  Duration _away = Duration.zero;
+  DateTime? _lastAwaySample;
   final List<int> _rssiWindow = [];
   int _doorstepHits = 0;
   bool _stage1LightsFiredThisApproach = false;
@@ -82,13 +89,13 @@ class ProximityEngine {
     if (!newConfig.enabled) {
       _state = ProximityState.disarmed;
       _resetApproachCounters();
-      _awaySince = null;
+      _resetAway();
     } else if (!wasEnabled && newConfig.enabled) {
       // Safety: enabling while standing next to the car starts in cooldown
       // so it won't unexpectedly fire until the user walks away (or tests manually).
       _state = ProximityState.cooldownWaitingAway;
       _resetApproachCounters();
-      _awaySince = null;
+      _resetAway();
     }
   }
 
@@ -97,7 +104,7 @@ class ProximityEngine {
     if (!_config.enabled) return;
     _state = ProximityState.armedAway;
     _resetApproachCounters();
-    _awaySince = null;
+    _resetAway();
   }
 
   /// Call this after an unlock completes (or user manually unlocks) to prevent re-triggers.
@@ -105,7 +112,23 @@ class ProximityEngine {
     if (!_config.enabled) return;
     _state = ProximityState.cooldownWaitingAway;
     _resetApproachCounters();
-    _awaySince = null;
+    _resetAway();
+  }
+
+  Duration get observedAway => _away;
+
+  void _addAwaySample(DateTime now) {
+    final last = _lastAwaySample;
+    _lastAwaySample = now;
+    if (last == null) return;
+    final step = now.difference(last);
+    if (step.isNegative) return;
+    _away += step > maxAwayStep ? maxAwayStep : step;
+  }
+
+  void _resetAway() {
+    _away = Duration.zero;
+    _lastAwaySample = null;
   }
 
   void _resetApproachCounters() {
@@ -133,8 +156,8 @@ class ProximityEngine {
     if (_state == ProximityState.cooldownWaitingAway) {
       _resetApproachCounters();
       if (isAwayReading) {
-        _awaySince ??= now;
-        final awaySecs = now.difference(_awaySince!).inSeconds;
+        _addAwaySample(now);
+        final awaySecs = _away.inSeconds;
         if (awaySecs >= _config.awayCooldownSeconds) {
           _state = ProximityState.armedAway;
           return ProximityEvaluation(
@@ -151,7 +174,7 @@ class ProximityEngine {
         );
       } else {
         // Still near the car — reset away timer
-        _awaySince = null;
+        _resetAway();
         return ProximityEvaluation(
           state: _state,
           trigger: ProximityTrigger.none,
