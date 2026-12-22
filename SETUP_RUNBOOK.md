@@ -8,7 +8,7 @@ Follow this sequence to flash, lock down, provision, and calibrate a **MeatPi Wi
 
 **On your computer**
 - [ ] Create the signing key: `python3 tools/setup_signing.py` (needs Java or Android Studio, and `gh auth login`). Back up the two files it names. Do this **before the first install**: an app signed with another key can't be updated later without uninstalling it.
-- [ ] Get the signed APK: GitHub → **Actions** → latest run → **Re-run all jobs**, then download `wican-auto-key-android-apk`. The *Debug-signed APK* warning must be gone. (Or build it: `cd flutter_app && flutter build apk --release`.)
+- [ ] Get the signed APK: GitHub → **Actions** → latest run on `main` → **Re-run all jobs**, then download `wican-auto-key-android-apk`. The *Debug-signed APK* warning must be gone. (Or build it: `cd flutter_app && flutter build apk --release`.)
 - [ ] Rehearse the script upload against a simulated Corolla, so Step 3 is familiar (needs git, make and a C compiler):
   ```bash
   tools/berry_sim/build_berry.sh
