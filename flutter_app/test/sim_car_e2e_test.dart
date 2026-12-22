@@ -69,9 +69,9 @@ void main() {
         // Never claim the car did something it did not.
         final lock = recorded(r);
         if (lock == true) expect(r.after['doors'], 'locked');
-        if (lock == false && res.done) expect(r.after['doors'], 'unlocked');
+        if (lock == false && res.done) expect(r.after['doors'], isNot('locked'));
         // ...and never miss an unlock that happened (Lock me in / relock depend on it).
-        if (r.before['doors'] == 'locked' && r.after['doors'] == 'unlocked') expect(lock, isFalse);
+        if (r.before['doors'] == 'locked' && r.after['doors'] != 'locked') expect(lock, isFalse);
         // Lights and horn always end off.
         expect(r.after['lights_on'], isFalse);
         expect(r.after['horn_on'], isFalse);

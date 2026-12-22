@@ -5,12 +5,12 @@
 #    - Engine Running or Moving (RPM > 0 or Speed > 0) -> ABORT immediately.
 #    - Any reply that cannot be parsed (format, header, NRC) -> ABORT (fail closed).
 # 2. Turns on welcome exterior headlights, unlocks doors (swap UNLOCK_FRAME to
-#    driver-door-only byte once captured via Techstream), and releases lights
+#    driver-door-only frame once veh_probe_driver_door confirms it), and releases lights
 #    cleanly inside WiCAN PRO's default 10-second Berry runtime budget.
 
 import string
 
-var UNLOCK_FRAME   = '4005301100400000'  # Optional: replace with verified driver-only byte
+var UNLOCK_FRAME   = '4005301100400000'  # All doors. Swap for the driver-only frame once confirmed
 var LIGHTS_ON      = '4005301500400000'
 var LIGHTS_OFF     = '4005301500000000'
 var LIGHTS_HOLD_MS = 4000                # Worst case ~8.35 s incl. 2 OBD timeouts + 5x 350 ms rx (10 s budget)

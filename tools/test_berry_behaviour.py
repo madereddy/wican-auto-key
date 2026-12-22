@@ -400,6 +400,43 @@ def run_horn_check(src):
             {e[3][:8]: e[3][8:] for e in res.can_tx}.items() if pl.strip("0")]
 
 
+class DriverDoorProbeTests(unittest.TestCase):
+    """veh_probe_driver_door tries exactly one published frame, nothing else."""
+
+    FRAME = "4005301100200000"
+    ALL_DOORS = "4005301100400000"
+
+    def run_probe(self, scenario=None):
+        src = (BERRY_DIR / "toyota_2015_main_body" / "veh_probe_driver_door.be").read_text(encoding="utf-8")
+        res = run_script(src, scenario)
+        self.assertEqual(res.rc, 0, res.stderr)
+        self.assertLessEqual(res.runtime_ms(), BUDGET_MS)
+        return res
+
+    def test_sends_once_when_the_body_ecu_answers(self):
+        res = self.run_probe({"rx": "58 02 70 11"})
+        self.assertEqual([(e[1], e[3]) for e in res.can_tx], [(0x750, self.FRAME)])
+        self.assertTrue(res.logs[-1].startswith("veh_probe_driver_door: sent"), res.logs)
+
+    def test_repeats_once_when_nothing_answers(self):
+        res = self.run_probe()
+        self.assertEqual([e[3] for e in res.can_tx], [self.FRAME] * 2)
+
+    def test_refusal_is_reported_and_not_repeated(self):
+        res = self.run_probe({"rx": "58 03 7F 30 12"})
+        self.assertEqual(len(res.can_tx), 1)
+        self.assertTrue(any("NEGATIVE" in l for l in res.logs), res.logs)
+
+    def test_blocks_when_wican_cannot_transmit(self):
+        res = self.run_probe({"can_tx_refused": True})
+        self.assertTrue(res.logs[-1].startswith("BLOCKED"), res.logs)
+
+    def test_walk_up_still_unlocks_all_doors_until_confirmed(self):
+        src = (BERRY_DIR / "toyota_2015_main_body" / "veh_unlock_safe.be").read_text(encoding="utf-8")
+        self.assertIn(f"var UNLOCK_FRAME   = '{self.ALL_DOORS}'", src)
+        self.assertNotIn(f"= '{self.FRAME}'", src)
+
+
 class LockStateProbeTests(unittest.TestCase):
     """veh_probe_lockstate only ever reads, on both cars."""
 

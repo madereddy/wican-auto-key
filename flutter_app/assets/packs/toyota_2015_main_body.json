@@ -28,7 +28,8 @@
     "veh_unlock_safe",
     "veh_trunk",
     "veh_probe_body",
-    "veh_probe_lockstate"
+    "veh_probe_lockstate",
+    "veh_probe_driver_door"
   ],
   "capabilities": {
     "veh_lock": {
@@ -47,7 +48,7 @@
     },
     "veh_unlock_safe": {
       "status": "unverified",
-      "notes": "Unlocks ALL doors until the driver-door-only frame is captured (veh_probe_body, README step 8). OBD RPM/speed interlock fails closed. OEM alarm behaviour when unlocking over 0x750 while armed is unknown (SAFETY_AND_CALIBRATION.md Phase 2).",
+      "notes": "Unlocks ALL doors until the driver-door-only frame is confirmed on the car (veh_probe_driver_door, README step 7). OBD RPM/speed interlock fails closed. OEM alarm behaviour when unlocking over 0x750 while armed is unknown (SAFETY_AND_CALIBRATION.md Phase 2).",
       "verified_by": null,
       "verified_on": null,
       "firmware": null

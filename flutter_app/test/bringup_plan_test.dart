@@ -181,6 +181,28 @@ void main() {
       expect(bringupPlanFor('honda_2025_cgw').step('obd_idling')!.stopOnFail, isTrue);
     });
 
+    test('the published driver-door frame is tried after the alarm check, before the manual search', () {
+      final plan = bringupPlanFor('toyota_2015_main_body');
+      final ids = plan.steps.map((s) => s.id).toList();
+      final step = plan.step('driver_door_candidate')!;
+      expect(step.script, 'veh_probe_driver_door');
+      expect(step.actuates, isTrue);
+      expect(step.readOnlyProbe, isFalse);
+      expect(step.precondition, isNotNull);
+      expect(step.observation, contains('ONLY the driver'));
+      expect(ids.indexOf('driver_door_candidate'), ids.indexOf('alarm') + 1);
+      expect(ids.indexOf('driver_door'), greaterThan(ids.indexOf('driver_door_candidate')));
+    });
+
+    test('driver-door rule reads the real script output', () {
+      expect(v(driverDoorProbeRule(out('corolla_driver_door_accepted'), 200)), StepVerdict.pass);
+      expect(v(driverDoorProbeRule(out('corolla_driver_door_silent'), 200)), StepVerdict.warn);
+      expect(v(driverDoorProbeRule(out('corolla_driver_door_refused'), 200)), StepVerdict.fail);
+      expect(v(driverDoorProbeRule(out('corolla_driver_door_idling'), 200)), StepVerdict.fail);
+      expect(v(driverDoorProbeRule('', 200)), StepVerdict.fail);
+      expect(v(driverDoorProbeRule('', 404)), StepVerdict.fail);
+    });
+
     test('the Honda plan never actuates', () {
       expect(bringupPlanFor('honda_2025_cgw').steps.any((s) => s.actuates), isFalse);
     });
