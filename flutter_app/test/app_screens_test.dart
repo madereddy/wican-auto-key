@@ -205,7 +205,8 @@ void main() {
     await s.open(find.text('Is my WiCAN ready?'), 'ready_check');
     await s.open(find.text('Practice Mode'), 'practice');
     await s.open(find.byTooltip('View in 3D'), 'showroom');
-    expect(s.shots, hasLength(13));
+    await s.open(find.text('Backup & Restore'), 'backup');
+    expect(s.shots, hasLength(14));
   });
 
   testWidgets('phone, paired with history: status cards, switcher, wizard', (t) async {
@@ -235,6 +236,7 @@ void main() {
     await s.open(find.text('Sensors'), 'sensors');
     await s.open(find.text('Drive Cockpit'), 'drive');
     await s.open(find.text('Practice Mode'), 'practice');
+    await s.open(find.text('Backup & Restore'), 'backup');
     await s.open(find.byTooltip('View in 3D'), 'showroom', popBack: false);
     for (final id in ['doors', 'hood', 'trunk']) {
       await t.tap(find.byKey(ValueKey('open_$id')));

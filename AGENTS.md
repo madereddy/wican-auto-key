@@ -141,6 +141,7 @@ wican-auto-key/
 │   │   │   ├── walk_away_relock.dart        # Pure-Dart relock-after-unlock watcher
 │   │   │   ├── battery_drain_tracker.dart   # Pure 12 V log + resting level / drain rate / days to WiCAN sleep
 │   │   │   ├── background_battery_warning.dart # Pure: when the Android guard posts the low-12 V notification
+│   │   │   ├── app_backup.dart              # Pure codec + restore plan + BackupService (section 18)
 │   │   │   ├── activity_log.dart            # Pure: per-car history + the guard's activity buffer (section 17)
 │   │   │   ├── walk_up_explainer.dart       # Pure: why a walk-up did not unlock
 │   │   │   ├── signal_distance.dart         # Pure: dBm -> "about 4 ft" (text only, never a decision)
@@ -333,3 +334,9 @@ python3 tools/ble_ping_test.py --run-script veh_lights
 - **Practice mode** (`practice/`, `practice_screen.dart`): MUST stay sealed off: no Bluetooth, plugin, `StorageService` or `ProximityCoordinator` import (tested), nothing saved, and the "pretend car" bar always visible. It runs the real runner, router and gates, so `test/practice_session_test.dart` checks its pretend answers against the sim-car recordings.
 - **Distances, not dBm, in the UI:** use `approxDistance`. Show dBm only next to a live measurement during calibration. All thresholds and decisions stay in dBm.
 - Removing a car also clears its activity and scans. Tests: `activity_log_test`, `walk_up_explainer_test`, `ready_check_test`, `trouble_codes_test`, `practice_session_test`.
+
+## 18. Backup & Restore (`lib/services/app_backup.dart`, `backup_sheet.dart`)
+
+- One JSON file (`kind: wican-auto-key-backup`, `v: 1`) with cars, drive settings and per-car history (battery, activity, scans, bring-up). Cars go through `VehicleShareCodec.toPayloadMap` / `profileFromMap`, so section 12's rules hold: no BLE ids/names or secrets, values clamped, walk-up OFF, driveway test and identity to be redone. Vehicle ids are kept so history matches. New per-car data must be added to `CarHistory`.
+- `RestorePlan` never replaces a car that is paired on this phone, and drops only untouched starter cars. Restoring merges history (twice = once) and runs only after the preview is confirmed.
+- Tests: `test/app_backup_test.dart`.

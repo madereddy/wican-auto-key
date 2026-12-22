@@ -4,25 +4,41 @@ Follow this sequence to flash, lock down, provision, and calibrate a **MeatPi Wi
 
 ---
 
-## Step 1: Build & Test Locally (No Hardware Required)
-```bash
-chmod +x tools/init_repo.sh
-./tools/init_repo.sh wican-auto-key --public
-```
-- **Before the first install on a phone**, create the release signing key and `flutter_app/android/key.properties` (README → *Updating the app*), and back the keystore up. An APK signed with any other key can never update that install without wiping it.
-- Build the Android release APK (`cd flutter_app && flutter build apk --release`) and test **Drive Cockpit → Demo** immediately.
-- Test the provisioning script offline against the included mock server:
+## Step 1: Before the WiCAN Arrives (No Hardware Needed)
+
+**On your computer**
+- [ ] Create the signing key: `python3 tools/setup_signing.py` (needs Java or Android Studio, and `gh auth login`). Back up the two files it names. Do this **before the first install**: an app signed with another key can't be updated later without uninstalling it.
+- [ ] Get the signed APK: GitHub → **Actions** → latest run → **Re-run all jobs**, then download `wican-auto-key-android-apk`. The *Debug-signed APK* warning must be gone. (Or build it: `cd flutter_app && flutter build apk --release`.)
+- [ ] Rehearse the script upload against a simulated Corolla, so Step 3 is familiar (needs git, make and a C compiler):
   ```bash
-  python3 tools/mock_wican_server.py --port 18080 --token demo123 &
+  tools/berry_sim/build_berry.sh
+  python3 tools/mock_wican_server.py --port 18080 --token demo123 --sim-car toyota_2015_main_body &
   python3 tools/provision_wican.py --host http://127.0.0.1:18080 --token demo123 --vehicle toyota_2015_main_body --backup --deploy-scripts --verify
   ```
+  It should end with *All 12 scripts verified*. Stop the server with `kill %1`.
+- [ ] Download the newest WiCAN PRO `.bin` from [meatpiHQ/wican-fw releases](https://github.com/meatpiHQ/wican-fw/releases): the WiCAN's own Wi-Fi has no internet.
+- [ ] Check that this computer or your phone can join a **WPA3** Wi-Fi network: the WiCAN's first setup accepts nothing older.
+
+**In your password manager** (never in this repository)
+- [ ] Wi-Fi password for the WiCAN (8–63 characters), admin password (8–64), and a 6-digit Bluetooth PIN that is not `123456`. Leave a place for the App Token.
+
+**On each phone**
+- [ ] Install the signed APK. Add your cars (**Vehicles → Add from Vehicle Presets**), delete the ones you don't own, and set nicknames and paint.
+- [ ] Try **Setup → Practice Mode** (pretend car) and **Drive Cockpit → Demo**.
+- [ ] **Setup → Backup & Restore → Save a backup.**
+
+**Optional**
+- [ ] Home Assistant: do Step 7 parts 1–3 now, except the App Token.
+- [ ] Read [`SAFETY_AND_CALIBRATION.md`](SAFETY_AND_CALIBRATION.md) and your car's `berry_scripts/<pack>/README.md`. The driveway test needs the car, the key fob and about 30 minutes in daylight.
+
+Everything from here on needs the WiCAN **plugged into the car**: it gets no power from USB-C.
 
 ---
 
 ## Step 2: WiCAN PRO v6 Firmware & Security Lockdown (5 min)
 Based on MeatPi's own pages: [Security update](https://docs.meatpi.com/wican-pro/getting-started/security-update/), [Bluetooth LE](https://docs.meatpi.com/wican-pro/connectivity/bluetooth/), [Sleep and wake](https://docs.meatpi.com/wican-pro/power/sleep-and-wake/).
 
-1. Power the WiCAN PRO (OBD-II port or USB-C) and look at its LED:
+1. Plug the WiCAN PRO into the car's OBD-II port (USB-C does not power it) and look at its LED:
    - **Red, green, blue in turn** = waiting for first setup (new, factory reset, or updated from `v4.x`, which does not keep its settings). **No Wi-Fi network shows up yet; that is normal.**
      1. Hold the button for **5 seconds** until the LED turns sky blue, then let go.
      2. Join `WiCAN_…` with the password `@meatpi#` and open `http://192.168.0.10`. During setup it takes one device at a time and needs WPA3.

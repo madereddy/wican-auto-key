@@ -24,6 +24,7 @@ Includes starter vehicle templates for both **2015-era** and **2025-era** vehicl
 - **Activity:** every lock, unlock and walk-up with its time, and the reason when one did not happen ("The engine was running", "You only got to about 6 ft").
 - **Is my WiCAN ready?** One tap reads the CAN, sleep, Bluetooth and script settings and says what to change.
 - **Practice Mode:** a pretend Corolla to lock, unlock and walk up to, before the WiCAN arrives. Nothing is sent to a real car.
+- **Backup & Restore:** one file with your cars, calibration, settings and history, for a new phone or a reinstall. It holds no PIN, password or pairing.
 - **Check Engine:** trouble codes in plain words, with the scan date and earlier codes.
 
 ### 2. Live Driving Cockpit & OBD-II Sensors
@@ -50,6 +51,8 @@ All vehicle-specific CAN/UDS logic lives on the WiCAN PRO. Every platform templa
 ---
 
 ## Quick Start
+
+**No WiCAN yet?** Start with [Step 1 of the setup runbook](SETUP_RUNBOOK.md#step-1-before-the-wican-arrives-no-hardware-needed): everything you can do before it arrives.
 
 1. **Initialize & Push Repository (with Flutter tests + Berry/HA linters):**
    ```bash
@@ -94,7 +97,7 @@ A relative `storeFile` is relative to `flutter_app/android/`. **Back the keystor
 
 **CI-built APKs:** add repository secrets `WICAN_UPLOAD_KEYSTORE_BASE64` (`base64 -w0 wican-upload-keystore.jks`), `WICAN_UPLOAD_KEYSTORE_PASSWORD`, `WICAN_UPLOAD_KEY_ALIAS` and `WICAN_UPLOAD_KEY_PASSWORD`. Without them the CI job warns *Debug-signed APK*: each run gets a new throwaway key, so its APK cannot update anything. The job log prints the APK's version code and certificate SHA-256; it must match the one before.
 
-**Moving an installed copy to the release key (one time):** on each car, Vehicles sheet → QR icon → **Share setup** (save the text), uninstall, install the release-signed APK, **Import setup**, pair the WiCAN again, then turn walk-up back on (import always leaves it off) and repeat the driveway test from [`SAFETY_AND_CALIBRATION.md`](SAFETY_AND_CALIBRATION.md).
+**Moving an installed copy to the release key (one time):** **Setup → Backup & Restore → Save a backup** (to somewhere other than the phone), uninstall, install the release-signed APK, **Restore from a file**, then pair each WiCAN again, repeat the driveway test from [`SAFETY_AND_CALIBRATION.md`](SAFETY_AND_CALIBRATION.md) and turn walk-up back on (a restore always leaves it off).
 
 **After an update:** on Android the walk-up guard restarts by itself (as after a reboot); every car starts in away-cooldown, so it never unlocks at the door just because the app was updated. On iPhone, open the app once after each update (TestFlight); the launch restarts the away clock. TestFlight refuses a build number it has seen, so build with `flutter build ipa --build-number=$(git rev-list --count HEAD)`.
 

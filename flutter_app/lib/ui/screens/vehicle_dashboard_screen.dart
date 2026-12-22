@@ -16,6 +16,7 @@ import '../../models/vehicle_capabilities.dart';
 import '../../models/vehicle_profile.dart';
 import '../../protocol/wican_ble_http.dart';
 import '../../protocol/wican_connect_error.dart';
+import '../../services/app_backup.dart';
 import '../../services/accel_timer.dart';
 import '../../services/activity_log.dart';
 import '../../services/alert_notifier.dart';
@@ -39,6 +40,7 @@ import '../../services/storage_service.dart';
 import '../../services/vehicle_share_codec.dart';
 import '../../services/telemetry_service.dart';
 import '../sheets/activity_sheet.dart';
+import '../sheets/backup_sheet.dart';
 import '../sheets/battery_health_sheet.dart';
 import '../widgets/app_logo.dart';
 import '../sheets/berry_scripts_sheet.dart';
@@ -1218,6 +1220,30 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     ));
   }
 
+  void _openBackupSheet() {
+    final service = BackupService(_storage);
+    showBackupSheet(
+      context: context,
+      currentCars: () => _vehicles,
+      onCreate: () async {
+        await _takeBackgroundBatteryReadings();
+        await _takeBackgroundActivity();
+        return service.create();
+      },
+      onRestore: (plan) async {
+        final selected = _vehicle.id;
+        await service.restore(plan);
+        // The selected car may have moved in the list; a paired one is always still there.
+        final i = plan.vehicles.indexWhere((v) => v.id == selected);
+        await _storage.saveSelectedIndex(i < 0 ? 0 : i);
+        await _bootstrapState();
+        if (!mounted) return;
+        if (_vehiclePageController.hasClients) _vehiclePageController.jumpToPage(_selectedIndex);
+        _setToast('Backup restored.${plan.restored.isEmpty ? '' : ' Pair each WiCAN again.'}');
+      },
+    );
+  }
+
   /// "Last scan: 1 trouble code (P0420)", or null before the first scan.
   String? get _healthSummary {
     final log = _health[_vehicle.id];
@@ -1950,6 +1976,12 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
               title: 'Practice Mode',
               subtitle: 'A pretend Corolla to lock, unlock and walk up to',
               onTap: _openPractice,
+            ),
+            MenuRow(
+              icon: Icons.save_alt_rounded,
+              title: 'Backup & Restore',
+              subtitle: 'Keep your cars, calibration and history',
+              onTap: _openBackupSheet,
             ),
             MenuRow(
               icon: Icons.tune_rounded,

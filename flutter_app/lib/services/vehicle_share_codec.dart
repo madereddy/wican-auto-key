@@ -141,6 +141,19 @@ class VehicleShareCodec {
           'Unsupported setup version. Update WiCAN Auto-Key on both phones and re-share.');
     }
 
+    var id = 'veh_${(now ?? DateTime.now()).millisecondsSinceEpoch}';
+    var n = 1;
+    while (existingIds.contains(id)) {
+      id = 'veh_${(now ?? DateTime.now()).millisecondsSinceEpoch}_${n++}';
+    }
+    final profile = profileFromMap(json, id: id);
+    return VehicleSharePreview(profile, profile.berryPack);
+  }
+
+  /// The profile in a [toPayloadMap] map from outside this phone, safe to add:
+  /// text cleaned, numbers clamped, unpaired, walk-up OFF. Also used to
+  /// restore backups.
+  static VehicleProfile profileFromMap(Map<String, dynamic> json, {required String id}) {
     String text(Object? v, String fallback) {
       if (v is! String) return fallback;
       final t = v.replaceAll(RegExp(r'[\x00-\x1F\x7F]'), '').trim();
@@ -187,33 +200,25 @@ class VehicleShareCodec {
       welcomeLightsScriptName: script(px['lightsScript'], d.welcomeLightsScriptName),
     );
 
-    var id = 'veh_${(now ?? DateTime.now()).millisecondsSinceEpoch}';
-    var n = 1;
-    while (existingIds.contains(id)) {
-      id = 'veh_${(now ?? DateTime.now()).millisecondsSinceEpoch}_${n++}';
-    }
     final rawPack = json['pack'] is String ? text(json['pack'], '') : '';
     final pack = RegExp(r'^[a-z0-9_]{1,40}$').hasMatch(rawPack) ? rawPack : '';
-    return VehicleSharePreview(
-      VehicleProfile(
-        id: id,
-        name: text(json['name'], 'Vehicle'),
-        // Plain text, cleaned and length-limited like a typed nickname.
-        nickname: json['nick'] is String ? text(json['nick'], '') : null,
-        subtitle: text(json['sub'], 'WiCAN PRO • Berry Scripts'),
-        bodyStyle: style,
-        paintColor: paint,
-        trunkLabel: text(json['trunk'], style == VehicleBodyStyle.sedan ? 'Trunk' : 'Tailgate'),
-        supportsFactoryOilTemp: json['oil'] is bool ? json['oil'] as bool : true,
-        proximity: proximity,
-        // Same WiCAN setting on every phone that drives this car (clamped).
-        wicanSleepVolts: dblIn(json['sleepV'], VehicleProfile.defaultWicanSleepVolts,
-            VehicleProfile.minWicanSleepVolts, VehicleProfile.maxWicanSleepVolts),
-        // Identity is re-checked (veh_info) and the driveway test re-confirmed
-        // on the receiving phone: both default to unknown / false.
-        berryPack: pack.isEmpty ? null : pack,
-      ),
-      pack.isEmpty ? null : pack,
+    return VehicleProfile(
+      id: id,
+      name: text(json['name'], 'Vehicle'),
+      // Plain text, cleaned and length-limited like a typed nickname.
+      nickname: json['nick'] is String ? text(json['nick'], '') : null,
+      subtitle: text(json['sub'], 'WiCAN PRO • Berry Scripts'),
+      bodyStyle: style,
+      paintColor: paint,
+      trunkLabel: text(json['trunk'], style == VehicleBodyStyle.sedan ? 'Trunk' : 'Tailgate'),
+      supportsFactoryOilTemp: json['oil'] is bool ? json['oil'] as bool : true,
+      proximity: proximity,
+      // Same WiCAN setting on every phone that drives this car (clamped).
+      wicanSleepVolts: dblIn(json['sleepV'], VehicleProfile.defaultWicanSleepVolts,
+          VehicleProfile.minWicanSleepVolts, VehicleProfile.maxWicanSleepVolts),
+      // Identity is re-checked (veh_info) and the driveway test re-confirmed
+      // on the receiving phone: both default to unknown / false.
+      berryPack: pack.isEmpty ? null : pack,
     );
   }
 }
