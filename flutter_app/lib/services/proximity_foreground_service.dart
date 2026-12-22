@@ -14,6 +14,7 @@ import 'proximity_engine.dart';
 import 'walk_away_relock.dart';
 import 'background_battery_warning.dart';
 import 'battery_drain_tracker.dart';
+import 'held_link_tracker.dart';
 import 'link_rssi_confirm.dart';
 import 'signal_distance.dart';
 import 'script_run_result.dart';
@@ -316,6 +317,7 @@ class ProximityBleTaskHandler extends TaskHandler {
 
   final MultiVehicleProximityRouter _router = MultiVehicleProximityRouter();
   final WalkUpExplainer _explainer = WalkUpExplainer();
+  final HeldLinkTracker _heldLinks = HeldLinkTracker();
 
   // One at a time: entries written together must not overwrite each other.
   Future<void> _activityChain = Future<void>.value();
@@ -546,10 +548,14 @@ class ProximityBleTaskHandler extends TaskHandler {
       // advertising: the router drops the window instead of treating it as
       // "away" (for every car: the radio and scan are shared).
       final settle = _scriptSettleUntil;
-      final linkOpen =
+      final ownLinkOpen =
           _scriptsInFlight > 0 || (settle != null && DateTime.now().isBefore(settle));
+      // The app (Drive, Sensors, Connect) may hold a link too. Ask Android
+      // itself, so an app that crashed cannot leave the guard stuck.
+      final held = _heldLinks.update(connectedIds: await _connectedCars(), ownLinkOpen: ownLinkOpen);
+      held.atCar.forEach(_router.markAtCar);
 
-      final result = _router.tick(linkOpen: linkOpen);
+      final result = _router.tick(linkOpen: held.linkOpen);
       if (result.suppressed) return;
 
       var needsNotification = false;
@@ -611,6 +617,17 @@ class ProximityBleTaskHandler extends TaskHandler {
       if (needsNotification) await _publishNotification();
     } catch (e) {
       _pushStatusToUi(null, 'Scan error: $e', null);
+    }
+  }
+
+  /// Watched cars that are connected to this phone, or null if unknown.
+  Future<Set<String>?> _connectedCars() async {
+    try {
+      final devices = await FlutterBluePlus.systemDevices([WicanBleUuids.service]);
+      return _router.connectedVehicleIds(
+          devices.map((d) => (address: d.remoteId.str, name: d.platformName)));
+    } catch (_) {
+      return null;
     }
   }
 

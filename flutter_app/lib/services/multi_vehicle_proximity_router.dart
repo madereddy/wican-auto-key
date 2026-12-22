@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../models/vehicle_profile.dart';
+import 'held_link_tracker.dart';
 import 'proximity_engine.dart';
 import 'walk_away_relock.dart';
 
@@ -103,7 +104,8 @@ class _VehicleGuard {
 /// Safety rules enforced here:
 /// - A car that is newly enabled, or whose WiCAN id changed, gets a NEW
 ///   engine that starts in away-cooldown. Other cars keep their state.
-/// - While our own GATT link to ANY WiCAN is open (`linkOpen`), no engine or
+/// - While a GATT link to ANY WiCAN is open, whoever opened it (`linkOpen`,
+///   from [HeldLinkTracker]), no engine or
 ///   relock guard is fed (the radio and scan are shared; WiCAN also stops
 ///   advertising while connected, which would look like "walked away").
 ///   The window sample is dropped.
@@ -185,14 +187,15 @@ class MultiVehicleProximityRouter {
     }
   }
 
-  _VehicleGuard? _match(AdvertSample s) {
-    final address = s.address.toUpperCase();
+  _VehicleGuard? _match(AdvertSample s) => _matchDevice(s.address, s.advName);
+
+  _VehicleGuard? _matchDevice(String rawAddress, String? name) {
+    final address = rawAddress.toUpperCase();
     for (final g in _guards.values) {
       if (g.vehicle.bleDeviceId?.toUpperCase() == address) return g;
     }
     // WiCAN PRO advertises from a rotating resolvable private address; its
     // advertised name WiC_<device id> is stable, so fall back to the name.
-    final name = s.advName;
     if (name == null || name.isEmpty) return null;
     for (final g in _guards.values) {
       final paired = g.vehicle.bleDeviceName;
@@ -203,6 +206,14 @@ class MultiVehicleProximityRouter {
 
   /// Which car (if any) an advertisement belongs to.
   String? vehicleIdFor(AdvertSample s) => _match(s)?.vehicle.id;
+
+  /// Which watched cars are among the [devices] Android reports as connected.
+  Set<String> connectedVehicleIds(Iterable<ConnectedDevice> devices) =>
+      {for (final d in devices) ?_matchDevice(d.address, d.name)?.vehicle.id};
+
+  /// The phone is evidently at [vehicleId] (a link to it has been held): the
+  /// next walk-up needs a full away-cooldown. Walk-away relock is untouched.
+  void markAtCar(String vehicleId) => _guards[vehicleId]?.engine.markUnlockedNow();
 
   /// Feeds fresh advertisements from the shared scan.
   void onAdverts(Iterable<AdvertSample> samples) {
