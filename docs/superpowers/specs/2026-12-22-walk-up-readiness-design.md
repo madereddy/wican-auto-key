@@ -1,6 +1,7 @@
 # Walk-up readiness before the WiCAN arrives (Android)
 
-Status: waiting for the owner's approval.
+Status: approved by the owner on 2026-12-22, with the 2025 Honda Pilot as the
+preferred stand-in.
 
 ## Why
 
@@ -182,9 +183,20 @@ the front door, because the unlock range is only a few feet, and advises against
 phones, watches and earbuds, which often change their address. Coming home without
 getting that close is logged as "Seen, but not close enough", not as a failure.
 
+**The Pilot as the stand-in (the owner's choice).** This is the best test, because
+the owner walks up to it every day in real parking lots. Nothing is sent to it and
+nothing connects to it. It works only if the Pilot sends Bluetooth Low Energy
+signals from a fixed address **while parked and switched off**. That is not known
+yet, and many cars do not. A car that signals only when switched on would log false
+walk-ups after the owner is already inside. So the picker asks for it to be chosen
+with the car parked and off for 10 minutes, and the screen calls a stand-in "steady"
+only once it has been seen again at least 20 minutes after it was picked. If the
+Pilot does not qualify, use a plugged-in device near the front door, or leave a
+fixed-address Bluetooth beacon in the Pilot.
+
 ```
 Trial · nothing is sent to any car
-  Stand-in: Living room TV · last seen 18:42
+  Stand-in: Honda Pilot · last seen 18:42
   Tue 18:42  Would have unlocked
   Tue 08:05  Away, armed
 ```
