@@ -157,9 +157,11 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
 
   /// Battery thresholds with this car's own WiCAN sleep voltage.
   BatteryThresholds _batteryThresholdsFor(String vehicleId) {
-    final v = _vehicles.where((x) => x.id == vehicleId).firstOrNull;
+    final v = _vehicleById(vehicleId);
     return BatteryThresholds(wicanSleep: v?.wicanSleepVolts ?? VehicleProfile.defaultWicanSleepVolts);
   }
+
+  VehicleProfile? _vehicleById(String id) => _vehicles.where((v) => v.id == id).firstOrNull;
 
   VehicleCapabilities get _caps => _catalog.forPack(_vehicle.berryPack);
 
@@ -237,6 +239,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
   }
 
   Future<void> _addImportedVehicle(VehicleProfile v) async {
+    if (_refuseWhileBusy()) return;
     setState(() => _vehicles.add(v));
     await _storage.saveVehicles(_vehicles);
     await _switchVehicle(_vehicles.length - 1);
@@ -507,13 +510,14 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       // state from the run's output; only mirror it here.
       final lockState = data['lockState'] as String?;
       if (script != null && (lockState == 'locked' || lockState == 'unlocked')) {
-        _recordLockCommand(lockState == 'locked');
+        _recordLockCommand(vehicleId ?? _vehicle.id, lockState == 'locked');
       }
     }
   }
 
-  void _recordLockCommand(bool locked) {
-    if (!mounted) return;
+  /// Shows "last command sent", for the car on screen only.
+  void _recordLockCommand(String vehicleId, bool locked) {
+    if (!mounted || vehicleId != _vehicle.id) return;
     _lockMeInTimer?.cancel();
     setState(() {
       _lockedState = locked;
@@ -706,8 +710,23 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     unawaited(_storage.saveVehicles(_vehicles));
   }
 
+  /// The car on screen and the list stay as they are while something runs on
+  /// a car's link. Says so and returns true when that is the case.
+  bool _refuseWhileBusy() {
+    if (!_busy) return false;
+    _setToast('Wait for the command to finish', ok: false);
+    return true;
+  }
+
   Future<void> _switchVehicle(int index, {bool animatePage = true}) async {
     if (index == _selectedIndex || index < 0 || index >= _vehicles.length) return;
+    if (_refuseWhileBusy()) {
+      // A swipe that was already under way: bring the right car back.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _vehiclePageController.hasClients) _vehiclePageController.jumpToPage(_selectedIndex);
+      });
+      return;
+    }
     _telemetry.stop();
     if (_client.isConnected) await _client.disconnect();
     _engineDetector.reset();
@@ -783,7 +802,8 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
   /// How the command runner sees this screen.
   CommandHost _commandHost() => CallbackCommandHost(
         vehicleOf: () => _vehicle,
-        capsOf: () => _caps,
+        vehicleByIdOf: _vehicleById,
+        capsOf: (v) => _catalog.forPack(v.berryPack),
         autoDisconnectOf: () => _autoDisconnect,
         keepLinkOpenOf: () =>
             _activeView == _ActiveView.driveCockpit || _activeView == _ActiveView.sensorsMatrix,
@@ -796,15 +816,18 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
           return wasPolling;
         },
         resumeTelemetryFn: _syncTelemetryAndWakelock,
-        storeIdentity: (verdict) async {
-          _replaceCurrentVehicle(_vehicle.copyWith(packIdentity: verdict));
+        storeIdentity: (vehicleId, verdict) async {
+          final i = _vehicles.indexWhere((v) => v.id == vehicleId);
+          if (i < 0 || !mounted) return;
+          setState(() => _vehicles[i] = _vehicles[i].copyWith(packIdentity: verdict));
+          unawaited(_storage.saveVehicles(_vehicles));
           // A mismatch must pause walk-up immediately.
           await _syncProximity();
         },
-        lockCommanded: (locked) {
-          _recordLockCommand(locked);
+        lockCommanded: (vehicleId, locked) {
+          _recordLockCommand(vehicleId, locked);
           // Arms / cancels walk-away relock in the background guard.
-          unawaited(_coordinator.notifyLockCommanded(locked: locked, vehicleId: _vehicle.id));
+          unawaited(_coordinator.notifyLockCommanded(locked: locked, vehicleId: vehicleId));
         },
         busyChanged: (busy, actionId) {
           if (!mounted) return;
@@ -917,6 +940,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       selectedIndex: _selectedIndex,
       onSelect: (idx) => _switchVehicle(idx),
       onAddVehicle: (newVehicle) async {
+        if (_refuseWhileBusy()) return;
         setState(() => _vehicles.add(newVehicle));
         await _storage.saveVehicles(_vehicles);
         await _switchVehicle(_vehicles.length - 1);
@@ -928,6 +952,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       },
       onImported: _addImportedVehicle,
       onDeleteVehicle: (index) async {
+        if (_refuseWhileBusy()) return;
         if (_vehicles.length <= 1 || index < 0 || index >= _vehicles.length) return;
         final removed = _vehicles[index];
         // Removing the car on screen: move to a neighbour first (disconnects,
@@ -1100,11 +1125,12 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
 
   Future<({double? volts, String? notRunReason})> _readBatteryForBringup() async {
     if (_busy) return (volts: null, notRunReason: 'Another command is running. Try again in a moment.');
+    final car = _vehicle.id;
     final read = await _runner.readBattery();
     final v = read.volts;
     if (v != null && mounted) {
-      setState(() => _vehicle.lastVoltage = v);
-      _recordVoltage(_vehicle.id, v, VoltageSource.bringup);
+      setState(() => _vehicleById(car)?.lastVoltage = v);
+      _recordVoltage(car, v, VoltageSource.bringup);
     }
     return (volts: v, notRunReason: read.outcome.ran ? null : read.outcome.reason);
   }
@@ -1506,6 +1532,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
                 // Swipeable multi-vehicle hero stage.
                 PageView.builder(
                   controller: _vehiclePageController,
+                  physics: _busy ? const NeverScrollableScrollPhysics() : null,
                   itemCount: _vehicles.length,
                   onPageChanged: (idx) {
                     if (idx != _selectedIndex) {
@@ -1517,6 +1544,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
                     final isSelected = idx == _selectedIndex;
                     return GestureDetector(
                       onTap: () => _openShowroom(idx),
+                      onHorizontalDragStart: _busy ? (_) => _refuseWhileBusy() : null,
                       onLongPress: () => showVehicleEditorDialog(
                         context: context,
                         existing: v,
