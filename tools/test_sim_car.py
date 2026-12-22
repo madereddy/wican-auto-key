@@ -245,6 +245,41 @@ class ProvisioningTests(unittest.TestCase):
                 finally:
                     c.close()
 
+    def _verify(self, host):
+        return subprocess.run([sys.executable, str(HERE / "provision_wican.py"), "--host", host,
+                               "--vehicle", COROLLA, "--verify"], capture_output=True, text=True, timeout=60)
+
+    def test_verify_flags_settings_that_would_break_the_car_test(self):
+        c = Car(COROLLA)
+        try:
+            r = self._verify(c.base)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertNotIn("WARNING", r.stderr)
+            c.call("POST", "/sim/state", {"can_ready": False})
+            c.state.sleep["sleep_v"] = 13.1
+            c.state.ble["passkey_factory"] = True
+            err = self._verify(c.base).stderr
+            for want in ("CAN Interface is OFF", "Sleep voltage is 13.1", "factory one"):
+                self.assertIn(want, err)
+        finally:
+            c.close()
+
+    def test_unreachable_wican_gives_a_plain_message(self):
+        r = self._verify("http://127.0.0.1:9")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("could not reach the WiCAN", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_settings_rules(self):
+        import provision_wican as pw
+        ok = ({"enabled": True, "silent": False, "baud_auto": False, "baud_kbps": 500},
+              {"enabled": True, "sleep_v": 12.2}, {"enabled": True, "passkey_factory": False})
+        self.assertEqual(pw.settings_problems(*ok), [])
+        self.assertEqual(pw.settings_problems({}, {}, {}), [], "unknown fields are not judged")
+        self.assertEqual(len(pw.settings_problems(None, None, None)), 3)
+        for change in ({"silent": True}, {"baud_auto": True}, {"baud_kbps": 250}, {"state": "mismatch"}):
+            self.assertEqual(len(pw.settings_problems({**ok[0], **change}, *ok[1:])), 1, change)
+
     def test_auth_is_required_when_a_token_is_set(self):
         c = Car(COROLLA, token="secret-token")
         try:
@@ -358,6 +393,8 @@ class HomeAssistantTests(unittest.TestCase):
             "unlock_awake": "done", "unlock_idling": "done", "unlock_safe_asleep": "done",
             "unlock_safe_awake": "done", "unlock_safe_body_refuses": "refused",
             "unlock_safe_idling": "blocked", "unlock_safe_moving": "blocked",
+            "lock_can_off": "blocked", "unlock_can_off": "blocked",
+            "unlock_safe_can_off": "blocked", "panic_can_off": "blocked",
         }
         runs = json.loads((REPO / "flutter_app/test/fixtures/sim_car_runs.json").read_text(encoding="utf-8"))
         self.assertEqual(set(runs), set(expected), "new recording: add its expected kind here")
@@ -368,7 +405,10 @@ class HomeAssistantTests(unittest.TestCase):
                     self.assertEqual(got["kind"], expected[key], got)
                     self.assertEqual(got["status"], rec["status"])
                     if got["kind"] == "blocked":
-                        self.assertTrue(got["reason"].startswith("engine running"), got)
+                        if key.endswith("_can_off"):
+                            self.assertIn("not transmit on CAN", got["reason"])
+                        else:
+                            self.assertTrue(got["reason"].startswith("engine running"), got)
                         self.assertEqual(rec["car_after"], rec["car_before"])
                     if got["kind"] == "refused":
                         self.assertIn("body_refused", rec["car_events"])

@@ -18,8 +18,11 @@
 #
 # Frame layout (extended addressing, as the other 0x750 scripts):
 #   40 02 21 <LID> 00 00 00 00   -> reply on 0x758: .. 61 <LID> <data...>
-# UNVERIFIED on the car: which LIDs exist, and whether obd_isotp_rx returns
-# multi-frame replies whole (if not, only the first frame's bytes show up).
+# Replies are read as raw frames (can_rx): obd_isotp_rx() drops them, because
+# they lead with the 0x58 address byte. A reply longer than one frame shows its
+# first 3 data bytes only; the rest is declined with a flow-control "overflow"
+# frame so the ECU is free for the next read.
+# UNVERIFIED on the car: which LIDs exist.
 #
 # SAFETY: it transmits (read requests) on 0x750 only, so it carries the same
 # fail-closed RPM/speed gate as veh_unlock_safe. Run it parked, engine off.
@@ -164,15 +167,21 @@ def is_safe_to_actuate_dual(tx29, rx29)
 end
 # <<< lib:obd_interlock
 
-# 0 = silent, 1 = answered, 2 = refused (7F 21), 3 = odd reply
+# -1 = WiCAN did not transmit, 0 = silent, 1 = answered, 2 = refused (7F 21),
+# 3 = odd reply
 def read_lid(lid)
   var lh = string.format('%02X', lid)
-  can_tx(0x750, false, '400221' + lh + '00000000')
-  var rsp = obd_isotp_rx(RX_MS)
+  if !can_tx(0x750, false, '400221' + lh + '00000000')
+    return -1
+  end
+  var rsp = can_rx(0x758, RX_MS)
   if rsp == nil
     return 0
   end
   var h = compact_hex(str(rsp))
+  if size(h) > 2 && h[2] == '1'
+    can_tx(0x750, false, '4032000000000000')
+  end
   if string.find(h, '61' + lh) >= 0
     log('lockprobe 21 ' + lh + ': ' + h)
     return 1
@@ -193,7 +202,6 @@ if !is_safe_to_actuate()
   return
 end
 
-obd_claim(0x750, 0x758)
 var counts = [0, 0, 0, 0]
 var last = START
 var i = 0
@@ -203,11 +211,14 @@ while i < 48
     break
   end
   var r = read_lid(lid)
+  if r < 0
+    log('BLOCKED: nothing sent, WiCAN may not transmit on CAN (set CAN Interface on, Normal, 500 kbit/s)')
+    return
+  end
   counts[r] = counts[r] + 1
   last = lid
   i += 1
 end
-obd_release()
 
 log(string.format('lockprobe: done LIDs 0x%02X-0x%02X: %d answered, %d refused, %d silent, %d odd',
     START, last, counts[1], counts[2], counts[0], counts[3]))

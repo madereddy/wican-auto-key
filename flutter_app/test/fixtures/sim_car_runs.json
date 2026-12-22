@@ -124,6 +124,30 @@
     "script": "veh_lights",
     "status": 200
   },
+  "lock_can_off": {
+    "battery_body": "{\n  \"voltage\": 12.45\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_lock\",\n  \"output\": \"BLOCKED: nothing sent, WiCAN may not transmit on CAN (set CAN Interface on, Normal, 500 kbit/s)\",\n  \"runtime_ms\": 250,\n  \"frames\": 0\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "unlocked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "unlocked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_events": [],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_lock",
+    "status": 200
+  },
   "lock_idling": {
     "battery_body": "{\n  \"voltage\": 14.1\n}",
     "body": "{\n  \"ok\": true,\n  \"name\": \"veh_lock\",\n  \"output\": \"veh_lock: sent\",\n  \"runtime_ms\": 250,\n  \"frames\": 2\n}",
@@ -240,6 +264,30 @@
     "script": "veh_panic",
     "status": 200
   },
+  "panic_can_off": {
+    "battery_body": "{\n  \"voltage\": 12.45\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_panic\",\n  \"output\": \"veh_panic: ACTIVE\\nBLOCKED: nothing sent, WiCAN may not transmit on CAN (set CAN Interface on, Normal, 500 kbit/s)\",\n  \"runtime_ms\": 4000,\n  \"frames\": 0\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_events": [],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_panic",
+    "status": 200
+  },
   "pilot_info": {
     "battery_body": "{\n  \"voltage\": 12.45\n}",
     "body": "{\n  \"ok\": true,\n  \"name\": \"veh_info\",\n  \"output\": \"{\\\"wican_auto_key_pack\\\":\\\"honda_2025_cgw\\\",\\\"contract\\\":1}\",\n  \"runtime_ms\": 0,\n  \"frames\": 0\n}",
@@ -314,7 +362,7 @@
   },
   "script_error": {
     "battery_body": "{\n  \"voltage\": 12.45\n}",
-    "body": "{\n  \"ok\": false,\n  \"name\": \"veh_lock\",\n  \"output\": \"\",\n  \"error\": \"syntax_error: string:2: 'can_rx' undeclared (first use in this function)\"\n}",
+    "body": "{\n  \"ok\": false,\n  \"name\": \"veh_lock\",\n  \"output\": \"\",\n  \"error\": \"syntax_error: string:2: 'no_such_function' undeclared (first use in this function)\"\n}",
     "car_after": {
       "alarm_sounding": false,
       "doors": "locked",
@@ -441,6 +489,30 @@
     "script": "veh_unlock",
     "status": 200
   },
+  "unlock_can_off": {
+    "battery_body": "{\n  \"voltage\": 12.45\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock\",\n  \"output\": \"BLOCKED: nothing sent, WiCAN may not transmit on CAN (set CAN Interface on, Normal, 500 kbit/s)\",\n  \"runtime_ms\": 250,\n  \"frames\": 0\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_events": [],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_unlock",
+    "status": 200
+  },
   "unlock_idling": {
     "battery_body": "{\n  \"voltage\": 14.1\n}",
     "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock\",\n  \"output\": \"veh_unlock: all doors sent\",\n  \"runtime_ms\": 250,\n  \"frames\": 2\n}",
@@ -549,6 +621,30 @@
       "body_refused",
       "body_refused"
     ],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_unlock_safe",
+    "status": 200
+  },
+  "unlock_safe_can_off": {
+    "battery_body": "{\n  \"voltage\": 12.45\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock_safe\",\n  \"output\": \"OBD RPM: no reply (ECM asleep / ignition OFF)\\nOBD Speed: no reply (ECM asleep / ignition OFF)\\n0x750 [lights_wake] not sent: WiCAN refused the frame\\n0x750 [lights_on] not sent: WiCAN refused the frame\\n0x750 [unlock_1] not sent: WiCAN refused the frame\\n0x750 [unlock_2] not sent: WiCAN refused the frame\\nBLOCKED: unlock not sent, WiCAN may not transmit on CAN (set CAN Interface on, Normal, 500 kbit/s)\\n0x750 [lights_off] not sent: WiCAN refused the frame\",\n  \"runtime_ms\": 2600,\n  \"frames\": 0\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "asleep",
+      "trunk_open": false
+    },
+    "car_events": [],
     "pack": "toyota_2015_main_body",
     "script": "veh_unlock_safe",
     "status": 200

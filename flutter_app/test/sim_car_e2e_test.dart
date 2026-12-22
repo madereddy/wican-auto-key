@@ -108,6 +108,17 @@ void main() {
       expect(voltageBlocksRun(null, cfg.runningVoltageCutoff), isFalse);
     });
 
+    test('WiCAN refusing to transmit is never shown as sent or recorded', () {
+      for (final k in ['lock_can_off', 'unlock_can_off', 'unlock_safe_can_off', 'panic_can_off']) {
+        final r = Rec(k);
+        expect(r.j['status'], 200, reason: k);
+        expect(r.result.kind, ScriptRunKind.blocked, reason: k);
+        expect(r.result.reason, contains('CAN Interface'), reason: k);
+        expect(recorded(r), isNull, reason: k);
+        expect(r.after['doors'], r.before['doors'], reason: k);
+      }
+    });
+
     test('a blocked unlock does not arm walk-away relock', () {
       var t = DateTime(2026, 12, 21, 20);
       final guard = WalkAwayRelockGuard(config: cfg, clock: () => t);

@@ -6,11 +6,14 @@ var HORN_OFF   = '4004300600000000'
 var LIGHTS_ON  = '4005301500400000'
 var LIGHTS_OFF = '4005301500000000'
 
+# can_tx() returns false when WiCAN refuses the frame (CAN Interface off,
+# listen-only or on automatic bit rate): then nothing was sent, so say so.
+var sent = false
 log('veh_panic: ACTIVE')
 var i = 0
 while i < 5
-  can_tx(0x750, false, LIGHTS_ON)
-  can_tx(0x750, false, HORN_ON)
+  sent = can_tx(0x750, false, LIGHTS_ON) || sent
+  sent = can_tx(0x750, false, HORN_ON) || sent
   sleep_ms(450)
   can_tx(0x750, false, HORN_OFF)
   can_tx(0x750, false, LIGHTS_OFF)
@@ -20,4 +23,8 @@ end
 
 can_tx(0x750, false, HORN_OFF)
 can_tx(0x750, false, LIGHTS_OFF)
-log('veh_panic: complete')
+if sent
+  log('veh_panic: complete')
+else
+  log('BLOCKED: nothing sent, WiCAN may not transmit on CAN (set CAN Interface on, Normal, 500 kbit/s)')
+end

@@ -76,6 +76,8 @@ class SimCar:
     # The body ECU answers active tests with a negative response (7F 30 22,
     # conditions not correct) and does nothing.
     body_refuses: bool = False
+    # WiCAN's own CAN Interface may transmit (on, Normal, fixed 500 kbit/s).
+    can_ready: bool = True
     runs: int = 0
     events: list[SimEvent] = field(default_factory=list)
     counter: int = 0
@@ -112,7 +114,7 @@ class SimCar:
             "trunk_open": self.trunk_open, "lights_on": self.lights_on, "horn_on": self.horn_on,
             "alarm_armed": self.alarm_armed, "alarm_sounding": self.alarm_sounding,
             "alarm_on_can_unlock": self.alarm_on_can_unlock, "obd_11bit": self.obd_11bit,
-            "body_refuses": self.body_refuses,
+            "body_refuses": self.body_refuses, "can_ready": self.can_ready,
             "battery_voltage": self.battery_voltage(), "runs": self.runs,
             "events": [e.to_json() for e in self.events],
         }
@@ -125,7 +127,7 @@ class SimCar:
         if rpm is not None:
             obd = {"01 0C": {"reply": rpm}, "01 0D": {"reply": speed},
                    "03": {"reply": "43 00"}, "07": {"reply": "47 00"}}
-        sc: dict = {"uds": dict(obd) if self.obd_11bit else {}, "uds_ext": dict(obd)}
+        sc: dict = {"can_tx_refused": not self.can_ready, "uds": dict(obd) if self.obd_11bit else {}, "uds_ext": dict(obd)}
         if self.pack.startswith("toyota_"):
             self.counter = (self.counter + 1) & 0xFF
             by_tx = {f"400221{lid:02X}00000000": None for lid in range(256)}
@@ -133,9 +135,9 @@ class SimCar:
             by_tx[f"400221{SIM_LOCK_LID:02X}00000000"] = f"58 05 61 {SIM_LOCK_LID:02X} {lock} 12 00"
             by_tx["4002210A00000000"] = f"58 04 61 0A {self.counter:02X} 00"
             by_tx["4002211000000000"] = "58 04 61 10 AA 55"
-            sc["isotp_by_tx"] = by_tx
+            sc["rx_by_tx"] = by_tx
             # reply to any active test
-            sc["isotp_rx"] = "58 03 7F 30 22" if self.body_refuses else "58 02 70 11"
+            sc["rx"] = "58 03 7F 30 22" if self.body_refuses else "58 02 70 11"
         return sc
 
     # -------------------------------------------------------------- runs --

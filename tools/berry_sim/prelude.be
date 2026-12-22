@@ -5,9 +5,9 @@
 #
 # Bindings follow https://docs.meatpi.com/wican-pro/tools/scripts/ . Things the
 # firmware has that upstream Berry lacks are stubbed here: log, sleep_ms, millis,
-# emit, uds*, obd_*, dtc_*, can_tx and the uds_ok / uds_nrc / uds_pending globals.
+# emit, uds*, obd_*, dtc_*, can_tx, can_rx and the uds_ok / uds_nrc / uds_pending globals.
 # NOT stubbed (also missing upstream): a global `format()` (docs example uses it,
-# our scripts use string.format) and `can_rx` / `obd_rx` (undocumented) - a script
+# our scripts use string.format) and `obd_rx` (does not exist) - a script
 # using them fails to compile here, which is the intended signal.
 import json
 
@@ -66,9 +66,34 @@ end
 
 var __last_tx = ''
 
+# Firmware (script_engine b_can_tx): true once the frame is queued, false when the
+# CAN node may not talk. A true frame may still go unacknowledged on the wire.
+# Scenario 'can_tx_refused': true refuses every frame.
 def can_tx(id, ext, hex)
+  if __sc.contains('can_tx_refused') && __sc['can_tx_refused']
+    __last_tx = ''
+    __rec(['can_tx_refused', id, ext, hex])
+    return false
+  end
   __last_tx = str(hex)
   __rec(['can_tx', id, ext, hex])
+  return true
+end
+
+# One raw frame as spaced hex, or nil. Scenario 'rx_by_tx' {can_tx payload (as
+# sent): 0x758 reply or null} answers per request frame (a key that is present
+# wins, even with null = silence); anything else falls back to 'rx'.
+def can_rx(id, ms)
+  var reply = nil
+  if id == 0x758 && __last_tx != ''
+    if __sc.contains('rx_by_tx') && __sc['rx_by_tx'].contains(__last_tx)
+      reply = __sc['rx_by_tx'][__last_tx]
+    elif __sc.contains('rx')
+      reply = __sc['rx']
+    end
+  end
+  __rec(['can_rx', ms, reply])
+  return reply
 end
 
 def obd_claim(tx, rx, ext)
@@ -89,18 +114,11 @@ def obd_isotp_tx(hex, ms)
   __rec(['obd_isotp_tx', hex, ms])
 end
 
-# Scenario 'isotp_by_tx' {can_tx payload (as sent): reply or null} answers
-# per request frame (a key that is present wins, even with null = silence);
-# anything else falls back to the single 'isotp_rx' reply.
+# The firmware's ISO-TP receiver knows normal addressing only, so it drops every
+# Toyota 0x758 reply (they lead with the 0x58 address byte). Always silent here.
 def obd_isotp_rx(ms)
-  var reply = nil
-  if __sc.contains('isotp_by_tx') && __sc['isotp_by_tx'].contains(__last_tx)
-    reply = __sc['isotp_by_tx'][__last_tx]
-  elif __sc.contains('isotp_rx')
-    reply = __sc['isotp_rx']
-  end
-  __rec(['obd_isotp_rx', ms, reply])
-  return reply
+  __rec(['obd_isotp_rx', ms, nil])
+  return nil
 end
 
 def dtc_scan()

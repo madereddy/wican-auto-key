@@ -35,7 +35,7 @@ import verify_berry_scripts as lint  # noqa: E402
 BERRY_DIR = REPO / "berry_scripts"
 PRELUDE = REPO / "tools" / "berry_sim" / "prelude.be"
 BUDGET_MS = lint.MAX_SLEEP_BUDGET_MS
-DEFAULT_RX_MS = 1000  # assumed when obd_isotp_rx() is called without a timeout
+DEFAULT_RX_MS = 1000  # assumed when a receive is called without a timeout
 ACTUATING = ("can_tx", "obd_isotp_tx", "dtc_clear")
 HEX_RE = re.compile(r"^[0-9A-Fa-f]{16}$")
 
@@ -85,7 +85,7 @@ class RunResult:
         for e in self.events:
             if e[0] == "sleep_ms":
                 total += e[1]
-            elif e[0] == "obd_isotp_rx":
+            elif e[0] in ("obd_isotp_rx", "can_rx"):
                 total += e[1] if isinstance(e[1], int) else DEFAULT_RX_MS
             elif e[0] == "obd_request":
                 total += e[2] if isinstance(e[2], int) else DEFAULT_RX_MS
@@ -239,6 +239,19 @@ def check_actuation_run(res: RunResult, src: str, allowed_ids: set[int], label: 
     return errs
 
 
+def check_refused_tx(src: str) -> list[str]:
+    """WiCAN refused every CAN frame (CAN Interface off or listen-only): the script
+    must log BLOCKED, or the app would show "sent" / "Locked" for nothing."""
+    if not run_script(src).can_tx:
+        return []  # this script does not actuate over can_tx
+    res = run_script(src, {"can_tx_refused": True})
+    if res.rc != 0:
+        return [f"can_tx refused: interpreter error: {res.stderr.strip()[:300]}"]
+    if not any(line.startswith("BLOCKED") for line in res.logs):
+        return [f"can_tx refused: no BLOCKED line, logged {res.logs}"]
+    return []
+
+
 def check_interlock(src: str, allowed_ids: set[int], armed: bool = False) -> list[str]:
     errs = []
     if armed:
@@ -267,7 +280,7 @@ def check_interlock(src: str, allowed_ids: set[int], armed: bool = False) -> lis
             elif res.actuations:
                 errs.append(f"blocked:{name}: FAIL OPEN - transmitted {res.actuations[:2]}")
     for name, reply in BODY_REPLIES.items():
-        sc = {"isotp_rx": reply}
+        sc = {"rx": reply}
         res = run_script(src, sc)
         errs += check_actuation_run(res, src, allowed_ids, f"body:{name}")
     return errs
@@ -344,7 +357,7 @@ def make_script_test(pack_dir: Path, manifest: dict, script: str):
         else:
             # lock / unlock / lights / horn / panic: no interlock, but pairs + ids + budget
             for bname, reply in BODY_REPLIES.items():
-                res = run_script(src, {"isotp_rx": reply})
+                res = run_script(src, {"rx": reply})
                 errs += check_actuation_run(res, src, allowed, f"{bname}")
                 if res.rc == 0 and not res.actuations:
                     errs.append(f"{bname}: active script transmitted nothing")
@@ -362,6 +375,8 @@ def make_script_test(pack_dir: Path, manifest: dict, script: str):
                             f"{name}: last frame for output {header} is {payload} (not released). "
                             "Name ON/OFF frames `var X_ON` / `var X_OFF` if OFF is not all-zero."
                         )
+        if name in lint.ACTUATION_SCRIPTS and status not in lint.INACTIVE_STATUSES:
+            errs += check_refused_tx(src)
         if errs:
             self.fail("\n  " + "\n  ".join(errs))
 
@@ -390,7 +405,7 @@ class LockStateProbeTests(unittest.TestCase):
 
     def test_corolla_probe_sends_only_kwp_reads_to_0x750(self):
         src = (BERRY_DIR / "toyota_2015_main_body" / "veh_probe_lockstate.be").read_text(encoding="utf-8")
-        res = run_script(src, {"isotp_by_tx": {"4002210500000000": "58 05 61 05 80 12 00"}})
+        res = run_script(src, {"rx_by_tx": {"4002210500000000": "58 05 61 05 80 12 00"}})
         self.assertEqual(res.rc, 0, res.stderr)
         self.assertEqual(len(res.can_tx), 48)
         for e in res.can_tx:
@@ -398,6 +413,18 @@ class LockStateProbeTests(unittest.TestCase):
             self.assertRegex(e[3], r"^400221[0-9A-F]{2}00000000$", "only KWP 21 (read) requests")
         self.assertIn("lockprobe 21 05: 58056105801200", res.logs)
         self.assertLessEqual(res.runtime_ms(), BUDGET_MS)
+
+    def test_corolla_probe_declines_the_rest_of_a_long_reply(self):
+        src = (BERRY_DIR / "toyota_2015_main_body" / "veh_probe_lockstate.be").read_text(encoding="utf-8")
+        res = run_script(src, {"rx_by_tx": {"4002210500000000": "58 10 14 61 05 80 12 00"}})
+        self.assertEqual(res.rc, 0, res.stderr)
+        self.assertEqual([e[3] for e in res.can_tx if e[3][2:4] != "02"], ["4032000000000000"])
+        self.assertIn("lockprobe 21 05: 5810146105801200", res.logs)
+
+    def test_corolla_probe_stops_when_wican_cannot_transmit(self):
+        src = (BERRY_DIR / "toyota_2015_main_body" / "veh_probe_lockstate.be").read_text(encoding="utf-8")
+        res = run_script(src, {"can_tx_refused": True})
+        self.assertTrue(res.logs[-1].startswith("BLOCKED"), res.logs)
 
     def test_configured_honda_probe_is_read_only(self):
         src = (BERRY_DIR / "honda_2025_cgw" / "veh_probe_lockstate.be").read_text(encoding="utf-8")
@@ -506,7 +533,7 @@ class HarnessSelfTests(unittest.TestCase):
         self.assertTrue(errs, "garbage replies must be detected as fail-open or crash")
 
     def test_light_left_on_is_caught(self):
-        mutated = self.src("veh_lights").replace("can_tx(0x750, false, LIGHTS_OFF)", "log('x')")
+        mutated = self.src("veh_lights").replace("\ncan_tx(0x750, false, LIGHTS_OFF)", "\nlog('x')")
         res = run_script(mutated)
         errs = check_actuation_run(res, mutated, {0x750}, "lights")
         self.assertTrue(any("LIGHTS_OFF" in e or "_OFF" in e for e in errs), errs)
@@ -522,6 +549,16 @@ class HarnessSelfTests(unittest.TestCase):
         res = run_script(mutated)
         errs = check_actuation_run(res, mutated, {0x750}, "lights")
         self.assertTrue(any("runtime" in e for e in errs), errs)
+
+    def test_unchecked_can_tx_is_caught(self):
+        mutated = self.src("veh_lock").replace("if sent", "if true")
+        self.assertEqual(check_refused_tx(self.src("veh_lock")), [])
+        self.assertTrue(check_refused_tx(mutated))
+
+    def test_body_ecu_refusal_is_reported(self):
+        for name in ("veh_unlock_safe", "veh_trunk"):
+            res = run_script(self.src(name), {"rx": "58 03 7F 30 22 00 00 00"})
+            self.assertTrue(any("NEGATIVE" in line for line in res.logs), res.logs)
 
     def test_disallowed_can_id_is_caught(self):
         mutated = self.src("veh_lock").replace("can_tx(0x750", "can_tx(0x7B0")

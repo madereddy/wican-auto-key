@@ -15,7 +15,7 @@
 
 import global
 
-var API = ['can_tx', 'uds', 'obd_claim', 'obd_release', 'obd_isotp_rx',
+var API = ['can_tx', 'can_rx', 'uds',
            'sleep_ms', 'log', 'emit']
 var missing = 0
 for n : API

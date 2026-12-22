@@ -43,6 +43,9 @@ class MockWicanState:
         self.scripts: dict[str, str] = {
             "hello": "log('hello from mock wican pro v6')\n",
         }
+        # Fields the tools read, set up the way SETUP_RUNBOOK.md asks for.
+        self.sleep = {"enabled": True, "sleep_v": 12.2, "wake_v": 13.2, "critical_v": 11.9}
+        self.ble = {"enabled": True, "passkey_factory": False}
         self.run_history: list[str] = []
         self.battery_voltage = 12.64
         self.autopid_config: dict = {
@@ -120,6 +123,20 @@ def make_handler(state: MockWicanState):
             if path == "/api/battery":
                 volts = state.car.battery_voltage() if state.car else state.battery_voltage
                 self._send_json(200, {"voltage": volts})
+                return
+
+            if path == "/api/can":
+                ready = state.car.can_ready if state.car else True
+                self._send_json(200, {"enabled": ready, "running": ready, "silent": False,
+                                      "baud_auto": False, "baud_kbps": 500})
+                return
+
+            if path == "/api/sleep":
+                self._send_json(200, state.sleep)
+                return
+
+            if path == "/api/ble":
+                self._send_json(200, state.ble)
                 return
 
             if path == "/sim/state" and state.car:
