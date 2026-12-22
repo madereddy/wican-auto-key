@@ -73,7 +73,9 @@ Android installs a new APK over the old one (keeping paired cars, calibration an
 
 **Version code:** `android/app/build.gradle.kts` uses the git commit count of the checkout, so every newer build from `main` gets a higher number whether it is built on a laptop or by CI. Build the APKs you install from `main` (a long-lived branch can count more commits than a later `main`). An explicit higher `flutter build apk --build-number=N` still wins. Change `version:` in `pubspec.yaml` only to rename the release (`versionName`).
 
-**Signing key (do this once, before the first install on a phone):**
+**Signing key (do this once, before the first install on a phone):** run `python3 tools/setup_signing.py` on your own computer. It creates the key, writes `key.properties` and saves the GitHub secrets (needs Java or Android Studio, and `gh auth login` once). It never replaces an existing key. Back up the two files it names.
+
+Or by hand:
 
 ```bash
 keytool -genkey -v -keystore ~/wican-upload-keystore.jks -keyalg RSA -keysize 2048 -validity 10000 -alias wican

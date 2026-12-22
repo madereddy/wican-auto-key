@@ -169,6 +169,7 @@ wican-auto-key/
     ├── build_berry_packs.py                 # Inlines berry_scripts/_lib into scripts (--check in linter + CI)
     ├── test_berry_behaviour.py              # Runs every script in real Berry vs simulated WiCAN bindings
     ├── berry_sim/                           # prelude.be (WiCAN binding fakes) + build_berry.sh (pinned Berry v1.1.0)
+    ├── setup_signing.py                     # Owner's computer only: signing key + GitHub secrets, never overwrites (+ test_setup_signing.py)
     ├── new_pack.py                          # Creates a pack from _template/ (+ test_new_pack.py)
     ├── sync_pack_manifests.py               # Copies berry_scripts/*/vehicle.json -> flutter_app/assets/packs/
     ├── parse_hds_log.py                     # Honda 29-bit i-HDS / CAN Monitor capture parser (+ --self-test)

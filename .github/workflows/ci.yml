@@ -34,6 +34,7 @@ jobs:
         run: |
           python3 tools/test_verify_berry_scripts.py
           python3 tools/test_new_pack.py
+          python3 tools/test_setup_signing.py
           python3 tools/sync_pack_manifests.py --check
       - name: Cache pinned upstream Berry interpreter
         uses: actions/cache@v4
