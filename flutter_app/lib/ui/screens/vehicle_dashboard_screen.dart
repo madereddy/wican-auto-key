@@ -26,6 +26,7 @@ import '../../services/capability_service.dart';
 import '../../services/battery_drain_tracker.dart';
 import '../../services/ble_wican_link.dart';
 import '../../services/engine_mode_detector.dart';
+import '../../services/multi_vehicle_proximity_router.dart';
 import '../../services/proximity_coordinator.dart';
 import '../../services/proximity_foreground_service.dart';
 import '../../services/practice/practice_session.dart' show kPracticePack;
@@ -57,6 +58,8 @@ import '../tabs/drive_cockpit_tab.dart';
 import 'bringup_wizard_screen.dart';
 import 'practice_screen.dart';
 import '../tabs/sensors_matrix_tab.dart';
+import '../sheets/walk_up_health_plugin_source.dart';
+import '../sheets/walk_up_health_sheet.dart';
 import '../theme/app_theme.dart';
 import '../widgets/ambient_backdrop.dart';
 import '../widgets/car3d/car_model.dart';
@@ -1153,6 +1156,16 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     );
   }
 
+  void _openWalkUpHealthSheet() {
+    unawaited(showWalkUpHealthSheet(
+      context: context,
+      source: PluginWalkUpHealthSource(
+        ensurePermissions: () => _ensurePermissions(forForegroundService: true),
+        carWatched: () => _vehicles.map(_effective).any(MultiVehicleProximityRouter.isEligible),
+      ),
+    ));
+  }
+
   void _openReadyCheckSheet() {
     final vehicle = _vehicle;
     showReadyCheckSheet(
@@ -1971,6 +1984,13 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
               subtitle: 'Checks its settings and says what to change',
               onTap: _openReadyCheckSheet,
             ),
+            if (_coordinator.isAndroid)
+              MenuRow(
+                icon: Icons.monitor_heart_outlined,
+                title: 'Walk-up health',
+                subtitle: 'Is the background guard staying alive?',
+                onTap: _openWalkUpHealthSheet,
+              ),
             MenuRow(
               icon: Icons.sports_esports_outlined,
               title: 'Practice Mode',

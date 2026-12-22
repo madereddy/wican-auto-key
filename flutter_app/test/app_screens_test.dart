@@ -12,6 +12,7 @@
 // Without SCREENSHOT_DIR nothing is written (CI just checks the screens open).
 // The PNGs are for looking at, not golden files: text rendering differs
 // between machines, so nothing is compared.
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -23,10 +24,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wican_auto_key/models/vehicle_profile.dart';
 import 'package:wican_auto_key/services/activity_log.dart';
 import 'package:wican_auto_key/services/battery_drain_tracker.dart';
+import 'package:wican_auto_key/services/guard_health.dart';
+import 'package:wican_auto_key/services/guard_trial.dart';
 import 'package:wican_auto_key/services/script_run_result.dart';
 import 'package:wican_auto_key/services/storage_service.dart';
 import 'package:wican_auto_key/services/trouble_codes.dart';
 import 'package:wican_auto_key/ui/screens/vehicle_dashboard_screen.dart';
+import 'package:wican_auto_key/ui/sheets/walk_up_health_sheet.dart';
 import 'package:wican_auto_key/ui/theme/app_theme.dart';
 
 const String _shotDir = String.fromEnvironment('SCREENSHOT_DIR');
@@ -186,8 +190,63 @@ Future<_Screens> _pumpDashboard(WidgetTester t, {required bool paired, required 
   return s;
 }
 
+/// The menu row is Android only; the sheet itself opens anywhere.
+class _HealthSource implements WalkUpHealthSource {
+  @override
+  Future<WalkUpHealthView> load() async {
+    final now = DateTime.now().toUtc();
+    return WalkUpHealthView(
+      running: true,
+      summary: GuardHealthSummary(
+        watched: const Duration(hours: 24),
+        running: const Duration(hours: 23, minutes: 58),
+        longestGap: const Duration(seconds: 41),
+        restarts: [now.subtract(const Duration(hours: 11))],
+        lastAliveAt: now,
+      ),
+      trial: TrialConfig(
+          startedAt: now, standInAddress: 'AA:BB:CC:DD:EE:FF', standInName: 'Honda Pilot', pickedAt: now),
+      trialLog: TrialLog(events: [
+        TrialEvent(now.subtract(const Duration(hours: 9)), TrialEventKind.armed),
+        TrialEvent(now.subtract(const Duration(hours: 1)), TrialEventKind.wouldUnlock),
+      ], lastSeenAt: now.subtract(const Duration(hours: 1))),
+      settings: const {
+        PhoneSetting.batteryOptimization: false,
+        PhoneSetting.nearbyDevices: true,
+        PhoneSetting.notifications: true,
+      },
+    );
+  }
+
+  @override
+  Future<bool> startTrial({String? address, String? name}) async => true;
+  @override
+  Future<void> stopTrial() async {}
+  @override
+  Stream<List<StandInCandidate>> scanCandidates() => Stream.value(
+      [(address: 'AA:BB:CC:DD:EE:FF', name: 'Honda Pilot', rssi: -52), (address: '11:22:33:44:55:66', name: '', rssi: -80)]);
+  @override
+  Future<void> fix(PhoneSetting s) async {}
+}
+
 void main() {
   setUpAll(_loadSdkFonts);
+
+  for (final (size, scale) in [(const Size(390, 844), 1.0), (const Size(360, 640), 1.5)]) {
+    testWidgets('walk-up health opens cleanly at ${size.width.round()} x$scale', (t) async {
+      final s = await _pumpDashboard(t, paired: false, size: size, textScale: scale);
+      unawaited(showWalkUpHealthSheet(
+          context: t.element(find.byType(VehicleDashboardScreen)), source: _HealthSource()));
+      await s.settle();
+      expect(find.text('Running now'), findsOneWidget);
+      await s.shot('walkup_health');
+      await t.scrollUntilVisible(find.text('Change stand-in'), 200, scrollable: find.byType(Scrollable).last);
+      await t.tap(find.text('Change stand-in'));
+      await s.settle();
+      expect(find.text('Honda Pilot'), findsWidgets);
+      await s.shot('walkup_health_picker');
+    });
+  }
 
   testWidgets('phone, unpaired: home and every menu sheet open cleanly', (t) async {
     final s = await _pumpDashboard(t, paired: false, size: const Size(390, 844));
