@@ -54,6 +54,27 @@ void main() {
     }
   });
 
+  test('windshield and rear window are glass, the roof is paint', () {
+    for (final s in CarShape.catalog.values) {
+      final m = s.build();
+      Set<CarMaterial> along(double from, double to) => {
+            for (var t = 0; t < m.triangleCount; t++)
+              if (() {
+                final c = (m.positions[m.indices[t * 3]] +
+                        m.positions[m.indices[t * 3 + 1]] +
+                        m.positions[m.indices[t * 3 + 2]]) *
+                    (1 / 3);
+                final u = c.x / s.length + 0.5;
+                return u > from && u < to && c.z.abs() < s.width * 0.24 && c.y > s.height * 0.75;
+              }())
+                m.materials[t],
+          };
+      expect(along(s.roofFront, s.windshieldBase), {CarMaterial.glass}, reason: '${s.key} windshield');
+      expect(along(s.rearGlassBase, s.roofRear), {CarMaterial.glass}, reason: '${s.key} rear window');
+      expect(along(s.roofRear, s.roofFront), {CarMaterial.paint}, reason: '${s.key} roof');
+    }
+  });
+
   testWidgets('Car3DView paints every model at several camera angles', (tester) async {
     for (final shape in CarShape.catalog.values) {
       for (final yaw in [0.0, 0.62, 3.14]) {
@@ -129,6 +150,25 @@ void main() {
     await gesture.up();
     await tester.pump(const Duration(milliseconds: 1000));
     expect(fired, 1);
+  });
+
+  testWidgets('status cards fit their rail at every font size', (t) async {
+    for (final scale in [0.85, 1.0, 1.3, 1.5, 2.0]) {
+      await t.pumpWidget(MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+          child: Builder(
+            builder: (context) => Center(
+              child: SizedBox(
+                height: StatusCard.railHeight(context),
+                child: const StatusCard(icon: Icons.lock, title: 'Doors', value: '12.5 V', caption: 'Healthy'),
+              ),
+            ),
+          ),
+        ),
+      ));
+      expect(t.takeException(), isNull, reason: 'font scale $scale');
+    }
   });
 
   test('signal bars line up with the walk-up thresholds', () {

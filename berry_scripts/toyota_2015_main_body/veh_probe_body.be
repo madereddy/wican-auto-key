@@ -167,10 +167,11 @@ end
 # <<< lib:obd_interlock
 
 def tx_750(tag, hex8)
-  obd_claim(0x750, 0x758)
-  can_tx(0x750, false, hex8)
-  var rsp = obd_isotp_rx(350)
-  obd_release()
+  if !can_tx(0x750, false, hex8)
+    log('BLOCKED: nothing sent, WiCAN may not transmit on CAN (set CAN Interface on, Normal, 500 kbit/s)')
+    return nil
+  end
+  var rsp = can_rx(0x758, 350)  # raw frame: obd_isotp_rx() drops 0x58-led replies
   log('[' + tag + '] TX ' + hex8 + ' -> 0x758 ' + (rsp != nil ? str(rsp) : 'none'))
   emit('probe', tag, hex8, rsp != nil ? str(rsp) : 'none')
   return rsp

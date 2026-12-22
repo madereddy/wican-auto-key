@@ -6,6 +6,8 @@ import 'dart:typed_data';
 
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
+import 'wican_connect_error.dart';
+
 /// WiCAN PRO v6 BLE GATT UUIDs (Bluetooth Base UUID 0000xxxx-0000-1000-8000-00805F9B34FB)
 class WicanBleUuids {
   static final Guid service = Guid('0000fff0-0000-1000-8000-00805f9b34fb');
@@ -210,8 +212,21 @@ class WicanBleHttpClient {
 
   void _log(String msg) => onLog?.call(msg);
 
+  /// Opens the link, or throws with NO link left behind: a half-open one
+  /// (e.g. pairing refused) would keep the WiCAN invisible to every phone and
+  /// off Wi-Fi, while [isConnected] says false and nobody releases it.
   Future<void> connect(BluetoothDevice device) async {
     await disconnect();
+    try {
+      await _open(device);
+    } catch (_) {
+      _device = device; // cleared by a link loss or never set: drop it anyway
+      await disconnect();
+      rethrow;
+    }
+  }
+
+  Future<void> _open(BluetoothDevice device) async {
     _device = device;
     _codec.reset();
 
@@ -233,10 +248,14 @@ class WicanBleHttpClient {
       final bondState = await device.bondState.first;
       if (bondState != BluetoothBondState.bonded) {
         _log('Not bonded — calling createBond()...');
-        await device.createBond();
-        await device.bondState
-            .firstWhere((s) => s == BluetoothBondState.bonded)
-            .timeout(const Duration(seconds: 30));
+        try {
+          await device.createBond();
+          await device.bondState
+              .firstWhere((s) => s == BluetoothBondState.bonded)
+              .timeout(const Duration(seconds: 30));
+        } catch (e) {
+          throw WicanPairingException(e);
+        }
         newlyBonded = true;
         _log('Bonded successfully.');
       }
@@ -258,8 +277,6 @@ class WicanBleHttpClient {
     }
 
     if (!found) {
-      _device = device; // ensure disconnect() actually drops the link
-      await disconnect();
       throw StateError(
         'HTTP-over-BLE characteristics (FFF3/FFF4) not found. '
         'Verify WiCAN PRO is running v6 firmware with BLE enabled.',

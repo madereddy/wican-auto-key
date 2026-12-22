@@ -75,6 +75,15 @@ class FakeLink implements WicanLink {
     calls.add('battery');
     return volts;
   }
+
+  final Map<String, LinkResponse> pages = {};
+
+  @override
+  Future<LinkResponse> getPage(String path) async {
+    expect(isConnected, isTrue, reason: '$path read without a link');
+    calls.add('get $path');
+    return pages[path] ?? (throw StateError('no answer'));
+  }
 }
 
 class FakeHost implements CommandHost {
@@ -282,6 +291,7 @@ void main() {
       r.link.connectError = StateError('GATT 133');
       final out = await r.runner.run('veh_lock');
       expect(out.status, CommandStatus.error);
+      expect(out.reason, startsWith('Not sent.'));
       expect(out.reason, contains('GATT 133'));
       expect(r.runner.busy, isFalse);
       expect(r.host.busyChanges, [true, false]);
@@ -379,5 +389,24 @@ void main() {
     final read = await r.runner.readBattery();
     expect(read.volts, 12.45);
     expect(r.calls, ['pause telemetry', 'connect', 'battery', 'wait 250 ms', 'disconnect']);
+  });
+
+  group('Ready check pages', () {
+    test('same link lifecycle; a page that fails is left out; nothing else is run', () async {
+      final r = Rig(corolla, {'veh_info': 'info'}, identity: matched(corolla));
+      r.link.pages['/api/can'] = const LinkResponse(200, '{}');
+      final read = await r.runner.readPages(['/api/can', '/api/sleep']);
+      expect(read.outcome.ran, isTrue);
+      expect(read.pages.keys, ['/api/can']);
+      expect(r.calls,
+          ['pause telemetry', 'connect', 'get /api/can', 'get /api/sleep', 'wait 250 ms', 'disconnect']);
+    });
+
+    test('no answer at all is an error, and the link is still released', () async {
+      final r = Rig(corolla, {}, identity: matched(corolla));
+      final read = await r.runner.readPages(['/api/can']);
+      expect(read.outcome.status, CommandStatus.error);
+      expect(r.calls.last, 'disconnect');
+    });
   });
 }

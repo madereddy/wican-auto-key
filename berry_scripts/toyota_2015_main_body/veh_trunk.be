@@ -138,11 +138,15 @@ def is_safe_to_actuate_dual(tx29, rx29)
 end
 # <<< lib:obd_interlock
 
+# Returns true when WiCAN accepted the frame. The reply is read as a raw frame:
+# obd_isotp_rx() drops 0x758 replies, because they lead with the 0x58 address
+# byte and it only knows normal ISO-TP addressing.
 def send_750_and_log(tag, hex8)
-  obd_claim(0x750, 0x758)
-  can_tx(0x750, false, hex8)
-  var rsp = obd_isotp_rx(350)
-  obd_release()
+  if !can_tx(0x750, false, hex8)
+    log('0x750 [' + tag + '] not sent: WiCAN refused the frame')
+    return false
+  end
+  var rsp = can_rx(0x758, 350)
 
   if rsp != nil
     if string.find(rsp, '7F 30') >= 0
@@ -155,7 +159,7 @@ def send_750_and_log(tag, hex8)
   else
     log('0x758 [' + tag + '] RX: none')
   end
-  return rsp
+  return true
 end
 
 if !is_safe_to_actuate()
@@ -163,8 +167,12 @@ if !is_safe_to_actuate()
   return
 end
 
-send_750_and_log('trunk_1', TRUNK_FRAME)
+var sent = send_750_and_log('trunk_1', TRUNK_FRAME)
 sleep_ms(250)
-send_750_and_log('trunk_2', TRUNK_FRAME)
+sent = send_750_and_log('trunk_2', TRUNK_FRAME) || sent
+if !sent
+  log('BLOCKED: nothing sent, WiCAN may not transmit on CAN (set CAN Interface on, Normal, 500 kbit/s)')
+  return
+end
 log('veh_trunk: sent')
 emit('script', 'done', 'value', 'veh_trunk_ok')

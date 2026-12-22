@@ -31,7 +31,7 @@ class FakeCar {
 void main() {
   late BringupSession saved;
 
-  Widget host(BringupPlan plan, FakeCar car, {BringupSession? session}) => MaterialApp(
+  Widget host(BringupPlan plan, FakeCar car, {BringupSession? session, VoidCallback? onReadyCheck}) => MaterialApp(
         home: BringupWizardScreen(
           vehicleName: 'Corolla',
           plan: plan,
@@ -39,6 +39,7 @@ void main() {
           runScript: car.run,
           readBattery: car.battery,
           onSessionChanged: (s) => saved = s,
+          onReadyCheck: onReadyCheck,
         ),
       );
 
@@ -196,6 +197,18 @@ void main() {
     expect(clip, contains('[PASS] Check the WiCAN carries'));
     expect(clip, contains('[SKIP] OBD addressing, car asleep'));
     expect(clip, contains('"wican_auto_key_pack":"honda_2025_cgw"'));
+  });
+
+  testWidgets('the settings step offers the ready check, which decides nothing by itself', (t) async {
+    final plan = bringupPlanFor('toyota_2015_main_body');
+    var opened = 0;
+    await t.pumpWidget(host(plan, FakeCar({}), onReadyCheck: () => opened++));
+    await tapKey(t, 'ready_check');
+    expect(opened, 1);
+    // Back at the top: the step still waits for the user's own answer.
+    await t.drag(find.byType(ListView).first, const Offset(0, 3000));
+    await t.pumpAndSettle();
+    expect(find.text('0 of ${plan.steps.length} steps done'), findsOneWidget);
   });
 
   testWidgets('progress resumes from a saved session', (t) async {

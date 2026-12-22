@@ -5,9 +5,15 @@ var LIGHTS_ON      = '4005301500400000'
 var LIGHTS_OFF     = '4005301500000000'
 var LIGHTS_HOLD_MS = 6000
 
-can_tx(0x750, false, LIGHTS_ON)
+# can_tx() returns false when WiCAN refuses the frame (CAN Interface off,
+# listen-only or on automatic bit rate): then nothing was sent, so say so.
+var sent = can_tx(0x750, false, LIGHTS_ON)
 sleep_ms(200)
-can_tx(0x750, false, LIGHTS_ON)
+sent = can_tx(0x750, false, LIGHTS_ON) || sent
+if !sent
+  log('BLOCKED: nothing sent, WiCAN may not transmit on CAN (set CAN Interface on, Normal, 500 kbit/s)')
+  return
+end
 log('veh_lights: ON')
 
 sleep_ms(LIGHTS_HOLD_MS)

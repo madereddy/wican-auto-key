@@ -80,6 +80,18 @@ void main() {
     expect(find.text('NOT AVAILABLE'), findsNWidgets(2));
   });
 
+  testWidgets('one "not proven" line replaces the chip while every command is unverified', (t) async {
+    await _pump(t);
+    expect(find.text(kAllUnverifiedNote), findsOneWidget);
+    expect(find.text('UNVERIFIED'), findsNothing);
+
+    // One proven command: the rows must tell them apart again.
+    await _pump(t, caps: _caps(status: {'veh_lock': 'verified'}));
+    expect(find.text(kAllUnverifiedNote), findsNothing);
+    expect(find.text('VERIFIED'), findsOneWidget);
+    expect(find.text('UNVERIFIED'), findsNWidgets(6));
+  });
+
   testWidgets('an unknown pack offers no command at all', (t) async {
     await _pump(t, caps: VehicleCapabilities.unknown('mystery'));
     for (final s in kContractScripts) {
@@ -154,7 +166,8 @@ void main() {
           connected: false,
           isSimulating: false,
           busy: false,
-          lastDtcReport: null,
+          healthSummary: null,
+          onOpenHealth: () {},
           onRunHealthScan: () {},
           onToggleSimulation: () {},
         ),

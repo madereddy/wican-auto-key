@@ -8,7 +8,7 @@ Run through this checklist **once in your driveway** before turning on hands-fre
 - [ ] **Change WiCAN PRO BLE Passkey:** Replace factory `123456` with a private 6-digit PIN under **Settings → Bluetooth LE**.
 - [ ] **Change WiCAN PRO AP Password:** Replace factory `@meatpi#` with a strong custom passphrase.
 - [ ] **Verify LE Secure Connections:** Confirm `Bonding = ON` and `SC Only = ON` in WiCAN PRO BLE settings.
-- [ ] **Check Battery Protection:** Confirm **Sleep = OFF** (so BLE stays reachable while parked), **AutoPID Pause Polling** is set around `13.0 V`, and rely on WiCAN's built-in **11.9 V hard shutdown floor**.
+- [ ] **Check Battery Protection:** Confirm **Sleep = ON** with **Sleep voltage ≈ `12.2 V`** and **Sleep after = 30 min**, so BLE stays reachable while parked but a weak battery is protected, and **AutoPID Pause Polling** is set around `13.0 V`. WiCAN also sleeps below **11.9 V** whatever the settings say.
 - [ ] **Mark Security Checklist Complete** in the app's BLE Pairing sheet to clear the default-passkey warning banner.
 
 ---

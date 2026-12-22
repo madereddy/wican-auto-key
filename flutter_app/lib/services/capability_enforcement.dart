@@ -153,8 +153,8 @@ WalkUpGate walkUpGate(
           ? const WalkUpGate(WalkUpDecision.allowed)
           : const WalkUpGate(
               WalkUpDecision.needsDrivewayConfirmation,
-              'Walk-up unlock has not been verified on this car yet. Complete the driveway test '
-              '(SAFETY_AND_CALIBRATION.md), then confirm it here.',
+              'Walk-up unlock has not been verified on this car yet. Do the driveway test in the '
+              'bring-up checklist, then confirm it here.',
             );
     case CapabilityStatus.placeholder:
     case CapabilityStatus.unsupported:

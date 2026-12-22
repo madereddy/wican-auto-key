@@ -66,17 +66,19 @@ class _DriveSettingsSheetBodyState extends State<_DriveSettingsSheetBody> {
           const SizedBox(height: 14),
 
           // Display Units
-          Row(
+          // Side by side when it fits; the buttons move below with large text.
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 10,
             children: [
-              const Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Display Units', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500)),
-                    Text('Temperature, speed & pressure',
-                        style: TextStyle(fontSize: 12, color: Colors.white54)),
-                  ],
-                ),
+              const Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Display Units', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500)),
+                  Text('Speed & temperature', style: TextStyle(fontSize: 12, color: Colors.white54)),
+                ],
               ),
               SegmentedButton<UnitSystem>(
                 segments: const [

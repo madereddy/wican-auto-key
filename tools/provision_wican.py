@@ -97,7 +97,64 @@ def upload_berry_script(client: WicanHttpClient, name: str, source: str) -> tupl
     return False, f"POST {path} -> HTTP {status}: {text[:160]}"
 
 
+def _num(v) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def settings_problems(can: dict | None, sleep: dict | None, ble: dict | None) -> list[str]:
+    """Settings that would make the first car test fail. Reads only; a field the
+    firmware does not report is never judged. None = the page could not be read."""
+    out: list[str] = []
+    if can is None:
+        out.append("could not read the CAN Interface status (GET /api/can)")
+    elif can.get("enabled") is False:
+        out.append("CAN Interface is OFF (factory default): no lock/unlock can be sent. Turn it on: Normal, 500 kbit/s.")
+    else:
+        if can.get("silent") is True:
+            out.append("CAN Interface is listen-only: no lock/unlock can be sent. Set it to Normal.")
+        if can.get("baud_auto") is True:
+            out.append("CAN bit rate is Automatic: WiCAN sends nothing on a parked car's quiet bus. Fix it at 500 kbit/s.")
+        elif _num(can.get("baud_kbps")) not in (None, 500.0):
+            out.append(f"CAN bit rate is {can['baud_kbps']} kbit/s; these cars use 500.")
+        if can.get("state") == "mismatch":
+            out.append("CAN reports traffic it cannot read at this bit rate (state: mismatch).")
+    if sleep is None:
+        out.append("could not read the sleep settings (GET /api/sleep)")
+    elif sleep.get("enabled") is False:
+        out.append("Sleep is OFF: a parked WiCAN would drain the 12 V battery. Turn it on at about 12.2 V.")
+    elif (_num(sleep.get("sleep_v")) or 0) > 12.4:
+        out.append(f"Sleep voltage is {sleep['sleep_v']} V, above a resting battery: WiCAN falls asleep when "
+                   "parked and walk-up unlock stops. Use about 12.2 V.")
+    if ble is None:
+        out.append("could not read the Bluetooth status (GET /api/ble)")
+    else:
+        if ble.get("enabled") is False:
+            out.append("Bluetooth is OFF: the app cannot connect.")
+        if ble.get("passkey_factory") is True:
+            out.append("The Bluetooth passkey is still the factory one: change it before using walk-up unlock.")
+    return out
+
+
+def read_json(client: WicanHttpClient, path: str) -> dict | None:
+    status, text = client.request("GET", path)
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return data if status == 200 and isinstance(data, dict) else None
+
+
 def main() -> int:
+    try:
+        return _main()
+    except (urllib.error.URLError, OSError) as e:
+        print(f"ERROR: lost or could not reach the WiCAN ({getattr(e, 'reason', e)}).\n"
+              "       Join its Wi-Fi (or your home network), check --host, and check it is awake and plugged in.",
+              file=sys.stderr)
+        return 1
+
+
+def _main() -> int:
     parser = argparse.ArgumentParser(description="Provision WiCAN PRO v6 with Berry scripts & backup")
     parser.add_argument("--host", default="http://192.168.0.10", help="WiCAN PRO base URL")
     parser.add_argument("--token", default="", help="WiCAN v6 App Token (Bearer auth)")
@@ -186,6 +243,13 @@ def main() -> int:
             print(f"    Script runtime budget: {scr_json.get('max_runtime_ms')} ms")
         except (json.JSONDecodeError, AttributeError):
             pass
+
+        print("==> Settings check (read-only)...")
+        problems = settings_problems(*(read_json(client, p) for p in ("/api/can", "/api/sleep", "/api/ble")))
+        for p in problems:
+            print(f"WARNING: {p}", file=sys.stderr)
+        if not problems:
+            print("    CAN, sleep and Bluetooth settings look right.")
 
         expected_names = {s.stem for s in scripts}
         missing = [n for n in sorted(expected_names) if n not in scr_body]

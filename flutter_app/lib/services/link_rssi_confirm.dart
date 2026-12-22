@@ -18,6 +18,8 @@
 //
 // Pure Dart (test/link_rssi_confirm_test.dart).
 
+import 'signal_distance.dart';
+
 /// Android reports 127 when RSSI is unavailable; real values are negative.
 bool _plausibleRssi(int v) => v < 0 && v >= -127;
 
@@ -51,9 +53,9 @@ LinkRssiCheck confirmDoorstepOnLink(List<int?> readings, int unlockRssiDbm) {
     return LinkRssiCheck(
       false,
       avg,
-      'Walk-up unlock held: car link reads $avg dBm, not at the door '
-      '($unlockRssiDbm dBm). Tap Unlock if you are at the car.',
+      'Walk-up unlock held: the car is ${approxDistance(avg)} away, not at the door. '
+      'Tap Unlock if you are at the car.',
     );
   }
-  return LinkRssiCheck(true, avg, 'Car link confirms doorstep ($avg dBm)');
+  return LinkRssiCheck(true, avg, 'The car confirms you are at the door');
 }

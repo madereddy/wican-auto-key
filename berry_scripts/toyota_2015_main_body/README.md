@@ -8,9 +8,10 @@ Always bench-verify each frame on your exact vehicle before enabling daily proxi
 
 | Item | Status |
 | :--- | :--- |
-| Berry API names (`can_tx`, `uds`, `obd_claim`, `obd_isotp_rx`, `obd_release`, `emit`, `sleep_ms`, `log`) | **Documented** in the WiCAN PRO Scripts reference (docs.meatpi.com). Provisioning compiles every script on the device (`POST /api/scripts/check`) before upload. |
+| Berry API names (`can_tx`, `can_rx`, `uds`, `emit`, `sleep_ms`, `log`) | **Documented** in the WiCAN PRO Scripts reference (docs.meatpi.com). Provisioning compiles every script on the device (`POST /api/scripts/check`) before upload. |
 | `uds()` reply format | **Documented:** positive answer as spaced hex without header (`41 0C 0B B8`), or `nil` with `uds_nrc` set: `< 0` no answer (ECM asleep), `>= 0` negative response. The interlock treats a negative response as unreadable and **fails closed**. Step 1 still logs the real reply. |
-| `can_tx` needs the CAN interface in **Normal** mode with a proven bit rate | **Documented.** See *Required WiCAN settings* below. |
+| `can_tx` needs the CAN interface in **Normal** mode with a proven bit rate | **Documented.** See *Required WiCAN settings* below. Read in the 6.0.0-beta.19 source: at a fixed bit rate WiCAN may talk after 0.3 s of silence, so a sleeping car is fine; `can_tx` returns `false` when it may not. Every script then logs `BLOCKED: nothing sent …` and the app never shows it as sent. `true` means the frame was queued, not that the car heard it. |
+| Reading the body ECU's `0x758` replies | Uses `can_rx` (raw frames). `obd_isotp_rx` can't see them: they lead with the `0x58` address byte and WiCAN's ISO-TP receiver for scripts only knows normal addressing (beta.19 source). Not yet confirmed on the car. |
 | Lock / unlock frames (`30 11 00 80` / `30 11 00 40`) | Community-known for this platform; confirm on the car. |
 | Driver-door-only unlock frame | **Not captured.** `veh_unlock_safe` unlocks all doors until it is. Find it with `veh_probe_body` (step 8). |
 | Trunk (`30 11 00 00 80`), headlights (`30 15 …`), horn (`30 06 …`) frames | **Unverified guesses.** |
@@ -44,7 +45,7 @@ Do these in order and stop at the first failure. Windows down, key fob in your p
    - Run it three times, engine off, standing at the car: doors locked with the **fob**, then unlocked with the fob, then locked again. The app's **Bring-Up Checklist** runs the three reads and compares them for you.
    - A byte that matches in both locked runs and differs in the unlocked run follows the lock state. Bytes that differ between the two locked runs are counters or sensors and are ignored.
    - Nothing found? Set `START` to the `next START` the log prints (`0x31`, `0x61`, …), re-upload, and do all three runs again.
-   - Unverified on the car: which LIDs exist, and whether `obd_isotp_rx` returns multi-frame replies whole (if not, only the first frame's bytes are compared). Keep a **CAN Monitor** trace of `0x758` running to see full replies. While the trace runs, also watch for a broadcast frame that changes with the locks: a passive frame would be even better than polling.
+   - Unverified on the car: which LIDs exist. A reply longer than one frame shows only its first 3 data bytes (the script declines the rest). Keep a **CAN Monitor** trace of `0x758` running to see full replies. While the trace runs, also watch for a broadcast frame that changes with the locks: a passive frame would be even better than polling.
    - Repeat the three reads once to confirm a candidate, then share the report. The app keeps showing "last command sent" until a confirmed byte is wired in.
 9. **Driveway walk-up.** Do Phase 3 calibration in `SAFETY_AND_CALIBRATION.md`. Then test both phones: walk out of range, wait at least 90 s, and walk back.
 
@@ -52,12 +53,12 @@ Paste the logs from steps 1, 3, 5, 7 and 8a into an issue or a chat with your co
 
 ## Required WiCAN settings
 
-Out of the box several of these are off, and the scripts then silently do nothing:
+Out of the box several of these are off. `python3 tools/provision_wican.py --verify` reads the CAN, sleep and Bluetooth settings and warns about wrong ones:
 
 - **CAN interface: ON, Normal mode, bit rate fixed at 500 kbit/s.** Not Automatic: in Automatic WiCAN sends nothing until it hears traffic, and a parked Corolla's bus is quiet, so `can_tx` never goes out. Listen-only also blocks `can_tx`.
 - **Scripts: enabled.** Default runtime budget 10 s is fine; leave **Exclusive bus** on.
 - **BLE passkey changed from 123456.** With the factory passkey WiCAN keeps BLE off and answers every request 401.
-- **Sleep.** WiCAN's radios are off while it sleeps, so walk-up can't work then. Defaults sleep below 13.1 V after 5 min, i.e. soon after you park. For walk-up, set the sleep voltage near **12.2 V** with a long delay (it still sleeps below 11.9 V for 5 min to protect the battery), or disable sleep only for testing. Measure the awake current draw with the car parked before relying on this daily. Enter the sleep voltage you chose in the app too (tap the 12V card, then *WiCAN sleep voltage*) so its battery countdown matches.
+- **Sleep.** WiCAN's radios are off while it sleeps, so walk-up can't work then. Defaults sleep below 13.1 V after 5 min, i.e. soon after you park. For walk-up, set the sleep voltage near **12.2 V** with the longest delay, 30 min (it still sleeps below 11.9 V for 5 min to protect the battery). Don't accept the voltage Quick Setup proposes: it is above resting, so walk-up would stop soon after parking. MeatPi advises disabling sleep only on a bench supply. Measure the awake current draw with the car parked before relying on this daily. Enter the sleep voltage you chose in the app too (tap the 12V card, then *WiCAN sleep voltage*) so its battery countdown matches.
 - **One phone at a time.** While a phone is connected over BLE, WiCAN suspends its Wi-Fi and is invisible to other phones.
 
 ## Runtime budget

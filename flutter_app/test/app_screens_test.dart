@@ -21,8 +21,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wican_auto_key/models/vehicle_profile.dart';
+import 'package:wican_auto_key/services/activity_log.dart';
 import 'package:wican_auto_key/services/battery_drain_tracker.dart';
+import 'package:wican_auto_key/services/script_run_result.dart';
 import 'package:wican_auto_key/services/storage_service.dart';
+import 'package:wican_auto_key/services/trouble_codes.dart';
 import 'package:wican_auto_key/ui/screens/vehicle_dashboard_screen.dart';
 import 'package:wican_auto_key/ui/theme/app_theme.dart';
 
@@ -80,6 +83,29 @@ Future<void> _seed({required bool paired}) async {
         now: now);
   }
   await storage.saveBatteryLog(cars[0].id, log);
+  // An evening walk-up that worked, and one that was refused.
+  var activity = const ActivityLog();
+  for (final e in [
+    ActivityEntry(at: now.subtract(const Duration(days: 1, hours: 2)), kind: ActivityKind.info, title: 'Walk-up ready', detail: 'You have been away long enough. It will unlock when you are at the door.'),
+    activityNotSent(script: 'veh_unlock_safe', why: 'The engine was running (14.1 V).', origin: ActivityOrigin.walkUp, at: now.subtract(const Duration(days: 1)))!,
+    activityForRun(script: 'veh_unlock_safe', run: const ScriptRunResult(ScriptRunKind.done, statusCode: 200), origin: ActivityOrigin.walkUp, at: now.subtract(const Duration(minutes: 9)))!,
+    activityForRun(script: 'veh_lock', run: const ScriptRunResult(ScriptRunKind.done, statusCode: 200), origin: ActivityOrigin.button, at: now.subtract(const Duration(minutes: 8)))!,
+  ]) {
+    activity = activity.add(e, now: now);
+  }
+  await storage.saveActivity(cars[0].id, activity);
+  await storage.saveHealthScans(
+    cars[0].id,
+    const HealthScanLog()
+        .add(HealthScan(
+            at: now.subtract(const Duration(days: 9)),
+            stored: const ModeRead(CodeRead.ok, ['P0456']),
+            pending: const ModeRead(CodeRead.ok)))
+        .add(HealthScan(
+            at: now.subtract(const Duration(hours: 3)),
+            stored: const ModeRead(CodeRead.ok, ['P0420']),
+            pending: const ModeRead(CodeRead.ok, ['P0302']))),
+  );
 }
 
 class _Screens {
@@ -122,6 +148,11 @@ class _Screens {
 
   /// Taps [finder] on the home screen, saves [name], then goes back.
   Future<void> open(Finder finder, String name, {bool popBack = true}) async {
+    // The home list builds its rows as they scroll into view.
+    for (var i = 0; i < 12 && finder.evaluate().isEmpty; i++) {
+      await t.drag(find.byType(ListView).first, const Offset(0, -250));
+      await t.pump(const Duration(milliseconds: 100));
+    }
     expect(finder, findsWidgets, reason: 'nothing to tap for $name');
     await t.ensureVisible(finder.first);
     await t.pump(const Duration(milliseconds: 300));
@@ -133,8 +164,10 @@ class _Screens {
   }
 }
 
-Future<_Screens> _pumpDashboard(WidgetTester t, {required bool paired, required Size size}) async {
+Future<_Screens> _pumpDashboard(WidgetTester t, {required bool paired, required Size size, double textScale = 1}) async {
   _mockPlugins();
+  t.platformDispatcher.textScaleFactorTestValue = textScale;
+  addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
   await t.runAsync(() => _seed(paired: paired));
   t.view.physicalSize = size * 2;
   t.view.devicePixelRatio = 2;
@@ -148,7 +181,7 @@ Future<_Screens> _pumpDashboard(WidgetTester t, {required bool paired, required 
       home: const VehicleDashboardScreen(),
     ),
   ));
-  final s = _Screens(t, '${paired ? 'paired' : 'unpaired'}_${size.width.round()}_');
+  final s = _Screens(t, '${paired ? 'paired' : 'unpaired'}_${size.width.round()}_${textScale == 1 ? '' : 'big_'}');
   await s.settle();
   return s;
 }
@@ -165,9 +198,13 @@ void main() {
     await s.open(find.text('Settings'), 'settings');
     await s.open(find.text('Customize'), 'quick_controls');
     await s.open(find.byTooltip('BLE Frame Diagnostics'), 'diagnostics');
-    await s.open(find.text('Sensors & Health'), 'sensors');
+    await s.open(find.text('Sensors'), 'sensors');
     await s.open(find.text('Drive Cockpit'), 'drive');
-    expect(s.shots, hasLength(8));
+    await s.open(find.text('Activity'), 'activity_empty');
+    await s.open(find.text('Check Engine'), 'check_engine_empty');
+    await s.open(find.text('Is my WiCAN ready?'), 'ready_check');
+    await s.open(find.text('Practice Mode'), 'practice');
+    expect(s.shots, hasLength(12));
   });
 
   testWidgets('phone, paired with history: status cards, switcher, wizard', (t) async {
@@ -179,6 +216,35 @@ void main() {
     await s.open(find.text('12V BATTERY'), 'battery');
     await s.open(find.text('Daily Driver'), 'switcher');
     await s.open(find.text('Bring-Up Checklist'), 'bringup');
+    await s.open(find.text('Activity'), 'activity');
+    await s.open(find.text('Check Engine'), 'check_engine');
+    await s.open(find.text('Is my WiCAN ready?'), 'ready_check');
+    await s.open(find.text('Walk-Up Unlock'), 'walkup');
+  });
+
+  // A small phone with Android's font size turned up: nothing may overflow.
+  testWidgets('small phone, large text, unpaired', (t) async {
+    final s = await _pumpDashboard(t, paired: false, size: const Size(360, 640), textScale: 1.5);
+    await s.shot('home');
+    await s.open(find.text('Controls'), 'controls');
+    await s.open(find.text('Walk-Up Unlock'), 'walkup');
+    await s.open(find.text('Settings'), 'settings');
+    await s.open(find.text('Customize'), 'quick_controls');
+    await s.open(find.byTooltip('BLE Frame Diagnostics'), 'diagnostics');
+    await s.open(find.text('Sensors'), 'sensors');
+    await s.open(find.text('Drive Cockpit'), 'drive');
+    await s.open(find.text('Practice Mode'), 'practice');
+  });
+
+  testWidgets('small phone, large text, paired', (t) async {
+    final s = await _pumpDashboard(t, paired: true, size: const Size(360, 640), textScale: 1.5);
+    await s.shot('home');
+    await s.open(find.text('12V BATTERY'), 'battery');
+    await s.open(find.text('Daily Driver'), 'switcher');
+    await s.open(find.text('Bring-Up Checklist'), 'bringup');
+    await s.open(find.text('Activity'), 'activity');
+    await s.open(find.text('Check Engine'), 'check_engine');
+    await s.open(find.text('Is my WiCAN ready?'), 'ready_check');
   });
 
   testWidgets('tablet, landscape split layout', (t) async {

@@ -296,7 +296,7 @@ class DriveCockpitTab extends StatelessWidget {
         const SizedBox(width: 10),
         Expanded(
           child: ThermalHeroCard(
-            title: 'Trans / CVT',
+            title: 'Trans',
             icon: Icons.settings_outlined,
             reading: cvtReading,
             severity: TelemetrySnapshot.cvtSeverity(

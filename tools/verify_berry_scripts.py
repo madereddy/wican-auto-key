@@ -133,7 +133,9 @@ UDS_TIMEOUT_MS = 1000
 
 _WAIT_PATTERNS = [
     (re.compile(r"\bsleep_ms\(\s*([A-Za-z0-9_]+)\s*\)"), None),
-    (re.compile(r"\b(?:obd_isotp_rx|can_rx|obd_rx)\(\s*([A-Za-z0-9_]+)\s*\)"), None),
+    (re.compile(r"\b(?:obd_isotp_rx|obd_rx)\(\s*([A-Za-z0-9_]+)\s*\)"), None),
+    # can_rx(id, timeout_ms[, ext])
+    (re.compile(r"\bcan_rx\(\s*[^,()]+,\s*([A-Za-z0-9_]+)\s*[,)]"), None),
     # uds() and uds_ext() (29-bit ids, e.g. Honda 0x18DAxxF1) share the same timeout.
     (re.compile(r"\buds(?:_ext)?\("), UDS_TIMEOUT_MS),
 ]

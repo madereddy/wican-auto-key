@@ -254,6 +254,12 @@ class StatusCard extends StatelessWidget {
     this.onTap,
   });
 
+  /// Height of the rail that holds the cards: grows with the font size.
+  static double railHeight(BuildContext context) {
+    final scale = MediaQuery.textScalerOf(context).scale(20) / 20;
+    return 60 + 52 * (scale < 1 ? 1 : scale);
+  }
+
   @override
   Widget build(BuildContext context) {
     final tint = accent;
@@ -388,7 +394,7 @@ class StatusToastPill extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               decoration: BoxDecoration(
                 color: const Color(0xE61A1B1F),
-                borderRadius: BorderRadius.circular(AppRadii.pill),
+                borderRadius: BorderRadius.circular(18),
                 border: Border.all(
                   color: (ok ? Colors.white : AppColors.danger).withValues(alpha: 0.16),
                 ),
@@ -408,7 +414,7 @@ class StatusToastPill extends StatelessWidget {
                   Flexible(
                     child: Text(
                       message!,
-                      maxLines: 1,
+                      maxLines: 4,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
                     ),
@@ -462,7 +468,8 @@ class MenuGroup extends StatelessWidget {
                 borderRadius: BorderRadius.circular(AppRadii.card),
                 border: Border.all(color: AppColors.hairline),
               ),
-              child: Column(children: rows),
+              // Rows paint their ink here, above the card's own colour.
+              child: Material(type: MaterialType.transparency, child: Column(children: rows)),
             ),
           ),
         ],

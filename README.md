@@ -21,6 +21,11 @@ Includes starter vehicle templates for both **2015-era** and **2025-era** vehicl
 - **Android Quick Settings tiles:** add *Lock car*, *Unlock car* and *Car panic* to the quick settings panel (edit the panel, drag them in). They work while the walk-up guard is on and pick the car the same way as the notification buttons. *Unlock car* asks you to unlock the phone first, and *Car panic* needs a second tap.
 - **Encrypted Bonded BLE (`LE Secure Connections`):** Uses WiCAN PRO's `sc_only` bonding and disconnects ~250 ms after each command to return the radio to Wi-Fi/advertising.
 
+- **Activity:** every lock, unlock and walk-up with its time, and the reason when one did not happen ("The engine was running", "You only got to about 6 ft").
+- **Is my WiCAN ready?** One tap reads the CAN, sleep, Bluetooth and script settings and says what to change.
+- **Practice Mode:** a pretend Corolla to lock, unlock and walk up to, before the WiCAN arrives. Nothing is sent to a real car.
+- **Check Engine:** trouble codes in plain words, with the scan date and earlier codes.
+
 ### 2. Live Driving Cockpit & OBD-II Sensors
 - **Tesla-Authentic Single-Scroll Home Screen:** No bottom tab bar—swipe horizontally across vehicles, long-press the 3–5 icon monochrome Quick Controls bar to customize, and open full-screen **Drive Cockpit** or **Sensors & Health** views.
 - **Sweeping Digital Tachometer + Speedometer Cluster:** Animated RPM arc with redline zone, tabular MPH / km/h readout, Engine Load & Throttle bars, and automatic **2-column Landscape Dash Mode** (`>= 680 px`) with screen keep-awake (`wakelock_plus`).
@@ -68,7 +73,9 @@ Android installs a new APK over the old one (keeping paired cars, calibration an
 
 **Version code:** `android/app/build.gradle.kts` uses the git commit count of the checkout, so every newer build from `main` gets a higher number whether it is built on a laptop or by CI. Build the APKs you install from `main` (a long-lived branch can count more commits than a later `main`). An explicit higher `flutter build apk --build-number=N` still wins. Change `version:` in `pubspec.yaml` only to rename the release (`versionName`).
 
-**Signing key (do this once, before the first install on a phone):**
+**Signing key (do this once, before the first install on a phone):** run `python3 tools/setup_signing.py` on your own computer. It creates the key, writes `key.properties` and saves the GitHub secrets (needs Java or Android Studio, and `gh auth login` once). It never replaces an existing key. Back up the two files it names.
+
+Or by hand:
 
 ```bash
 keytool -genkey -v -keystore ~/wican-upload-keystore.jks -keyalg RSA -keysize 2048 -validity 10000 -alias wican

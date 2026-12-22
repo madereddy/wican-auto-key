@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
 import '../../models/vehicle_profile.dart';
+import '../../protocol/wican_connect_error.dart';
+import '../../services/signal_distance.dart';
 import '../widgets/sheet_chrome.dart';
 
 Future<void> showBluetoothPairingSheet({
@@ -72,7 +74,7 @@ class _BluetoothPairingSheetBodyState extends State<_BluetoothPairingSheetBody> 
   @override
   Widget build(BuildContext context) {
     return SafeArea(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -137,6 +139,14 @@ class _BluetoothPairingSheetBodyState extends State<_BluetoothPairingSheetBody> 
                   ),
                 ),
               ),
+            if (widget.vehicle.bleDeviceId == null)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: Text(
+                  'New phone? $kOpenPairingHint',
+                  style: TextStyle(fontSize: 12, color: Colors.white70),
+                ),
+              ),
             if (Platform.isIOS)
               const Padding(
                 padding: EdgeInsets.only(bottom: 8),
@@ -180,7 +190,7 @@ class _BluetoothPairingSheetBodyState extends State<_BluetoothPairingSheetBody> 
                         contentPadding: EdgeInsets.zero,
                         leading: const Icon(Icons.bluetooth, color: Color(0xFF38BDF8)),
                         title: Text(name),
-                        subtitle: Text('${r.device.remoteId.str} • ${r.rssi} dBm'),
+                        subtitle: Text('${approxDistance(r.rssi)} · ${r.device.remoteId.str}'),
                         trailing: FilledButton(
                           onPressed: widget.busy
                               ? null

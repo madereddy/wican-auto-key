@@ -59,4 +59,4 @@ Many 2020+ cars put a **secure gateway** between the OBD-II port and the body ne
 3. **Scripts:** Under **Scripts → Settings**, turn **Enabled = ON**.
 4. **Bluetooth LE:** Turn **Enabled = ON**, **Bonding = ON**, **SC Only = ON**, and replace the factory passkey (`123456`) with a private 6-digit PIN.
 5. **Wi-Fi AP:** Replace the factory password (`@meatpi#`). Disconnect clients from WiCAN's Wi-Fi AP so BLE can advertise.
-6. **Power Saving:** Disable Sleep so BLE remains reachable while parked; pause AutoPID polling below `13.0 V` so vehicle ECUs sleep cleanly. WiCAN's built-in `11.9 V` cutoff protects the 12V battery automatically.
+6. **Power Saving:** Keep Sleep on with the sleep voltage near `12.2 V` and *Sleep after* at 30 min, so BLE remains reachable while parked; pause AutoPID polling below `13.0 V` so vehicle ECUs sleep cleanly. WiCAN also sleeps below `11.9 V` whatever the settings say.

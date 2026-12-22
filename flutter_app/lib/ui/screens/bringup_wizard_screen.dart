@@ -36,6 +36,9 @@ class BringupWizardScreen extends StatefulWidget {
   final BringupScriptRunner runScript;
   final BringupBatteryReader readBattery;
   final ValueChanged<BringupSession> onSessionChanged;
+
+  /// Opens "Is my WiCAN ready?", offered on the WiCAN settings step.
+  final VoidCallback? onReadyCheck;
   final String? appVersion;
 
   const BringupWizardScreen({
@@ -46,6 +49,7 @@ class BringupWizardScreen extends StatefulWidget {
     required this.runScript,
     required this.readBattery,
     required this.onSessionChanged,
+    this.onReadyCheck,
     this.appVersion,
   });
 
@@ -301,6 +305,15 @@ class _BringupWizardScreenState extends State<BringupWizardScreen> {
                     Padding(
                       padding: const EdgeInsets.only(bottom: 4),
                       child: Text('• $line', style: const TextStyle(fontSize: 13)),
+                    ),
+                  if (step.id == 'settings' && widget.onReadyCheck != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: OutlinedButton(
+                        key: const ValueKey('ready_check'),
+                        onPressed: _running == null ? widget.onReadyCheck : null,
+                        child: const Text('Is my WiCAN ready?'),
+                      ),
                     ),
                   if (step.computerNote != null) ...[
                     const SizedBox(height: 6),

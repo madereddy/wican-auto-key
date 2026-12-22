@@ -31,7 +31,7 @@ def lid_replies(state: str, counter: int) -> dict:
     follows the locks, LID 0A carries a counter (noise), LID 10 never changes,
     LID 11 is refused; every other LID stays silent."""
     lock = "80" if state == "locked" else "00"
-    return {"isotp_by_tx": {
+    return {"rx_by_tx": {
         "4002210500000000": f"58 05 61 05 {lock} 12 00",
         "4002210A00000000": f"58 04 61 0A {counter:02X} 00",
         "4002211000000000": "58 04 61 10 AA 55",

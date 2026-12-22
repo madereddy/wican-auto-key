@@ -20,13 +20,24 @@ chmod +x tools/init_repo.sh
 ---
 
 ## Step 2: WiCAN PRO v6 Firmware & Security Lockdown (5 min)
-1. Power the WiCAN PRO (OBD-II port or USB-C) and connect to its Wi-Fi AP (`http://192.168.0.10`).
-2. Confirm firmware is **`6.0.0-beta.19` or newer** (`meatpiHQ/wican-fw`). Note: upgrading from `v4.x` resets config due to the new partition layout.
-3. **Lock down factory defaults immediately:**
-   - **Settings → WiFi:** Replace `@meatpi#` with a strong custom AP password (keep **AP + Station** if using Home Assistant on home Wi-Fi).
-   - **Settings → Bluetooth LE:** Turn **Enabled = ON**, **Bonding = ON**, **SC Only = ON**, and replace factory passkey `123456` with a private 6-digit PIN.
+Based on MeatPi's own pages: [Security update](https://docs.meatpi.com/wican-pro/getting-started/security-update/), [Bluetooth LE](https://docs.meatpi.com/wican-pro/connectivity/bluetooth/), [Sleep and wake](https://docs.meatpi.com/wican-pro/power/sleep-and-wake/).
+
+1. Power the WiCAN PRO (OBD-II port or USB-C) and look at its LED:
+   - **Red, green, blue in turn** = waiting for first setup (new, factory reset, or updated from `v4.x`, which does not keep its settings). **No Wi-Fi network shows up yet; that is normal.**
+     1. Hold the button for **5 seconds** until the LED turns sky blue, then let go.
+     2. Join `WiCAN_…` with the password `@meatpi#` and open `http://192.168.0.10`. During setup it takes one device at a time and needs WPA3.
+     3. Choose a new **Wi-Fi password** and an **admin password**, write both down, press **Continue**.
+     4. Press the button **once, briefly** to store them (LED green, then it restarts). Setup closes after 10 minutes and stores nothing if you miss this.
+     5. Join its Wi-Fi again with the new password and log in with the admin password.
+   - **Steady cyan** = it already has its own Wi-Fi password and is on your network. Set the admin password if the page asks.
+   - **No red/green/blue and no admin password?** It is probably on firmware older than `beta.19`: do step 2 first, then this step.
+2. Confirm firmware is **`6.0.0-beta.19` or newer** (**System → Firmware update**; releases at `meatpiHQ/wican-fw`). After an update, look at the LED again.
+3. **Settings:**
+   - **Settings → WiFi:** Check `@meatpi#` is gone (keep **AP + Station** if using Home Assistant on home Wi-Fi).
+   - **Settings → Bluetooth LE:** Turn **Enabled = ON**, **Bonding = ON**, **SC Only = ON**, and replace factory passkey `123456` with a private 6-digit PIN (WiCAN keeps Bluetooth off until you do). Write it down: the page does not show it again.
    - **Settings → Web server → App tokens:** Generate an App Token (required on `6.0.0-beta.19+`).
-   - **Power Saving:** Turn **Sleep = OFF** (relies on WiCAN's `11.9 V` hard floor); under **Automate → Settings**, pause AutoPID polling below `13.0 V` so vehicle modules sleep cleanly.
+   - **Power Saving:** Keep **Sleep = ON**, set **Sleep voltage ≈ `12.2 V`** and **Sleep after = 30 min** (the maximum). Don't keep the default `13.1 V`, or the voltage Quick Setup proposes: both are above a resting battery, so the WiCAN would sleep soon after you park and walk-up would stop. MeatPi advises turning sleep off only on a bench supply. Enter the same voltage in the app (12V card → *WiCAN sleep voltage*).
+   - **Automate → Settings:** Pause AutoPID polling below `13.0 V` so vehicle modules sleep cleanly.
    - **Scripts → Settings:** Turn **Enabled = ON**; CAN interface set to **Normal mode, 500 kbps**.
 
 ---
@@ -51,11 +62,12 @@ With the vehicle parked, parking brake set, and driver's window rolled down:
 > **Easiest:** open **Home → Setup → Bring-Up Checklist** in the app. It runs these checks (and the pack README's probes) in order, reads each result, locks anything that can move the car once a safety check fails, and gives you one report to paste into an issue or chat. 2023–2025 Honda/Pilot owners: the checklist is read-only and ends with the i-HDS capture (`python3 tools/parse_hds_log.py capture.log`).
 
 1. **Disconnect your laptop from WiCAN's Wi-Fi AP** so BLE starts advertising (`FFF0`).
-2. Add your vehicle from **Vehicles → Add from Vehicle Presets** (or custom), pair using your private 6-digit BLE PIN, and check off the security checklist.
-3. Verify **Lock**, **Unlock**, **Lights**, and **Hold Trunk** (confirm `veh_trunk` blocks while idling in Park).
-4. **OEM Armed-Alarm Check:** Lock with the factory key fob, wait 60 s until the security LED blinks slowly, run `veh_unlock_safe`, and open the driver's door from outside—confirm the factory alarm stays silent.
-5. Run **Sensors & Health → Scan DTCs** (`veh_health_check`) and confirm zero new fault codes.
-6. *(Optional — Driver-Door-Only Unlock):* Capture **Main Body → Active Test → Driver Door Unlock** via Techstream J2534 and decode with:
+2. **Open pairing:** press the WiCAN's button briefly (LED breathes blue). A new phone can pair for **5 minutes**, and pairing closes after each phone, so press it again for the second one. After three failed tries in a row WiCAN makes you wait; unplugging it ends the wait.
+3. Add your vehicle from **Vehicles → Add from Vehicle Presets** (or custom), pair using your private 6-digit BLE PIN, and check off the security checklist.
+4. Verify **Lock**, **Unlock**, **Lights**, and **Hold Trunk** (confirm `veh_trunk` blocks while idling in Park).
+5. **OEM Armed-Alarm Check:** Lock with the factory key fob, wait 60 s until the security LED blinks slowly, run `veh_unlock_safe`, and open the driver's door from outside—confirm the factory alarm stays silent.
+6. Run **Sensors & Health → Scan DTCs** (`veh_health_check`) and confirm zero new fault codes.
+7. *(Optional — Driver-Door-Only Unlock):* Capture **Main Body → Active Test → Driver Door Unlock** via Techstream J2534 and decode with:
    ```bash
    python3 tools/parse_techstream_log.py capture.log
    ```
@@ -70,7 +82,7 @@ With the vehicle parked, parking brake set, and driver's window rolled down:
 ---
 
 ## Step 6: Purse / Pocket RSSI Calibration (5 min)
-1. Pair each driver's phone (WiCAN supports up to **3 bonded phones**) and tap **Disable Android Battery Optimization** inside **Walk-Up Unlock**.
+1. Pair each driver's phone (WiCAN remembers up to **3 phones**; open pairing again for each one) and tap **Disable Android Battery Optimization** inside **Walk-Up Unlock**.
 2. Stand right at the driver's door handle with the phone inside a purse or pocket → **Walk-Up Unlock → Measure Live → Set Here** (typically `-58` to `-66 dBm`).
 3. Lock the car, walk out of BLE range for **2 minutes** (> 90 s away-cooldown), then walk back to the door handle without touching the screen to confirm smooth automatic unlock.
 
