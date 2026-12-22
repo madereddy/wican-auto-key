@@ -91,6 +91,9 @@ jobs:
     if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     needs: flutter-tests
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      signed: ${{ steps.signing.outputs.signed }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -109,7 +112,18 @@ jobs:
       - name: Install dependencies
         working-directory: flutter_app
         run: flutter pub get
+      - name: Work out the version name
+        # 0.5.0-alpha.78: the version in pubspec.yaml plus the version code that
+        # build.gradle.kts gives this checkout.
+        id: version
+        run: |
+          PUBSPEC=$(sed -nE 's/^version:[[:space:]]*([^[:space:]]+).*/\1/p' flutter_app/pubspec.yaml)
+          CODE=$(git rev-list --count HEAD)
+          PINNED=${PUBSPEC#*+}
+          if [ "$PINNED" != "$PUBSPEC" ] && [ "$PINNED" -gt "$CODE" ]; then CODE=$PINNED; fi
+          echo "version=${PUBSPEC%%+*}-alpha.$CODE" >> "$GITHUB_OUTPUT"
       - name: Load the release signing key
+        id: signing
         # Repository secrets (see README "Updating the app"). Without them the
         # APK is signed with this runner's throwaway debug key and will NOT
         # install over the app already on a phone.
@@ -122,13 +136,14 @@ jobs:
           fi
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/upload-keystore.jks"
           echo "WICAN_UPLOAD_KEYSTORE=$RUNNER_TEMP/upload-keystore.jks" >> "$GITHUB_ENV"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
       - name: Build release APK
         working-directory: flutter_app
         env:
           WICAN_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.WICAN_UPLOAD_KEYSTORE_PASSWORD }}
           WICAN_UPLOAD_KEY_ALIAS: ${{ secrets.WICAN_UPLOAD_KEY_ALIAS }}
           WICAN_UPLOAD_KEY_PASSWORD: ${{ secrets.WICAN_UPLOAD_KEY_PASSWORD }}
-        run: flutter build apk --release
+        run: flutter build apk --release --build-name="${{ steps.version.outputs.version }}"
       - name: Show the APK version code and signing certificate
         working-directory: flutter_app
         run: |
@@ -143,3 +158,33 @@ jobs:
           name: wican-auto-key-android-apk
           path: flutter_app/build/app/outputs/flutter-apk/app-release.apk
           retention-days: 30
+
+  publish-alpha:
+    name: Publish Alpha Release
+    # Every merge to main becomes a pre-release with the APK attached. Only when
+    # every check passed and the APK has the real signing key: a debug-signed
+    # APK could not update an installed copy.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build-android-apk.outputs.signed == 'true'
+    needs: [berry-and-tools, build-android-apk]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.build-android-apk.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: wican-auto-key-android-apk
+      - name: Create the release
+        run: |
+          APK="wican-auto-key-$VERSION.apk"
+          mv app-release.apk "$APK"
+          cat > notes.md <<'NOTES'
+          **Alpha test build.** Not yet proven on a real car: do the driveway test in `SAFETY_AND_CALIBRATION.md` before trusting walk-up unlock.
+
+          Download the `.apk` below on the phone and open it. It installs over an earlier release and keeps your cars and settings. If Android refuses, do not uninstall before saving a backup (Setup → Backup & Restore).
+          NOTES
+          gh release create "v$VERSION" "$APK" --target "$GITHUB_SHA" --prerelease \
+            --title "WiCAN Auto-Key $VERSION" --notes-file notes.md --generate-notes
