@@ -73,9 +73,11 @@ All vehicle-specific CAN/UDS logic lives on the WiCAN PRO. Every platform templa
 
 ## Updating the app
 
+**Download:** every merge to `main` that passes CI is published under [Releases](https://github.com/madereddy/wican-auto-key/releases) as an alpha pre-release such as `v0.5.0-alpha.78`, with the APK attached. The last number is the Android version code, so a higher number is always newer.
+
 Android installs a new APK over the old one (keeping paired cars, calibration and the battery log) only when **both APKs are signed with the same key** and the new **version code is not lower**. Otherwise it says *App not installed* and the only way forward is to uninstall, which wipes the app's data.
 
-**Version code:** `android/app/build.gradle.kts` uses the git commit count of the checkout, so every newer build from `main` gets a higher number whether it is built on a laptop or by CI. Build the APKs you install from `main` (a long-lived branch can count more commits than a later `main`). An explicit higher `flutter build apk --build-number=N` still wins. Change `version:` in `pubspec.yaml` only to rename the release (`versionName`).
+**Version code:** `android/app/build.gradle.kts` uses the git commit count of the checkout, so every newer build from `main` gets a higher number whether it is built on a laptop or by CI. Build the APKs you install from `main` (a long-lived branch can count more commits than a later `main`). An explicit higher `flutter build apk --build-number=N` still wins. Change `version:` in `pubspec.yaml` to start a new version; CI adds `-alpha.<version code>` to it for the `versionName`.
 
 **Signing key (do this once, before the first install on a phone):** run `python3 tools/setup_signing.py` on your own computer. It creates the key, writes `key.properties` and saves the GitHub secrets (needs Java or Android Studio, and `gh auth login` once). It never replaces an existing key. Back up the two files it names.
 
@@ -96,7 +98,7 @@ keyPassword=...
 
 A relative `storeFile` is relative to `flutter_app/android/`. **Back the keystore and its passwords up** (password manager): without them no later APK can update the installed app. Without a key, `flutter build apk --release` still works but signs with that computer's debug key and prints a warning; such an APK only updates a copy built on the same computer. If the copy already on the phone was built on your computer, point `key.properties` at that computer's `~/.android/debug.keystore` (`storePassword=android`, `keyAlias=androiddebugkey`, `keyPassword=android`) to keep updating it without uninstalling, and back that file up.
 
-**CI-built APKs:** add repository secrets `WICAN_UPLOAD_KEYSTORE_BASE64` (`base64 -w0 wican-upload-keystore.jks`), `WICAN_UPLOAD_KEYSTORE_PASSWORD`, `WICAN_UPLOAD_KEY_ALIAS` and `WICAN_UPLOAD_KEY_PASSWORD`. Without them the CI job warns *Debug-signed APK*: each run gets a new throwaway key, so its APK cannot update anything. The job log prints the APK's version code and certificate SHA-256; it must match the one before.
+**CI-built APKs:** add repository secrets `WICAN_UPLOAD_KEYSTORE_BASE64` (`base64 -w0 wican-upload-keystore.jks`), `WICAN_UPLOAD_KEYSTORE_PASSWORD`, `WICAN_UPLOAD_KEY_ALIAS` and `WICAN_UPLOAD_KEY_PASSWORD`. Without them the CI job warns *Debug-signed APK*: each run gets a new throwaway key, so its APK cannot update anything and no release is published. The job log prints the APK's version code and certificate SHA-256; it must match the one before.
 
 **Moving an installed copy to the release key (one time):** **Setup → Backup & Restore → Save a backup** (to somewhere other than the phone), uninstall, install the release-signed APK, **Restore from a file**, then pair each WiCAN again, repeat the driveway test from [`SAFETY_AND_CALIBRATION.md`](SAFETY_AND_CALIBRATION.md) and turn walk-up back on (a restore always leaves it off).
 
