@@ -43,7 +43,9 @@ class HeldLinkTracker {
     final now = _clock();
     _heldSince.removeWhere((id, _) => !connectedIds.contains(id));
     for (final id in connectedIds) {
-      _heldSince.putIfAbsent(id, () => now);
+      final since = _heldSince[id];
+      // Later than now: the phone's clock was set back.
+      if (since == null || since.isAfter(now)) _heldSince[id] = now;
     }
     return (
       linkOpen: connectedIds.isNotEmpty,

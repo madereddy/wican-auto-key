@@ -263,7 +263,9 @@ class ProximityBleTaskHandler extends TaskHandler {
               rssi: r.rssi,
               timestamp: r.timeStamp,
             ),
-        ]));
+        ]),
+        // Android ended the scan; the guard sees that on its next tick.
+        onError: (Object _) {});
   }
 
   @override
@@ -297,10 +299,11 @@ class _PluginRadio implements GuardRadio {
   bool get isScanning => FlutterBluePlus.isScanningNow;
 
   @override
-  Future<void> startScan({required bool fast, String? onlyAddress}) => FlutterBluePlus.startScan(
+  Future<void> startScan({required bool fast, String? onlyAddress}) async => FlutterBluePlus.startScan(
         withServices: [if (onlyAddress == null) WicanBleUuids.service],
         withRemoteIds: [?onlyAddress],
         continuousUpdates: true,
+        androidCheckLocationServices: await WicanScanRules.needsLocationOn(),
         androidScanMode: fast ? AndroidScanMode.lowLatency : AndroidScanMode.balanced,
       );
 

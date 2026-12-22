@@ -839,7 +839,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
           final wasPolling = await _telemetry.pause();
           // Anything still running is a read of this screen (every script goes
           // through the runner, one at a time).
-          await _client.abortRequest();
+          await _client.freeLink();
           return wasPolling;
         },
         resumeTelemetryFn: _syncTelemetryAndWakelock,

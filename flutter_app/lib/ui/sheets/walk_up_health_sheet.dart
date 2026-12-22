@@ -13,7 +13,7 @@ import '../widgets/sheet_chrome.dart';
 import 'activity_sheet.dart' show clockTime, dayLabel;
 
 /// Android settings that can quietly stop the guard.
-enum PhoneSetting { batteryOptimization, nearbyDevices, notifications }
+enum PhoneSetting { batteryOptimization, nearbyDevices, notifications, location }
 
 typedef StandInCandidate = ({String address, String name, int rssi});
 
@@ -235,10 +235,13 @@ class _HealthBodyState extends State<_HealthBody> {
                     PhoneSetting.nearbyDevices =>
                       e.value ? 'Nearby devices allowed' : 'Nearby devices not allowed',
                     PhoneSetting.notifications => e.value ? 'Notifications allowed' : 'Notifications not allowed',
+                    PhoneSetting.location => e.value
+                        ? 'Location is on'
+                        : 'Location is off. This Android version finds no cars without it: turn it on in Quick Settings.',
                   }),
                 ),
               ),
-              if (!e.value)
+              if (!e.value && e.key != PhoneSetting.location)
                 TextButton(onPressed: () => _do(() => widget.source.fix(e.key)), child: const Text('Fix')),
             ],
           ),

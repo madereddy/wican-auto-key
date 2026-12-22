@@ -337,7 +337,19 @@ class WicanBleHttpClient implements TelemetryReader {
     return _httpOutChar != null && _httpInChar != null;
   }
 
-  Future<void> disconnect() async {
+  /// Lets go of the current request within about [wait]: cancels it, or drops
+  /// a link so stalled that not even that gets through.
+  Future<void> freeLink({Duration wait = const Duration(seconds: 1)}) async {
+    try {
+      await abortRequest().timeout(wait);
+    } on TimeoutException {
+      _log('The link is stalled: dropping it.');
+      await disconnect(queue: false).timeout(wait, onTimeout: () {});
+    }
+  }
+
+  /// [queue] false: do not wait for a Bluetooth operation still under way.
+  Future<void> disconnect({bool queue = true}) async {
     _failPending(StateError('Disconnected by client'));
     await _rxSub?.cancel();
     await _connSub?.cancel();
@@ -345,7 +357,7 @@ class WicanBleHttpClient implements TelemetryReader {
     _cleanupRefs();
     if (dev != null) {
       try {
-        await dev.disconnect();
+        await dev.disconnect(queue: queue);
       } catch (_) {}
     }
   }
@@ -383,6 +395,7 @@ class WicanBleHttpClient implements TelemetryReader {
     _nextSeq = (_nextSeq % 65535) + 1;
 
     _resetResponseState(seq);
+    final answer = _pendingCompleter!.future;
 
     // True once the last frame of the request was written: from then on the
     // WiCAN may have acted, whatever happens to the answer.
@@ -423,7 +436,7 @@ class WicanBleHttpClient implements TelemetryReader {
       }
 
       sent = true;
-      return await _pendingCompleter!.future.timeout(
+      return await answer.timeout(
         timeout,
         onTimeout: () async {
           await _sendAbort(seq);
@@ -432,16 +445,19 @@ class WicanBleHttpClient implements TelemetryReader {
       );
     } catch (e) {
       // Still holding the link: no other request can mix with this frame.
-      if (e is _RequestCancelled) await _sendAbort(seq);
+      if (e is _RequestCancelled && identical(_requestDone, done)) await _sendAbort(seq);
       if (sent && e is! WicanAnswerLostException) throw WicanAnswerLostException('$method $path', e);
       rethrow;
     } finally {
-      if (identical(_requestDone, done)) _requestDone = null;
       done.complete();
-      _inFlight = false;
-      _activeSeq = null;
-      _pendingCompleter = null;
-      _pendingStopwatch = null;
+      // After a disconnect a new request may already own this state.
+      if (identical(_requestDone, done)) {
+        _requestDone = null;
+        _inFlight = false;
+        _activeSeq = null;
+        _pendingCompleter = null;
+        _pendingStopwatch = null;
+      }
     }
   }
 

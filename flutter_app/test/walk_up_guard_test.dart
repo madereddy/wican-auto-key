@@ -68,6 +68,10 @@ class World implements GuardRadio, GuardStore, GuardNotifier {
   bool btOn = true;
   bool radioThrows = false;
   bool scanning = false;
+
+  /// startScan throws; or it seems to work and Android reports failure later.
+  bool scanRefused = false;
+  bool scanDiesLater = false;
   Set<String> connected = {};
   bool connectFails = false;
   bool newLinkFails = false;
@@ -116,7 +120,11 @@ class World implements GuardRadio, GuardStore, GuardNotifier {
   @override
   Future<void> startScan({required bool fast, String? onlyAddress}) async {
     _maybeThrow();
-    scanning = true;
+    if (scanRefused) {
+      scanning = false;
+      throw StateError('Location services are required');
+    }
+    scanning = !scanDiesLater;
     scans.add((fast: fast, only: onlyAddress));
   }
 
@@ -333,6 +341,52 @@ void main() {
       expect(w.sent, ['veh_unlock_safe']);
     });
 
+    for (final later in [false, true]) {
+      test('scanning fails at the car for 20 min${later ? ', reported late' : ''}: nothing, and it is on record', () async {
+        await w.spend(min5, corolla: _door);
+        w.scanning = false;
+        later ? w.scanDiesLater = true : w.scanRefused = true;
+        await w.spend(const Duration(minutes: 20), corolla: _door);
+        w.scanDiesLater = w.scanRefused = false;
+        await w.spend(min10, corolla: _door);
+        expect(w.sent, isEmpty);
+        final log = GuardHealthLog.fromJson(jsonDecode(w.stored[kStoreGuardHealth]!));
+        expect(summarizeGuardHealth(log, w.now).failedScans, greaterThanOrEqualTo(15));
+        await w.spend(min5);
+        await w.spend(min1, corolla: _door);
+        expect(w.sent, ['veh_unlock_safe'], reason: 'a real return still works');
+      });
+    }
+
+    test('the clock is set back 5 min at the car: nothing', () async {
+      await w.spend(min5, corolla: _door);
+      w.now = w.now.subtract(min5);
+      await w.spend(min10, corolla: _door);
+      expect(w.sent, isEmpty);
+    });
+
+    test('the clock is set back 1 h, Bluetooth restarts, then a real return: one unlock', () async {
+      await w.spend(min5, corolla: _door);
+      w.now = w.now.subtract(const Duration(hours: 1));
+      w.btOn = false;
+      await w.spend(min1);
+      w.btOn = true;
+      w.scanning = false;
+      await w.spend(min5);
+      await w.spend(min1, corolla: _door);
+      expect(w.sent, ['veh_unlock_safe']);
+    });
+
+    test('the clock is set back right after an unlock: walking away still relocks', () async {
+      await w.spend(min5);
+      while (w.sent.isEmpty) {
+        await w.spend(const Duration(seconds: 2), corolla: _door);
+      }
+      w.now = w.now.subtract(const Duration(hours: 1));
+      await w.spend(min5);
+      expect(w.sent, ['veh_unlock_safe', 'veh_lock']);
+    });
+
     test('scans restart at most once per 8 s', () async {
       await w.spend(min5);
       final before = w.scans.length;
@@ -422,6 +476,26 @@ void main() {
       expect(w.shown.last, contains('Would have unlocked'));
       final log = TrialLog.fromJson(jsonDecode(w.stored[kStoreGuardTrialLog]!));
       expect(log.events.where((e) => e.kind == TrialEventKind.wouldUnlock), hasLength(1));
+    });
+
+    test('armed, then an hour connected to the stand-in: parking is no walk-up', () async {
+      await w.spend(min5);
+      w.connected = {_corolla};
+      await w.spend(const Duration(hours: 1));
+      w.connected = {};
+      await w.spend(min10, corolla: _door);
+      final log = TrialLog.fromJson(jsonDecode(w.stored[kStoreGuardTrialLog]!));
+      expect([for (final e in log.events) e.kind], [TrialEventKind.armed]);
+    });
+
+    test('scanning fails near the stand-in: no walk-up logged', () async {
+      await w.spend(min1, corolla: _door);
+      w.scanning = false;
+      w.scanRefused = true;
+      await w.spend(min10, corolla: _door);
+      w.scanRefused = false;
+      await w.spend(min5, corolla: _door);
+      expect(TrialLog.fromJson(jsonDecode(w.stored[kStoreGuardTrialLog]!)).events, isEmpty);
     });
 
     test('tiles send nothing and say so', () async {

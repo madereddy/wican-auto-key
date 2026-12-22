@@ -274,7 +274,7 @@ class WalkUpGuard {
 
   Future<void> _scriptChain = Future.value();
   int _scriptsInFlight = 0;
-  DateTime? _scriptSettleUntil;
+  DateTime? _scriptEndedAt;
 
   bool _bluetoothWasOff = false;
   bool _tickBusy = false;
@@ -329,9 +329,17 @@ class WalkUpGuard {
     final devices = await _connectedDevices();
     if (devices == null) _health.onLinkQueryFailed();
     final standIn = trial.config.standInAddress?.toUpperCase();
-    final event = trial.tick(
-      samplingPaused: devices == null || devices.any((d) => d.address.toUpperCase() == standIn),
+    final held = _heldLinks.update(
+      connectedIds: devices == null
+          ? null
+          : {
+              for (final d in devices)
+                if (d.address.toUpperCase() == standIn) d.address.toUpperCase(),
+            },
+      ownLinkOpen: false,
     );
+    if (held.atCar.isNotEmpty) trial.markAtStandIn();
+    final event = trial.tick(samplingPaused: held.linkOpen || !_scanIsLive);
     if (event == null) return;
     await _saveTrial();
     await _publishNotification();
@@ -594,16 +602,16 @@ class WalkUpGuard {
       // While our own GATT link is open (or just closed) WiCAN is not
       // advertising: the router drops the window instead of treating it as
       // "away" (for every car: the radio and scan are shared).
-      final settle = _scriptSettleUntil;
-      final ownLinkOpen =
-          _scriptsInFlight > 0 || (settle != null && _clock().isBefore(settle));
+      final settledAt = _scriptEndedAt;
+      final ownLinkOpen = _scriptsInFlight > 0 ||
+          (settledAt != null && _clock().difference(settledAt).abs() < _postScriptSettle);
       // The app (Drive, Sensors, Connect) may hold a link too. Ask Android
       // itself, so an app that crashed cannot leave the guard stuck.
       final held = _heldLinks.update(connectedIds: await _connectedCars(), ownLinkOpen: ownLinkOpen);
       if (held.queryFailed) _health.onLinkQueryFailed();
       held.atCar.forEach(_router.markAtCar);
 
-      final result = _router.tick(linkOpen: held.linkOpen);
+      final result = _router.tick(linkOpen: held.linkOpen || !_scanIsLive);
       if (result.suppressed) return;
 
       var needsNotification = false;
@@ -687,10 +695,20 @@ class WalkUpGuard {
   /// Fast while a car (or the stand-in) may be walked up to.
   bool _wantFastScan() => _router.anyArmedOrApproaching || (_trial?.armedOrApproaching ?? false);
 
+  /// Silence says nothing about the car unless a scan is really running.
+  bool get _scanIsLive => _radio.isScanning && _activeScanFast != null;
+
   Future<void> _ensureScanning() async {
     final wanted = _wantFastScan();
     final now = _clock();
-    final last = _lastScanStart;
+    // Set back since: the clock changed, so the gap is unknown and not kept.
+    final last = _lastScanStart?.isAfter(now) ?? false ? null : _lastScanStart;
+
+    if (_activeScanFast != null && !_radio.isScanning) {
+      // Android ended the scan by itself: it reports most failures late.
+      _activeScanFast = null;
+      _health.onScanFailed();
+    }
 
     final needsStart = !_radio.isScanning || _activeScanFast == null;
     final needsModeChange = _activeScanFast != null && _activeScanFast != wanted;
@@ -772,7 +790,7 @@ class WalkUpGuard {
         // relock and Panic runs on it.
       } finally {
         _scriptsInFlight -= 1;
-        _scriptSettleUntil = _clock().add(_postScriptSettle);
+        _scriptEndedAt = _clock();
       }
     });
   }

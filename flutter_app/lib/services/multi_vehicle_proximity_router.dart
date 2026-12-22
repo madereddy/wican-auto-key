@@ -79,7 +79,9 @@ class _VehicleGuard {
   ProximityEngine engine;
   WalkAwayRelockGuard relock;
 
-  DateTime? lastAdvertTimestamp;
+  /// Timestamp of the last advert per address (a WiCAN changes its private
+  /// address, and the old entry stays in the scan results for a while).
+  final Map<String, DateTime> lastAdvertAt = {};
   int? windowBestRssi;
   DateTime? lastSeenAt;
   int? lastRssi;
@@ -221,9 +223,14 @@ class MultiVehicleProximityRouter {
       final g = _match(s);
       if (g == null) continue;
       // scanResults re-emits the accumulated list; only count fresh adverts.
-      final last = g.lastAdvertTimestamp;
-      if (last != null && !s.timestamp.isAfter(last)) continue;
-      g.lastAdvertTimestamp = s.timestamp;
+      // Never compare which is newer: the phone's clock can be set back.
+      if (g.lastAdvertAt.remove(s.address) case final last?) {
+        g.lastAdvertAt[s.address] = s.timestamp; // moves it to the end
+        if (last == s.timestamp) continue;
+      } else {
+        g.lastAdvertAt[s.address] = s.timestamp;
+        if (g.lastAdvertAt.length > 64) g.lastAdvertAt.remove(g.lastAdvertAt.keys.first);
+      }
       if (g.windowBestRssi == null || s.rssi > g.windowBestRssi!) {
         g.windowBestRssi = s.rssi;
       }

@@ -140,12 +140,20 @@ class GuardTrial {
   void onAdvert(String address, int rssi, DateTime at) {
     if (address.toUpperCase() != config.standInAddress?.toUpperCase()) return;
     // Scan results are re-emitted; only fresh ones count.
+    // Never compare which is newer: the phone's clock can be set back.
     final last = _lastAdvertAt;
-    if (last != null && !at.isAfter(last)) return;
+    if (at == last) return;
     _lastAdvertAt = at;
     _lastSeenAt = _clock().toUtc();
     final best = _windowBestRssi;
     if (best == null || rssi > best) _windowBestRssi = rssi;
+  }
+
+  /// A link to the stand-in was held for a while: the phone is at it, so only
+  /// a new absence can arm the trial again.
+  void markAtStandIn() {
+    _engine.markUnlockedNow();
+    _endReturn();
   }
 
   /// Closes one 2 s sampling window.

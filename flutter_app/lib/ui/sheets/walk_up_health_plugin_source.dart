@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:wican_device_lock/wican_device_lock.dart';
 
 import '../../services/guard_health.dart';
 import '../../services/guard_trial.dart';
@@ -32,6 +33,8 @@ class PluginWalkUpHealthSource implements WalkUpHealthSource {
         PhoneSetting.batteryOptimization: await FlutterForegroundTask.isIgnoringBatteryOptimizations,
         PhoneSetting.nearbyDevices: await Permission.bluetoothScan.isGranted && await Permission.bluetoothConnect.isGranted,
         PhoneSetting.notifications: await Permission.notification.isGranted,
+        if (await WicanScanRules.needsLocationOn())
+          PhoneSetting.location: await Permission.location.serviceStatus.isEnabled,
       },
     );
   }
@@ -70,8 +73,13 @@ class PluginWalkUpHealthSource implements WalkUpHealthSource {
                   rssi: r.rssi,
                 ),
             ]);
+          }, onError: (Object e) {
+            if (!out.isClosed) out.addError(e);
           });
-          await FlutterBluePlus.startScan(timeout: const Duration(seconds: 15));
+          await FlutterBluePlus.startScan(
+            timeout: const Duration(seconds: 15),
+            androidCheckLocationServices: await WicanScanRules.needsLocationOn(),
+          );
         } catch (e) {
           if (!out.isClosed) out.addError(e);
         }
@@ -97,6 +105,8 @@ class PluginWalkUpHealthSource implements WalkUpHealthSource {
         if (r.values.any((x) => !x.isGranted)) await openAppSettings();
       case PhoneSetting.notifications:
         if (!await Permission.notification.request().isGranted) await openAppSettings();
+      case PhoneSetting.location:
+        break; // only the user can switch it on
     }
   }
 }
