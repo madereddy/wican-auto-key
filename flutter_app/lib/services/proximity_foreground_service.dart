@@ -15,6 +15,7 @@ import 'walk_away_relock.dart';
 import 'background_battery_warning.dart';
 import 'battery_drain_tracker.dart';
 import 'guard_health.dart';
+import 'guard_trial.dart';
 import 'held_link_tracker.dart';
 import 'link_rssi_confirm.dart';
 import 'signal_distance.dart';
@@ -152,6 +153,18 @@ const List<NotificationButton> _kButtonsUnlocked = [
   NotificationButton(id: kNotifBtnPanic, text: 'Panic'),
 ];
 
+const String kTrialTitle = 'Trial running';
+const String kTrialText = 'Nothing is sent to any car.';
+
+Object? _decodeOrNull(String? raw) {
+  if (raw == null || raw.isEmpty) return null;
+  try {
+    return jsonDecode(raw);
+  } catch (_) {
+    return null;
+  }
+}
+
 /// Entry point for the Android Foreground Service isolate.
 @pragma('vm:entry-point')
 void startProximityCallback() {
@@ -205,6 +218,9 @@ class ProximityServiceController {
       return false;
     }
 
+    // A real car takes over from a trial.
+    await FlutterForegroundTask.removeData(key: kStoreGuardTrial);
+
     final payload = eligible.map((v) => v.toJson()).toList();
     await FlutterForegroundTask.saveData(
       key: kStoreVehiclesJson,
@@ -224,14 +240,25 @@ class ProximityServiceController {
     }
 
     final single = eligible.length == 1 ? eligible.first : null;
-    final result = await FlutterForegroundTask.startService(
-      serviceId: 7501,
-      notificationTitle:
-          single != null ? 'Auto-Key Active • ${single.displayName}' : 'Watching ${eligible.length} cars',
-      notificationText: single != null
+    return _startService(
+      title: single != null ? 'Auto-Key Active • ${single.displayName}' : 'Watching ${eligible.length} cars',
+      text: single != null
           ? 'Monitoring ${single.displayName} proximity...'
           : eligible.map((v) => v.displayName).join(' · '),
-      notificationButtons: _kButtonsLocked,
+      buttons: _kButtonsLocked,
+    );
+  }
+
+  static Future<bool> _startService({
+    required String title,
+    required String text,
+    required List<NotificationButton> buttons,
+  }) async {
+    final result = await FlutterForegroundTask.startService(
+      serviceId: 7501,
+      notificationTitle: title,
+      notificationText: text,
+      notificationButtons: buttons,
       notificationIcon: const NotificationIcon(
         metaDataName: kGuardNotificationIconMetaData,
         backgroundColor: Color(0xFF3E9BFF), // AppColors.link
@@ -239,6 +266,50 @@ class ProximityServiceController {
       callback: startProximityCallback,
     );
     return result is ServiceRequestSuccess;
+  }
+
+  /// Runs the guard without a car (guard_trial.dart). False when a real car is
+  /// being watched, or Android refused to start the service.
+  static Future<bool> startTrial(TrialConfig config) async {
+    final cars = parseStoredVehicles(
+      vehiclesJson: await FlutterForegroundTask.getData<String>(key: kStoreVehiclesJson),
+    );
+    if (!trialMayRun(anyCarWatched: cars.any(MultiVehicleProximityRouter.isEligible), config: config)) {
+      return false;
+    }
+    final raw = jsonEncode(config.toJson());
+    await FlutterForegroundTask.removeData(key: kStoreGuardTrialLog);
+    await FlutterForegroundTask.saveData(key: kStoreGuardTrial, value: raw);
+    if (await FlutterForegroundTask.isRunningService) {
+      FlutterForegroundTask.sendDataToTask({'type': 'trial_update', 'trial': raw});
+      return true;
+    }
+    final started = await _startService(title: kTrialTitle, text: kTrialText, buttons: const []);
+    if (!started) await FlutterForegroundTask.removeData(key: kStoreGuardTrial);
+    return started;
+  }
+
+  /// Ends the trial; its log stays readable until the next one starts.
+  static Future<void> stopTrial() async {
+    if (await FlutterForegroundTask.getData<String>(key: kStoreGuardTrial) == null) return;
+    await FlutterForegroundTask.removeData(key: kStoreGuardTrial);
+    await stop();
+  }
+
+  static Future<({TrialConfig? config, TrialLog log})> loadTrial() async {
+    final raw = await FlutterForegroundTask.getData<String>(key: kStoreGuardTrial);
+    final log = await FlutterForegroundTask.getData<String>(key: kStoreGuardTrialLog);
+    return (config: TrialConfig.tryParse(raw), log: TrialLog.fromJson(_decodeOrNull(log)));
+  }
+
+  static Future<({GuardHealthLog log, DateTime? stoppedAt, bool running})> loadHealth() async {
+    final raw = await FlutterForegroundTask.getData<String>(key: kStoreGuardHealth);
+    final stopped = await FlutterForegroundTask.getData<String>(key: kStoreGuardStoppedAt);
+    return (
+      log: GuardHealthLog.fromJson(_decodeOrNull(raw)),
+      stoppedAt: stopped == null ? null : DateTime.tryParse(stopped),
+      running: await FlutterForegroundTask.isRunningService,
+    );
   }
 
   /// Takes (and clears) the 12 V readings the guard buffered.
@@ -257,9 +328,16 @@ class ProximityServiceController {
     return parseBufferedActivity(raw);
   }
 
+  /// No car to watch any more. A running trial keeps the service.
   static Future<void> stop() async {
     await FlutterForegroundTask.removeData(key: kStoreVehiclesJson);
     await FlutterForegroundTask.removeData(key: kStoreLegacyVehicleJson);
+    if (await FlutterForegroundTask.getData<String>(key: kStoreGuardTrial) != null) {
+      if (await FlutterForegroundTask.isRunningService) {
+        FlutterForegroundTask.sendDataToTask({'type': 'config_update', 'vehicles': const <Object>[]});
+      }
+      return;
+    }
     if (await FlutterForegroundTask.isRunningService) {
       // On purpose: the silence that follows is not Android killing the guard.
       await FlutterForegroundTask.saveData(
@@ -370,11 +448,7 @@ class ProximityBleTaskHandler extends TaskHandler {
       final raw = await FlutterForegroundTask.getData<String>(key: kStoreGuardHealth);
       final stopped = await FlutterForegroundTask.getData<String>(key: kStoreGuardStoppedAt);
       await FlutterForegroundTask.removeData(key: kStoreGuardStoppedAt);
-      Object? json;
-      try {
-        json = raw == null ? null : jsonDecode(raw);
-      } catch (_) {}
-      _health = GuardHealthRecorder(log: GuardHealthLog.fromJson(json))
+      _health = GuardHealthRecorder(log: GuardHealthLog.fromJson(_decodeOrNull(raw)))
         ..onStart(stoppedAt: stopped == null ? null : DateTime.tryParse(stopped));
     } catch (_) {
       _health = GuardHealthRecorder()..onStart();
@@ -382,10 +456,52 @@ class ProximityBleTaskHandler extends TaskHandler {
     await _saveHealth();
   }
 
+  /// Set only while no car is watched ([trialMayRun]).
+  GuardTrial? _trial;
+
+  Future<void> _loadTrial() async {
+    try {
+      final raw = await FlutterForegroundTask.getData<String>(key: kStoreGuardTrial);
+      final log = await FlutterForegroundTask.getData<String>(key: kStoreGuardTrialLog);
+      _setTrial(raw, TrialLog.fromJson(_decodeOrNull(log)));
+    } catch (_) {}
+  }
+
+  void _setTrial(String? raw, [TrialLog log = const TrialLog()]) {
+    final config = TrialConfig.tryParse(raw);
+    _trial = trialMayRun(anyCarWatched: !_router.isEmpty, config: config)
+        ? GuardTrial(config: config!, log: log)
+        : null;
+    _activeScanMode = null; // the scan filter changed
+    unawaited(_publishNotification());
+  }
+
+  Future<void> _saveTrial() async {
+    final trial = _trial;
+    if (trial == null) return;
+    try {
+      await FlutterForegroundTask.saveData(key: kStoreGuardTrialLog, value: jsonEncode(trial.log.toJson()));
+    } catch (_) {}
+  }
+
+  Future<void> _tickTrial(GuardTrial trial) async {
+    await _ensureScanning();
+    final devices = await _connectedDevices();
+    if (devices == null) _health.onLinkQueryFailed();
+    final standIn = trial.config.standInAddress?.toUpperCase();
+    final event = trial.tick(
+      samplingPaused: devices == null || devices.any((d) => d.address.toUpperCase() == standIn),
+    );
+    if (event == null) return;
+    await _saveTrial();
+    await _publishNotification();
+  }
+
   /// A courtesy like the activity history: it can never stop the guard.
   Future<void> _saveHealth() async {
     if (!_health.needsSave) return;
     _health.markSaved();
+    await _saveTrial();
     try {
       await FlutterForegroundTask.saveData(key: kStoreGuardHealth, value: jsonEncode(_health.log.toJson()));
     } catch (_) {}
@@ -396,6 +512,7 @@ class ProximityBleTaskHandler extends TaskHandler {
     WidgetsFlutterBinding.ensureInitialized();
     await _loadHealth();
     await _loadConfigFromStore();
+    await _loadTrial();
     _scanSub = FlutterBluePlus.onScanResults.listen(_onScanResults);
   }
 
@@ -421,8 +538,15 @@ class ProximityBleTaskHandler extends TaskHandler {
             .whereType<Map>()
             .map((m) => VehicleProfile.fromJson(Map<String, dynamic>.from(m)))
             .toList());
+        if (!_router.isEmpty && _trial != null) {
+          _trial = null;
+          _activeScanMode = null; // back to the WiCAN filter
+        }
         unawaited(_publishNotification());
       }
+    } else if (type == 'trial_update') {
+      final raw = data['trial'];
+      _setTrial(raw is String ? raw : null);
     } else if (type == 'force_arm') {
       final id = (data['vehicleId'] as String?) ??
           (_router.count == 1 ? _router.vehicleIds.first : null);
@@ -451,6 +575,22 @@ class ProximityBleTaskHandler extends TaskHandler {
   /// 2. a tap-to-confirm request is pending → "At CAR — Tap Unlock",
   /// 3. otherwise the multi-car summary ("Watching 2 cars").
   Future<void> _publishNotification() async {
+    final trial = _trial;
+    if (trial != null) {
+      final last = trial.log.events.lastOrNull;
+      final at = last?.at.toLocal();
+      final hhmm = at == null
+          ? ''
+          : '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
+      await FlutterForegroundTask.updateService(
+        notificationTitle: kTrialTitle,
+        notificationText: last?.kind == TrialEventKind.wouldUnlock
+            ? 'Would have unlocked at $hhmm. $kTrialText'
+            : kTrialText,
+        notificationButtons: const [],
+      );
+      return;
+    }
     final unlockedId = _router.lockMeInTargetId;
     final unlocked = unlockedId == null ? null : _router.vehicle(unlockedId);
     if (unlocked != null && unlocked.proximity.lockMeInPrompt) {
@@ -485,6 +625,15 @@ class ProximityBleTaskHandler extends TaskHandler {
   void onNotificationButtonPressed(String id) {
     final kind = notificationButtonKindFor(id);
     if (kind == null) return;
+    if (_trial != null) {
+      // Only a Quick Settings tile can still get here.
+      unawaited(FlutterForegroundTask.updateService(
+        notificationTitle: 'Nothing was sent',
+        notificationText: 'A walk-up trial is running and no car is being watched.',
+        notificationButtons: const [],
+      ));
+      return;
+    }
     if (kind == NotificationButtonKind.unlock) {
       unawaited(_unlockIfPhoneUnlocked());
       return;
@@ -534,6 +683,13 @@ class ProximityBleTaskHandler extends TaskHandler {
   }
 
   void _onScanResults(List<ScanResult> results) {
+    final trial = _trial;
+    if (trial != null) {
+      for (final r in results) {
+        trial.onAdvert(r.device.remoteId.str, r.rssi, r.timeStamp);
+      }
+      return;
+    }
     if (_router.isEmpty) return;
     _router.onAdverts(results.map((r) => AdvertSample(
           address: r.device.remoteId.str,
@@ -570,7 +726,7 @@ class ProximityBleTaskHandler extends TaskHandler {
   Future<void> _tick() async {
     try {
       final bluetoothOn = await _bluetoothOn();
-      if (_router.isEmpty) {
+      if (_router.isEmpty && _trial == null) {
         await _stopScanIfRunning();
         return;
       }
@@ -594,6 +750,9 @@ class ProximityBleTaskHandler extends TaskHandler {
         return;
       }
       _bluetoothWasOff = false;
+
+      final trial = _trial;
+      if (trial != null) return await _tickTrial(trial);
 
       await _ensureScanning();
 
@@ -677,16 +836,21 @@ class ProximityBleTaskHandler extends TaskHandler {
 
   /// Watched cars that are connected to this phone, or null if unknown.
   Future<Set<String>?> _connectedCars() async {
+    final devices = await _connectedDevices();
+    return devices == null ? null : _router.connectedVehicleIds(devices);
+  }
+
+  /// Everything connected to this phone by any app, or null if unknown.
+  Future<List<ConnectedDevice>?> _connectedDevices() async {
     try {
       final devices = await FlutterBluePlus.systemDevices([WicanBleUuids.service]).timeout(_radioTimeout);
-      return _router.connectedVehicleIds(
-          devices.map((d) => (address: d.remoteId.str, name: d.platformName)));
+      return [for (final d in devices) (address: d.remoteId.str, name: d.platformName)];
     } catch (_) {
       return null;
     }
   }
 
-  AndroidScanMode _scanMode() => _router.anyArmedOrApproaching
+  AndroidScanMode _scanMode() => _router.anyArmedOrApproaching || (_trial?.armedOrApproaching ?? false)
       ? AndroidScanMode.lowLatency
       : AndroidScanMode.balanced;
 
@@ -710,8 +874,10 @@ class ProximityBleTaskHandler extends TaskHandler {
     _lastScanStart = now;
     _activeScanMode = wanted;
     try {
+      final standIn = _trial?.config.standInAddress;
       await FlutterBluePlus.startScan(
-        withServices: [WicanBleUuids.service],
+        withServices: [if (standIn == null) WicanBleUuids.service],
+        withRemoteIds: [?standIn],
         continuousUpdates: true,
         androidScanMode: wanted,
       ).timeout(_radioTimeout);
