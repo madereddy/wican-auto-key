@@ -42,6 +42,8 @@ SCENARIOS = [
     ("trunk_body_refuses", COROLLA, {"power": "awake", "body_refuses": True}, "veh_trunk"),
     ("unlock_awake", COROLLA, {"power": "awake"}, "veh_unlock"),
     ("unlock_idling", COROLLA, {"power": "idling"}, "veh_unlock"),
+    ("driver_door_probe", COROLLA, {"power": "awake"}, "veh_probe_driver_door"),
+    ("driver_door_probe_idling", COROLLA, {"power": "idling"}, "veh_probe_driver_door"),
     ("lock_unlocked", COROLLA, {"power": "awake", "doors": "unlocked"}, "veh_lock"),
     ("lock_idling", COROLLA, {"power": "idling", "doors": "unlocked"}, "veh_lock"),
     # WiCAN's CAN Interface off / listen-only: every frame is refused.

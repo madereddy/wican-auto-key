@@ -101,6 +101,10 @@ void main() {
       }
     });
 
+    test('the driver-door probe counts as an unlock, so Lock me in and relock follow it', () {
+      expect(WalkAwayRelockGuard.isUnlockScript('veh_probe_driver_door', const ProximityConfig()), isTrue);
+    });
+
     test('classifies lock and unlock scripts', () {
       const cfg = ProximityConfig(unlockScriptName: 'veh_unlock_driver');
       expect(WalkAwayRelockGuard.isUnlockScript('veh_unlock_safe', cfg), isTrue);

@@ -208,6 +208,25 @@ StepCheck interlockMustBlockRule(String out, int status) {
       'NOT blocked with the engine running. Stop: walk-up unlock and the trunk are not safe on this car until fixed.');
 }
 
+/// veh_probe_driver_door: did the published frame go out, and what did the body
+/// computer say? Only the user can see which doors opened.
+StepCheck driverDoorProbeRule(String out, int status) {
+  final http = _httpProblem(status);
+  if (http != null) return http;
+  if (out.contains('BLOCKED')) {
+    return StepCheck(StepVerdict.fail, 'Nothing was sent. ${_firstMatchLine(out, 'BLOCKED')}');
+  }
+  if (out.contains('NEGATIVE')) {
+    return const StepCheck(StepVerdict.fail, 'The body computer refused this frame. Use the manual search step instead.');
+  }
+  if (!out.contains('veh_probe_driver_door: sent')) {
+    return const StepCheck(StepVerdict.fail, 'The output does not say the frame was sent.');
+  }
+  return out.contains('POSITIVE')
+      ? const StepCheck(StepVerdict.pass, 'The body computer accepted the frame. Check which doors unlocked.')
+      : const StepCheck(StepVerdict.warn, 'Sent, but no clear answer from the body computer. Check which doors unlocked.');
+}
+
 /// veh_probe_obd (Honda): which addressing answers.
 OutputRule obdAddressingRule({required bool engineRunning}) => (out, status) {
       final http = _httpProblem(status);
@@ -628,6 +647,23 @@ BringupPlan _corollaPlan() => BringupPlan(
           observation: 'Did the alarm stay silent?',
           stopOnFail: true,
         ),
+        const BringupStep(
+          id: 'driver_door_candidate',
+          title: 'Try the driver-door-only unlock',
+          why: 'A frame published for a related Toyota. If it works here, walk-up can leave the other doors locked.',
+          kind: StepKind.script,
+          script: 'veh_probe_driver_door',
+          precondition: 'Engine off, all doors just locked with the fob, standing at the driver door',
+          actuates: true,
+          rule: driverDoorProbeRule,
+          instructions: [
+            'Try every door handle, not just the driver door. Lock the car again afterwards.',
+            'If it works, run it once more about 10 minutes after locking: walk-up happens with the car asleep.',
+          ],
+          computerNote: 'Walk-up keeps unlocking all doors until you put this frame into UNLOCK_FRAME in '
+              'veh_unlock_safe.be and re-upload it from a computer.',
+          observation: 'Did ONLY the driver door unlock?',
+        ),
         ..._lockStateSteps(
           readOnlyProbe: false,
           computerNote: 'Each run reads 48 body-ECU identifiers from START (shipped as 0x01). To read the next '
@@ -646,11 +682,11 @@ BringupPlan _corollaPlan() => BringupPlan(
         ),
         const BringupStep(
           id: 'driver_door',
-          title: 'Find the driver-door-only unlock',
-          why: 'Walk-up unlock opens all doors until this frame is known.',
+          title: 'Search for the driver-door-only unlock',
+          why: 'Only needed if the published frame did not work. Skip this step if it did.',
           kind: StepKind.manual,
           computerNote: 'Needs a computer: edit veh_probe_body.be (ARMED = true, BYTE, BIT), upload, run, '
-              'then set ARMED = false again. Follow step 8 of berry_scripts/toyota_2015_main_body/README.md.',
+              'then set ARMED = false again. Follow step 8a of berry_scripts/toyota_2015_main_body/README.md.',
           instructions: ['Write which BYTE/BIT unlocked only the driver door (and which popped the trunk) in the notes.'],
           observation: 'Did you find the driver-door-only bit?',
         ),

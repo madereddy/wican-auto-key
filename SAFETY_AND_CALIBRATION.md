@@ -25,8 +25,9 @@ With the car parked in the driveway, windows rolled down, and engine OFF:
    - **Verify:** Does the factory horn alarm stay silent? If the alarm sounds, use Techstream J2534 or CAN Monitor to inspect whether the Main Body ECU needs a specific disarm/unlock identifier before enabling daily walk-up unlock.
 5. **Welcome Lights Check:** Tap **Lights** (`veh_lights`) with the headlight stalk in `OFF` and in `AUTO` to confirm which stalk position illuminates exterior lights cleanly in the dark.
 6. **Driver-Door-Only Check (Recommended Upgrade):**
-   - In Toyota Techstream (`Main Body → Active Test → Door Lock / Unlock`), log the J2534 frames while triggering **Driver Door Unlock** vs **All Doors Unlock**.
-   - Update `veh_unlock_safe.be` with the driver-only frame so approaching in a dark lot keeps passenger doors locked.
+   - Lock all doors with the fob, run `veh_probe_driver_door` and try every handle. It sends a frame published for a related Toyota and is unverified on the Corolla.
+   - If more than the driver door opens, or nothing does: in Toyota Techstream (`Main Body → Active Test → Door Lock / Unlock`), log the J2534 frames while triggering **Driver Door Unlock** vs **All Doors Unlock**.
+   - Only once a frame is confirmed on your car, update `veh_unlock_safe.be` with it so approaching in a dark lot keeps passenger doors locked.
 
 ---
 

@@ -23,6 +23,56 @@
     "script": "veh_lock",
     "status": 409
   },
+  "driver_door_probe": {
+    "battery_body": "{\n  \"voltage\": 12.6\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_probe_driver_door\",\n  \"output\": \"OBD RPM: 0\\nOBD Speed: 0 km/h\\n0x758 [driver_1] POSITIVE: 58 02 70 11\\nveh_probe_driver_door: sent. Check that ONLY the driver door unlocked\",\n  \"runtime_ms\": 350,\n  \"frames\": 1\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "driver_unlocked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "awake",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "awake",
+      "trunk_open": false
+    },
+    "car_events": [
+      "driver_door_unlocked"
+    ],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_probe_driver_door",
+    "status": 200
+  },
+  "driver_door_probe_idling": {
+    "battery_body": "{\n  \"voltage\": 14.1\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_probe_driver_door\",\n  \"output\": \"BLOCKED: engine running (RPM=750)\",\n  \"runtime_ms\": 0,\n  \"frames\": 0\n}",
+    "car_after": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "idling",
+      "trunk_open": false
+    },
+    "car_before": {
+      "alarm_sounding": false,
+      "doors": "locked",
+      "horn_on": false,
+      "lights_on": false,
+      "power": "idling",
+      "trunk_open": false
+    },
+    "car_events": [],
+    "pack": "toyota_2015_main_body",
+    "script": "veh_probe_driver_door",
+    "status": 200
+  },
   "health_awake": {
     "battery_body": "{\n  \"voltage\": 12.6\n}",
     "body": "{\n  \"ok\": true,\n  \"name\": \"veh_health_check\",\n  \"output\": \"veh_health_check: starting read-only DTC scan\\nStored DTCs (Mode 03) raw: 43 00\\nPending DTCs (Mode 07) raw: 47 00\\nveh_health_check: complete\",\n  \"runtime_ms\": 150,\n  \"frames\": 0\n}",

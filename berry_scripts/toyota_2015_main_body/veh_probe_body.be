@@ -1,14 +1,18 @@
 # SPDX-License-Identifier: MPL-2.0
 # Toyota Main Body ECU (0x750, Sub-ECU 0x40) — GATED active-test bit probe.
 #
+# Try veh_probe_driver_door first: it sends the one published driver-door frame
+# (the same bit as this probe's defaults). Use this probe if that one fails.
+#
 # Purpose: find the 2015 Corolla's door/trunk control bits (driver-door-only
 # unlock, trunk) WITHOUT Techstream. It pulses ONE control bit of KWP
 # InputOutputControlByLocalIdentifier (0x30) LID 0x11 per run, then releases it,
 # and logs the ECU's 0x758 reply. You watch the car and note what moved.
 #
-# Frame layout (known good on this car):  40 05 30 11 00 <c1> <c2> 00
-#   c1 = 0x80 lock all, c1 = 0x40 unlock all (both verified)
-#   c2 = 0x80 trunk (unverified guess)
+# Frame layout (community-known, NOT yet confirmed on this car):  40 05 30 11 00 <c1> <c2> 00
+#   c1 = 0x80 lock all, c1 = 0x40 unlock all (published, unverified here)
+#   c1 = 0x20 driver door only (published for a Prius Plug-in, unverified here)
+#   c2 = 0x80 trunk (published as the Prius hatch, unverified here)
 # This probe sets exactly one bit: c<BYTE> = (1 << BIT).
 #
 # SAFETY:
@@ -17,7 +21,7 @@
 #   * Only transmits to 0x750. One bit, 500 ms pulse, then all-bits-released.
 #   * Stand beside the car with the key fob; an unknown bit may sound the
 #     alarm, fold mirrors or unlock doors. Never run it unattended.
-#   * Start with BYTE = 1, BIT = 0..5 (next to the known lock/unlock bits).
+#   * Start with BYTE = 1, BIT = 5, then 0..4 (next to the known lock/unlock bits).
 #
 # Runtime: COUNT = 1 (one bit) fits the default 10 s budget. Each extra bit
 # adds ~2.7 s: raise Scripts > max runtime first if you raise COUNT.

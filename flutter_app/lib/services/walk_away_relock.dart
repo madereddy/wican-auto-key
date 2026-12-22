@@ -109,6 +109,7 @@ class WalkAwayRelockGuard {
   static bool isUnlockScript(String scriptName, ProximityConfig config) =>
       scriptName == 'veh_unlock' ||
       scriptName == 'veh_unlock_safe' ||
+      scriptName == 'veh_probe_driver_door' ||
       scriptName == config.unlockScriptName;
 
   static bool isLockScript(String scriptName) => scriptName == 'veh_lock';

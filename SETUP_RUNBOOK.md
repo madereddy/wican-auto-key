@@ -67,7 +67,7 @@ With the vehicle parked, parking brake set, and driver's window rolled down:
 4. Verify **Lock**, **Unlock**, **Lights**, and **Hold Trunk** (confirm `veh_trunk` blocks while idling in Park).
 5. **OEM Armed-Alarm Check:** Lock with the factory key fob, wait 60 s until the security LED blinks slowly, run `veh_unlock_safe`, and open the driver's door from outside—confirm the factory alarm stays silent.
 6. Run **Sensors & Health → Scan DTCs** (`veh_health_check`) and confirm zero new fault codes.
-7. *(Optional — Driver-Door-Only Unlock):* Capture **Main Body → Active Test → Driver Door Unlock** via Techstream J2534 and decode with:
+7. *(Optional — Driver-Door-Only Unlock):* On the Corolla, first run `veh_probe_driver_door` (pack README step 7). If it doesn't open only the driver door, capture **Main Body → Active Test → Driver Door Unlock** via Techstream J2534 and decode with:
    ```bash
    python3 tools/parse_techstream_log.py capture.log
    ```

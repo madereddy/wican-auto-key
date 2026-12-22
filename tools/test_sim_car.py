@@ -98,7 +98,7 @@ class CorollaTests(SimCarTestCase):
 
     def test_engine_running_or_moving_leaves_the_car_alone(self):
         for power in ("idling", "moving"):
-            for script in ("veh_unlock_safe", "veh_trunk", "veh_probe_lockstate"):
+            for script in ("veh_unlock_safe", "veh_trunk", "veh_probe_lockstate", "veh_probe_driver_door"):
                 with self.subTest(power=power, script=script):
                     self.c.set(power=power, doors="locked", trunk_open=False)
                     before = self.c.car()["runs"]
@@ -127,6 +127,14 @@ class CorollaTests(SimCarTestCase):
         self.assertEqual(self.c.car()["doors"], "locked")
         self.c.run("veh_unlock")
         self.assertEqual(self.c.car()["doors"], "unlocked")
+
+    def test_driver_door_probe_opens_only_the_driver_door(self):
+        # Models the published Prius layout; the real Corolla is unproven.
+        self.c.run("veh_probe_driver_door")
+        self.assertEqual(self.c.car()["doors"], "driver_unlocked")
+        self.assertEqual(self.c.events(), ["driver_door_unlocked", "ran"])
+        self.c.run("veh_lock")
+        self.assertEqual(self.c.car()["doors"], "locked")
 
     def test_lights_horn_and_panic_end_off(self):
         for script in ("veh_lights", "veh_horn", "veh_panic"):
@@ -385,6 +393,7 @@ class HomeAssistantTests(unittest.TestCase):
     def test_checked_runner_reads_every_recorded_answer_like_the_app(self):
         # Same kinds test/sim_car_e2e_test.dart expects from ScriptRunResult.
         expected = {
+            "driver_door_probe": "done", "driver_door_probe_idling": "blocked",
             "busy": "failed", "health_awake": "done", "horn_asleep": "done", "info": "done",
             "lights_asleep": "done", "lock_idling": "done", "lock_unlocked": "done",
             "not_installed": "failed", "panic_asleep": "done", "pilot_info": "done",

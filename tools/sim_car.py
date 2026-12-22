@@ -31,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_berry_behaviour as sim  # noqa: E402
 
 POWER_STATES = ("asleep", "awake", "idling", "moving")
+DOOR_STATES = ("locked", "driver_unlocked", "unlocked")
 VOLTS = {"asleep": 12.45, "awake": 12.6, "idling": 14.1, "moving": 14.2}
 OBD = {
     # state: (RPM reply, speed reply); None = no answer (ECM asleep)
@@ -62,7 +63,7 @@ class SimEvent:
 class SimCar:
     pack: str
     power: str = "asleep"
-    doors: str = "locked"           # locked | unlocked
+    doors: str = "locked"           # locked | driver_unlocked | unlocked
     trunk_open: bool = False
     lights_on: bool = False
     horn_on: bool = False
@@ -90,8 +91,8 @@ class SimCar:
         for k, v in kw.items():
             if k == "power" and v not in POWER_STATES:
                 raise ValueError(f"power must be one of {POWER_STATES}")
-            if k == "doors" and v not in ("locked", "unlocked"):
-                raise ValueError("doors must be locked or unlocked")
+            if k == "doors" and v not in DOOR_STATES:
+                raise ValueError(f"doors must be one of {DOOR_STATES}")
             if k not in self.state():
                 raise ValueError(f"unknown car field {k!r}")
             if k in ("runs", "events"):
@@ -187,10 +188,12 @@ class SimCar:
                 self._doors("locked")
             if c1 & 0x40:
                 self._doors("unlocked")
+            elif c1 & 0x20 and self.doors == "locked":
+                self._doors("driver_unlocked")  # published for a Prius Plug-in
             if c2 & 0x80 and not self.trunk_open:
                 self.trunk_open = True
                 self.events.append(SimEvent(self.runs, "trunk_opened"))
-            other = (c1 & ~0xC0) | ((c2 & ~0x80) << 8)
+            other = (c1 & ~0xE0) | ((c2 & ~0x80) << 8)
             if other:
                 self.events.append(SimEvent(self.runs, "unknown_body_bit", hexstr))
         elif lid == 0x15:
@@ -210,8 +213,9 @@ class SimCar:
         if self.doors == to:
             return
         self.doors = to
-        self.events.append(SimEvent(self.runs, f"doors_{to}"))
-        if to == "unlocked" and self.alarm_armed and self.alarm_on_can_unlock:
+        kind = "driver_door_unlocked" if to == "driver_unlocked" else f"doors_{to}"
+        self.events.append(SimEvent(self.runs, kind))
+        if to != "locked" and self.alarm_armed and self.alarm_on_can_unlock:
             self.alarm_sounding = True
             self.events.append(SimEvent(self.runs, "alarm_sounding"))
         if to == "locked":

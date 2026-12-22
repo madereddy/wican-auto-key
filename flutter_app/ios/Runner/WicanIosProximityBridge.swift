@@ -965,7 +965,8 @@ final class WicanVehicleLink: NSObject {
   // MARK: Lock Me In & walk-away relock
 
   private func isUnlockScript(_ name: String) -> Bool {
-    name == "veh_unlock" || name == "veh_unlock_safe" || name == config.proximity.unlockScriptName
+    name == "veh_unlock" || name == "veh_unlock_safe" || name == "veh_probe_driver_door"
+      || name == config.proximity.unlockScriptName
   }
 
   /// Runs on `queue` after any lock / unlock reached the car.

@@ -2,7 +2,7 @@
 
 Reference Berry scripts for pre-TNGA Toyota models sharing the `0x750` / `0x758` Main Body ECU diagnostic address (including 2015 Camry, 2015 Corolla, 2015 RAV4, and Prius platforms). **The 2015 Corolla LE is the primary target of this project.**
 
-Always bench-verify each frame on your exact vehicle before enabling daily proximity unlock. **No Techstream?** Use the gated `veh_probe_body` bit probe (step 8) with a WiCAN CAN Monitor trace running.
+Always bench-verify each frame on your exact vehicle before enabling daily proximity unlock. **No Techstream?** Run `veh_probe_driver_door` (step 7), then if needed the gated `veh_probe_body` bit probe (step 8a) with a WiCAN CAN Monitor trace running.
 
 ## What is and isn't verified yet
 
@@ -13,12 +13,13 @@ Always bench-verify each frame on your exact vehicle before enabling daily proxi
 | `can_tx` needs the CAN interface in **Normal** mode with a proven bit rate | **Documented.** See *Required WiCAN settings* below. Read in the 6.0.0-beta.19 source: at a fixed bit rate WiCAN may talk after 0.3 s of silence, so a sleeping car is fine; `can_tx` returns `false` when it may not. Every script then logs `BLOCKED: nothing sent …` and the app never shows it as sent. `true` means the frame was queued, not that the car heard it. |
 | Reading the body ECU's `0x758` replies | Uses `can_rx` (raw frames). `obd_isotp_rx` can't see them: they lead with the `0x58` address byte and WiCAN's ISO-TP receiver for scripts only knows normal addressing (beta.19 source). Not yet confirmed on the car. |
 | Lock / unlock frames (`30 11 00 80` / `30 11 00 40`) | Community-known for this platform; confirm on the car. |
-| Driver-door-only unlock frame | **Not captured.** `veh_unlock_safe` unlocks all doors until it is. Find it with `veh_probe_body` (step 8). |
-| Trunk (`30 11 00 00 80`), headlights (`30 15 …`), horn (`30 06 …`) frames | **Unverified guesses.** |
+| Driver-door-only unlock frame | **Candidate, unverified:** `30 11 00 20`, [published for a Prius Plug-in](https://priuschat.com/goto/post?id=1756198) next to the same lock, unlock and hatch frames this pack uses. `veh_unlock_safe` unlocks all doors until `veh_probe_driver_door` (step 7) confirms it. |
+| Trunk frame (`30 11 00 00 80`) | **Unverified.** Published as the hatch frame in the same Prius post. |
+| Headlights (`30 15 …`), horn (`30 06 …`) frames | **Unverified guesses.** |
 | Body ECU response with ignition OFF / CAN asleep | **Unknown.** Scripts double-send to cover bus wake-up. |
 | How long an active test stays on without a keep-alive | **Unknown.** It affects `LIGHTS_HOLD_MS`. |
 | OEM alarm when unlocking over `0x750` while armed | **Unknown.** It's the critical step in `SAFETY_AND_CALIBRATION.md`. |
-| Real door lock state (which body-ECU data byte reports it) | **Unknown.** The app shows the last command it sent. Find it with `veh_probe_lockstate` (step 8a). |
+| Real door lock state (which body-ECU data byte reports it) | **Unknown.** The app shows the last command it sent. Find it with `veh_probe_lockstate` (step 8b). |
 
 ## Corolla bring-up order
 
@@ -34,14 +35,17 @@ Do these in order and stop at the first failure. Windows down, key fob in your p
 4. **Lock / unlock, car awake** (just closed the door): `veh_lock`, then `veh_unlock`.
 5. **Lock / unlock, car asleep** (about 10 minutes after locking with the fob): `veh_unlock`. If the first press does nothing and a second works, the bus wake-up needs a longer gap.
 6. **OEM alarm check.** Follow Phase 2 step 4 in [`SAFETY_AND_CALIBRATION.md`](../../SAFETY_AND_CALIBRATION.md). If the alarm sounds, stop: walk-up unlock is not safe to enable yet.
-7. **Lights timing.** Run `veh_lights` in the dark with the stalk OFF and AUTO. Time how long the lights actually stay on. If they go off before `LIGHTS_HOLD_MS`, the ECU drops the active test on its own and a keep-alive is needed.
-8. **Driver-door-only unlock (no Techstream needed).** Use the gated bit probe `veh_probe_body.be`:
+7. **Driver-door-only unlock, published frame.** Lock all doors with the fob, stand at the driver door and run `veh_probe_driver_door`. Try every handle:
+   - Only the driver door opened: lock the car, wait about 10 minutes and run it again (walk-up happens with the car asleep). If it works both times, put `4005301100200000` into `UNLOCK_FRAME` in `veh_unlock_safe.be`, re-upload, and skip step 8a.
+   - Anything else (all doors, no door, `NEGATIVE` in the log): leave `veh_unlock_safe.be` alone and use step 8a.
+8. **Lights timing.** Run `veh_lights` in the dark with the stalk OFF and AUTO. Time how long the lights actually stay on. If they go off before `LIGHTS_HOLD_MS`, the ECU drops the active test on its own and a keep-alive is needed.
+8a. **Search for the driver-door bit (only if step 7 failed; no Techstream needed).** Use the gated bit probe `veh_probe_body.be`:
    - In WiCAN's web UI start **CAN Monitor → Trace** (filter `0x750`/`0x758`) so you keep the raw replies; use **Save CSV** afterwards.
    - Edit `veh_probe_body.be`: `ARMED = true`, `BYTE = 1`, `BIT = 0`. Upload it (`provision_wican.py --deploy-scripts`) and run it while you stand at the driver door with the fob. Note what the car did and the `0x758` reply in the log (`70 …` = accepted, `7F 30 xx` = refused).
-   - Repeat for `BIT` 0–5 of `BYTE = 1` (6 and 7 are the known unlock-all/lock-all), then `BYTE = 2`, `BIT` 0–7. One bit per run fits the default 10 s budget; to sweep several per run, raise **Scripts → max runtime** and `COUNT` (about 2.7 s per bit).
+   - Repeat for `BIT` 0–4 of `BYTE = 1` (5 is the step 7 frame; 6 and 7 are the known unlock-all/lock-all), then `BYTE = 2`, `BIT` 0–7. One bit per run fits the default 10 s budget; to sweep several per run, raise **Scripts → max runtime** and `COUNT` (about 2.7 s per bit).
    - Put the bit that unlocks only the driver door into `UNLOCK_FRAME` in `veh_unlock_safe.be`, and the one that pops the trunk into `veh_trunk.be`. Then set `ARMED = false` again and re-upload.
    - If you later get Techstream (Toyota TIS subscription), WiCAN PRO is itself a J2534 PassThru device: install MeatPi's J2534 driver, run *Main Body → Active Test → Door Lock*, and the driver log in `C:\Users\Public\Documents\WiCAN\` records every frame; `tools/parse_techstream_log.py` converts it.
-8a. **Real lock state (read-only reads, no Techstream needed).** `veh_probe_lockstate.be` sends KWP `21 <LID>` (ReadDataByLocalIdentifier) to `0x750` for 48 local identifiers from `START` and logs every positive reply as `lockprobe 21 <LID>: <hex>`. It never sends an output-control (`30`) frame, but because it transmits on `0x750` it keeps the RPM/speed gate. Worst case about 6.8 s.
+8b. **Real lock state (read-only reads, no Techstream needed).** `veh_probe_lockstate.be` sends KWP `21 <LID>` (ReadDataByLocalIdentifier) to `0x750` for 48 local identifiers from `START` and logs every positive reply as `lockprobe 21 <LID>: <hex>`. It never sends an output-control (`30`) frame, but because it transmits on `0x750` it keeps the RPM/speed gate. Worst case about 6.8 s.
    - Run it three times, engine off, standing at the car: doors locked with the **fob**, then unlocked with the fob, then locked again. The app's **Bring-Up Checklist** runs the three reads and compares them for you.
    - A byte that matches in both locked runs and differs in the unlocked run follows the lock state. Bytes that differ between the two locked runs are counters or sensors and are ignored.
    - Nothing found? Set `START` to the `next START` the log prints (`0x31`, `0x61`, …), re-upload, and do all three runs again.
@@ -49,7 +53,7 @@ Do these in order and stop at the first failure. Windows down, key fob in your p
    - Repeat the three reads once to confirm a candidate, then share the report. The app keeps showing "last command sent" until a confirmed byte is wired in.
 9. **Driveway walk-up.** Do Phase 3 calibration in `SAFETY_AND_CALIBRATION.md`. Then test both phones: walk out of range, wait at least 90 s, and walk back.
 
-Paste the logs from steps 1, 3, 5, 7 and 8a into an issue or a chat with your coding agent; they decide the remaining script changes.
+Paste the logs from steps 1, 3, 5, 7, 8 and 8b into an issue or a chat with your coding agent; they decide the remaining script changes.
 
 ## Required WiCAN settings
 

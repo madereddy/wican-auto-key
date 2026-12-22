@@ -60,6 +60,7 @@ Do **NOT** weaken, bypass, or remove any of these invariants during refactors or
 6. **CAN Bus Safety:**
    - Confine Corolla active-test commands strictly to Main Body ECU `0x750` (sub-ECU `0x40`, Service `0x30`). Never transmit to powertrain/ABS/airbag/steering broadcast IDs (`0x000`–`0x6FF`).
    - `veh_probe_body.be` (body-ECU bit probe for finding frames without Techstream) MUST ship with `ARMED = false` and keep the RPM/speed gate; the linter enforces both.
+   - `veh_probe_driver_door.be` sends one published but UNVERIFIED driver-door-only frame (`30 11 00 20`), interlocked. It counts as an unlock (Lock Me In + relock; Dart and Swift `isUnlockScript`). `veh_unlock_safe` keeps the all-doors frame until the owner confirms the candidate on the car.
 7. **Security & Secrets Hygiene:**
    - Never commit WiCAN v6 App Tokens, custom Wi-Fi passwords, private BLE passkeys, keystores, or `.env` files.
    - Keep the in-app reminder banner active until the user confirms factory BLE PIN (`123456`) and AP password (`@meatpi#`) were replaced.
