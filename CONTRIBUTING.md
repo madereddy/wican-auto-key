@@ -16,7 +16,7 @@ WiCAN Auto-Key keeps the mobile app **vehicle-agnostic**: all CAN/UDS logic live
 2. **Follow the bring-up order in the new pack's `README.md`:** read-only probing, interlock check with the engine idling, OEM alarm check, only then actuation.
 3. **Describe what is true in `vehicle.json`** (see "Honesty rules") and list every CAN id you transmit on in `allowed_can_tx_ids` (`0x700`–`0x7FF` only).
 4. **Run all checks** (below).
-5. **To ship the pack in the app**, run `python3 tools/sync_pack_manifests.py` (copies the manifest into `flutter_app/assets/packs/`) and add a `VehicleTemplate` for it in `flutter_app/lib/models/vehicle_profile.dart` (copy an existing one; its `pack` id must equal the folder name). Then run the Flutter checks. A pack without a `VehicleTemplate` is still usable by Home Assistant or a laptop, just not selectable in the app. Never add `_template` or `_lib` to the app.
+5. **To ship the pack in the app**, run `python3 tools/sync_pack_manifests.py` (copies the manifest into `flutter_app/assets/packs/` and the scripts into `flutter_app/assets/pack_scripts/`; run it again after every script change) and add a `VehicleTemplate` for it in `flutter_app/lib/models/vehicle_profile.dart` (copy an existing one; its `pack` id must equal the folder name). Then run the Flutter checks. A pack without a `VehicleTemplate` is still usable by Home Assistant or a laptop, just not selectable in the app. Never add `_template` or `_lib` to the app.
 
 The nine contract scripts are `veh_lock`, `veh_unlock`, `veh_unlock_safe`, `veh_trunk`, `veh_lights`, `veh_horn`, `veh_panic`, `veh_health_check`, `veh_info`. Optional extras (`veh_probe_*`) that transmit must be listed in `interlocked_scripts`.
 

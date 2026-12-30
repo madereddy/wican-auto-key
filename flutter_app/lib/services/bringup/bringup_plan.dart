@@ -142,7 +142,7 @@ List<String> _lines(String output) =>
 StepCheck? _httpProblem(int status) {
   if (status == 404) {
     return const StepCheck(StepVerdict.fail,
-        'Script not installed on this WiCAN. Deploy the pack (provision_wican.py --deploy-scripts) and retry.');
+        'Script not installed on this WiCAN. Install it in Setup → Install Scripts and retry.');
   }
   if (status == 409) {
     return const StepCheck(StepVerdict.warn, 'WiCAN was busy running another script. Retry in a few seconds.');
@@ -462,7 +462,7 @@ StepCheck batteryRule(double? volts, BringupStep step) {
 
 // ----------------------------------------------------------------- plans ----
 
-const _deploy = 'Deploy the pack from a computer first: '
+const _deploy = 'Install the scripts first: Setup → Install Scripts, or from a computer: '
     'python3 tools/provision_wican.py --vehicle <pack> --deploy-scripts --verify';
 
 BringupStep _identity(String pack) => BringupStep(

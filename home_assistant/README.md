@@ -9,7 +9,7 @@ Integrates WiCAN PRO v6-equipped vehicles into Home Assistant using two compleme
 
 2. **Active Vehicle Controls (`packages/wican_auto_key.yaml`):**
    - Exposes **Lock**, **Unlock**, **Dark-Lot Safe Unlock**, **Trunk / Tailgate**, **Welcome Lights**, **Horn Chirp**, **Emergency Panic**, and **DTC Health Scan** directly in Home Assistant via `rest_command` calling WiCAN PRO v6's `POST /api/scripts/run` endpoint.
-   - Uses `Authorization: Bearer !secret wican_primary_auth_header` (required on `6.0.0-beta.19+`—create a dedicated App Token under WiCAN Web UI → **All Settings → Web server → App tokens**).
+   - Uses `Authorization: Bearer !secret wican_primary_auth_header` (required on `6.0.0-beta.19+`—the WiCAN's web page only lists and revokes App Tokens, so create one with the admin password: `curl -u admin -H "Content-Type: application/json" -d '{"name":"Home Assistant"}' http://<wican>/api/auth/token`. It is shown once).
    - `POST /api/scripts/run` is synchronous (it answers when the script ends), so `rest_command` waits up to 15 s, past WiCAN's 10 s script budget.
    - **Blocked runs are reported, not treated as sent.** WiCAN answers HTTP 200 even when a script declined: the car-side RPM/speed interlock logs `BLOCKED: engine running (RPM=750)`, an inactive script logs `veh_lock: placeholder ...`, and a body ECU that answered with an error logs `NEGATIVE`. Every button goes through `script.wican_<car>_run_checked`, which reads the log the same way the phone app does and:
      - shows a persistent notification (*"Primary vehicle: Trunk blocked — The car-side safety check stopped it: engine running (RPM=750). Nothing was sent."*), cleared by the next successful command;

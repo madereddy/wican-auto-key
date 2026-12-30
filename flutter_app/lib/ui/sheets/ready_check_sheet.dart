@@ -15,6 +15,7 @@ Future<void> showReadyCheckSheet({
   required String vehicleName,
   required bool paired,
   required Future<ReadyCheckResult> Function() onCheck,
+  VoidCallback? onInstallScripts,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -28,6 +29,12 @@ Future<void> showReadyCheckSheet({
         vehicleName: vehicleName,
         paired: paired,
         onCheck: onCheck,
+        onInstallScripts: onInstallScripts == null
+            ? null
+            : () {
+                Navigator.pop(ctx);
+                onInstallScripts();
+              },
       ),
     ),
   );
@@ -38,6 +45,7 @@ class ReadyCheckSheetBody extends StatefulWidget {
   final String vehicleName;
   final bool paired;
   final Future<ReadyCheckResult> Function() onCheck;
+  final VoidCallback? onInstallScripts;
 
   const ReadyCheckSheetBody({
     super.key,
@@ -45,6 +53,7 @@ class ReadyCheckSheetBody extends StatefulWidget {
     required this.vehicleName,
     required this.paired,
     required this.onCheck,
+    this.onInstallScripts,
   });
 
   @override
@@ -92,6 +101,15 @@ class _ReadyCheckSheetBodyState extends State<ReadyCheckSheetBody> {
           ),
           const SizedBox(height: 8),
           for (final i in report.items) _ItemRow(i),
+          if (report.canInstallScripts && widget.onInstallScripts != null)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                key: const Key('ready_install_scripts'),
+                onPressed: _running ? null : widget.onInstallScripts,
+                child: const Text('Install Scripts'),
+              ),
+            ),
           const SizedBox(height: 10),
         ],
         if (error != null)

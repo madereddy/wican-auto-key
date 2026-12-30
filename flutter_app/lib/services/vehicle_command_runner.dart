@@ -54,6 +54,12 @@ abstract class WicanLink {
   Future<LinkResponse> getPage(String path);
 }
 
+/// The link as the script installer needs it: read and write WiCAN files.
+abstract class WicanFileLink {
+  Future<LinkResponse> getPage(String path);
+  Future<LinkResponse> post(String path, {required String contentType, List<int> body});
+}
+
 /// What the runner needs from the screen that owns it. Getters are read again
 /// at every step, so an identity verdict stored mid-run is seen by the second
 /// gate.
@@ -241,6 +247,15 @@ class VehicleCommandRunner {
           : const CommandOutcome(CommandStatus.ran);
     });
     return (pages: pages, outcome: outcome);
+  }
+
+  /// Lends the link to [body] with the same lifecycle as [run]. For installing
+  /// scripts (script_installer.dart); scripts themselves only run through [run].
+  Future<CommandOutcome> withLink(
+      String actionId, Future<CommandOutcome> Function(VehicleProfile car) body) async {
+    if (_busy) return const CommandOutcome(CommandStatus.busy, reason: 'Another command is running. Try again in a moment.');
+    final car = host.vehicle;
+    return _withLink(car, actionId, () => body(car));
   }
 
   /// Runs `veh_info` (read-only) and stores a conclusive verdict. Needs a live

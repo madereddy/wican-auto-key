@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //
 // [WicanLink] over the real HTTP-over-BLE client.
+import 'dart:typed_data';
+
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
 import '../protocol/wican_ble_http.dart';
 import 'vehicle_command_runner.dart';
 import 'walk_up_guard.dart';
 
-class BleWicanLink implements WicanLink {
+class BleWicanLink implements WicanLink, WicanFileLink {
   final WicanBleHttpClient client;
 
   BleWicanLink(this.client);
@@ -43,6 +45,13 @@ class BleWicanLink implements WicanLink {
   @override
   Future<LinkResponse> getPage(String path) async {
     final res = await client.get(path);
+    return LinkResponse(res.statusCode, res.bodyText, res.latency);
+  }
+
+  @override
+  Future<LinkResponse> post(String path, {required String contentType, List<int> body = const []}) async {
+    final res = await client.request(
+        method: 'POST', path: path, contentType: contentType, body: Uint8List.fromList(body));
     return LinkResponse(res.statusCode, res.bodyText, res.latency);
   }
 }

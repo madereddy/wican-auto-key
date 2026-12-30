@@ -262,10 +262,11 @@ void main() {
     await s.open(find.text('Activity'), 'activity_empty');
     await s.open(find.text('Check Engine'), 'check_engine_empty');
     await s.open(find.text('Is my WiCAN ready?'), 'ready_check');
+    await s.open(find.text('Install Scripts'), 'install_scripts');
     await s.open(find.text('Practice Mode'), 'practice');
     await s.open(find.byTooltip('View in 3D'), 'showroom');
     await s.open(find.text('Backup & Restore'), 'backup');
-    expect(s.shots, hasLength(14));
+    expect(s.shots, hasLength(15));
   });
 
   testWidgets('phone, paired with history: status cards, switcher, wizard', (t) async {
@@ -280,6 +281,7 @@ void main() {
     await s.open(find.text('Activity'), 'activity');
     await s.open(find.text('Check Engine'), 'check_engine');
     await s.open(find.text('Is my WiCAN ready?'), 'ready_check');
+    await s.open(find.text('Install Scripts'), 'install_scripts');
     await s.open(find.text('Walk-Up Unlock'), 'walkup');
   });
 

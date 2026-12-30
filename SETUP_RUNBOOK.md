@@ -9,18 +9,18 @@ Follow this sequence to flash, lock down, provision, and calibrate a **MeatPi Wi
 **On your computer**
 - [ ] Create the signing key: `python3 tools/setup_signing.py` (needs Java or Android Studio, and `gh auth login`). Back up the two files it names. Do this **before the first install**: an app signed with another key can't be updated later without uninstalling it.
 - [ ] Get the signed APK: on the phone, open the repository's **Releases** page on GitHub and download the `.apk` from the newest alpha. No new release after a merge means a check failed or the signing secrets are missing (see the CI run). (Or build it: `cd flutter_app && flutter build apk --release`.)
-- [ ] Rehearse the script upload against a simulated Corolla, so Step 3 is familiar (needs git, make and a C compiler):
+- [ ] Optional: rehearse the computer upload against a simulated Corolla (needs git, make and a C compiler; Step 3 only needs the phone):
   ```bash
   tools/berry_sim/build_berry.sh
   python3 tools/mock_wican_server.py --port 18080 --token demo123 --sim-car toyota_2015_main_body &
   python3 tools/provision_wican.py --host http://127.0.0.1:18080 --token demo123 --vehicle toyota_2015_main_body --backup --deploy-scripts --verify
   ```
-  It should end with *All 12 scripts verified*. Stop the server with `kill %1`.
+  It should end with *All 13 scripts verified*. Stop the server with `kill %1`.
 - [ ] Download the newest WiCAN PRO `.bin` from [meatpiHQ/wican-fw releases](https://github.com/meatpiHQ/wican-fw/releases): the WiCAN's own Wi-Fi has no internet.
 - [ ] Check that this computer or your phone can join a **WPA3** Wi-Fi network: the WiCAN's first setup accepts nothing older.
 
 **In your password manager** (never in this repository)
-- [ ] Wi-Fi password for the WiCAN (8–63 characters), admin password (8–64), and a 6-digit Bluetooth PIN that is not `123456`. Leave a place for the App Token.
+- [ ] Wi-Fi password for the WiCAN (8–63 characters), admin password (8–64), and a 6-digit Bluetooth PIN that is not `123456`. Only Home Assistant needs an App Token as well.
 
 **On each phone**
 - [ ] Install the signed APK. Add your cars (**Vehicles → Add from Vehicle Presets**), delete the ones you don't own, and set nicknames and paint.
@@ -54,19 +54,21 @@ Based on MeatPi's own pages: [Security update](https://docs.meatpi.com/wican-pro
 3. **Settings:**
    - **Settings → WiFi:** Check `@meatpi#` is gone (keep **AP + Station** if using Home Assistant on home Wi-Fi).
    - **Settings → Bluetooth LE:** Turn **Enabled = ON**, **Bonding = ON**, **SC Only = ON**, and replace factory passkey `123456` with a private 6-digit PIN (WiCAN keeps Bluetooth off until you do). Write it down: the page does not show it again.
-   - **Settings → Web server → App tokens:** Generate an App Token (required on `6.0.0-beta.19+`).
+   - **App Token:** not needed for the phone or the upload. The page only lists and revokes tokens; for Home Assistant see [`home_assistant/README.md`](home_assistant/README.md).
    - **Power Saving:** Keep **Sleep = ON**, set **Sleep voltage ≈ `12.2 V`** and **Sleep after = 30 min** (the maximum). Don't keep the default `13.1 V`, or the voltage Quick Setup proposes: both are above a resting battery, so the WiCAN would sleep soon after you park and walk-up would stop. MeatPi advises turning sleep off only on a bench supply. Enter the same voltage in the app (12V card → *WiCAN sleep voltage*).
    - **Automate → Settings:** Pause AutoPID polling below `13.0 V` so vehicle modules sleep cleanly.
    - **Scripts → Settings:** Turn **Enabled = ON**; CAN interface set to **Normal mode, 500 kbps**.
 
 ---
 
-## Step 3: One-Command Berry Script Upload & Backup (2 min)
-Pick your matching platform folder (`toyota_2015_main_body`, `honda_2015_micu`, `honda_2025_cgw`, or `toyota_2025_tnga`):
+## Step 3: Install the Scripts (2 min)
+**From the phone:** pair first (Step 4, parts 1–3), then **Setup → Install Scripts → Compare with the WiCAN**, check the list and tap **Install**. Stay near the car until it says the scripts are installed and checked. This turns walk-up off until the driveway test is done again.
+
+**Or from a computer** on the WiCAN's Wi-Fi, which also saves a backup of its state. Use the admin password. Pick your matching platform folder (`toyota_2015_main_body`, `honda_2015_micu`, `honda_2025_cgw`, or `toyota_2025_tnga`):
 ```bash
 python3 tools/provision_wican.py \
   --host http://192.168.0.10 \
-  --token YOUR_APP_TOKEN \
+  --password 'YOUR_ADMIN_PASSWORD' \
   --vehicle toyota_2015_main_body \
   --backup \
   --deploy-scripts \

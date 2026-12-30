@@ -35,6 +35,7 @@ import '../../services/screen_wakelock_service.dart';
 import '../../services/script_run_result.dart';
 import '../../services/signal_distance.dart';
 import '../../services/trouble_codes.dart';
+import '../../services/script_installer.dart';
 import '../../services/vehicle_command_runner.dart';
 import '../../services/ble_security_check.dart';
 import '../../services/storage_service.dart';
@@ -50,6 +51,7 @@ import '../sheets/diagnostics_sheet.dart';
 import '../sheets/drive_settings_sheet.dart';
 import '../sheets/health_scan_sheet.dart';
 import '../sheets/quick_controls_sheet.dart';
+import '../sheets/install_scripts_sheet.dart';
 import '../sheets/ready_check_sheet.dart';
 import '../sheets/safety_proximity_sheet.dart';
 import '../sheets/vehicle_share_sheet.dart';
@@ -85,6 +87,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
   final StorageService _storage = StorageService();
   late final WicanBleHttpClient _client;
   late final VehicleCommandRunner _runner;
+  late final ScriptInstaller _installer;
   late final ProximityCoordinator _coordinator;
   late final TelemetryService _telemetry;
   final ScreenWakelockService _wakelock = ScreenWakelockService();
@@ -179,7 +182,9 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
   void initState() {
     super.initState();
     _client = WicanBleHttpClient(onLog: _appendLog);
-    _runner = VehicleCommandRunner(link: BleWicanLink(_client), host: _commandHost());
+    final link = BleWicanLink(_client);
+    _runner = VehicleCommandRunner(link: link, host: _commandHost());
+    _installer = ScriptInstaller(runner: _runner, files: link, beforeFirstWrite: _distrustScripts);
     _coordinator = ProximityCoordinator();
     _coordinator.listenEvents(_onProximityEvent);
     _telemetry = TelemetryService(client: _client, onLog: _appendLog);
@@ -1245,6 +1250,65 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
         }
         return (report: report, error: null);
       },
+      onInstallScripts: () => unawaited(_openInstallScriptsSheet()),
+    );
+  }
+
+  /// The scripts on this car's WiCAN are about to change: walk-up must not run
+  /// them until the owner has repeated the driveway test.
+  Future<void> _distrustScripts(String vehicleId) async {
+    final i = _vehicles.indexWhere((v) => v.id == vehicleId);
+    if (i < 0 || !mounted) throw StateError('car removed');
+    final car = _vehicles[i];
+    setState(() => _vehicles[i] = car.copyWith(
+          drivewayTestConfirmed: false,
+          packIdentity: PackIdentity.unknown,
+          proximity: car.proximity.copyWith(enabled: false),
+        ));
+    await _storage.saveVehicles(_vehicles);
+    await _syncProximity();
+  }
+
+  Future<void> _openInstallScriptsSheet() async {
+    if (!mounted) return;
+    final vehicle = _vehicle;
+    final pack = vehicle.berryPack;
+    PackScripts? bundle;
+    if (pack != null && !_caps.isFallback) {
+      try {
+        bundle = PackScripts.tryParse(await rootBundle.loadString(PackScripts.assetFor(pack)));
+      } catch (e) {
+        _appendLog('Scripts for $pack: $e');
+      }
+    }
+    if (!mounted) return;
+    final scripts = bundle;
+    await showInstallScriptsSheet(
+      context: context,
+      vehicleName: vehicle.displayName,
+      cannotInstall: scripts == null
+          ? 'This app has no scripts for this car.'
+          : vehicle.bleDeviceId == null
+              ? 'Pair this car\'s WiCAN first (Setup, WiCAN Adapter).'
+              : null,
+      onCompare: () => _installer.compare(scripts!),
+      onInstall: (plan, onProgress) async {
+        final r = await _installer.install(plan, onProgress: onProgress);
+        // The sheet may have been closed meanwhile.
+        _setToast(r.ok ? 'Scripts installed' : 'Scripts not fully installed', ok: r.ok);
+        if (r.written > 0) {
+          _recordActivity(
+            vehicle.id,
+            ActivityEntry(
+              at: DateTime.now(),
+              kind: ActivityKind.info,
+              title: r.ok ? 'Scripts installed' : 'Script install incomplete',
+              detail: 'Walk-up is off until the driveway test is done again.',
+            ),
+          );
+        }
+        return r;
+      },
     );
   }
 
@@ -1761,7 +1825,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
     }
     if (identity.state == PackIdentityState.missing && !_caps.isFallback) {
       notes.add((
-        'Tip: install veh_info on the WiCAN (provision_wican.py --deploy-scripts) so the app can confirm its scripts match this car',
+        'Tip: use Setup → Install Scripts so the app can confirm the WiCAN\'s scripts match this car',
         AppColors.textTertiary,
       ));
     }
@@ -2037,6 +2101,12 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
               title: 'Bring-Up Checklist',
               subtitle: 'First time at the car, step by step',
               onTap: _openBringupWizard,
+            ),
+            MenuRow(
+              icon: Icons.install_mobile_rounded,
+              title: 'Install Scripts',
+              subtitle: 'Puts this car\'s scripts on its WiCAN',
+              onTap: () => unawaited(_openInstallScriptsSheet()),
             ),
             MenuRow(
               icon: Icons.fact_check_outlined,
