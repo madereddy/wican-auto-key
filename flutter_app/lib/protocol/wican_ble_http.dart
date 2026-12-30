@@ -234,13 +234,41 @@ class WicanBleHttpClient implements TelemetryReader {
   /// Opens the link, or throws with NO link left behind: a half-open one
   /// (e.g. pairing refused) would keep the WiCAN invisible to every phone and
   /// off Wi-Fi, while [isConnected] says false and nobody releases it.
+  ///
+  /// A link that drops while it is being set up is opened once more: nothing
+  /// has been sent yet, so no command can run twice. Not when the
+  /// WiCAN refused, after a slow failure (car out of range) or a [disconnect] meanwhile.
   Future<void> connect(BluetoothDevice device) async {
-    await disconnect();
+    final attempt = ++_connectAttempt;
+    await _close();
+    final watch = Stopwatch()..start();
+    try {
+      await _openOrClose(device);
+    } catch (e) {
+      final retry = _droppedInSetup && e is! WicanPairingException && watch.elapsed < _retryWithin;
+      if (!retry || attempt != _connectAttempt) rethrow;
+      _log('Connection dropped during setup ($e). Trying once more...');
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      if (attempt != _connectAttempt) rethrow;
+      await _openOrClose(device);
+    }
+  }
+
+  static const Duration _retryWithin = Duration(seconds: 8);
+
+  /// Goes up with every [connect] and [disconnect]: an older connect must not
+  /// reopen the link.
+  int _connectAttempt = 0;
+  bool _droppedInSetup = false;
+
+  Future<void> _openOrClose(BluetoothDevice device) async {
     try {
       await _open(device);
     } catch (_) {
+      // Read before closing: a WiCAN that refused is still connected here.
+      _droppedInSetup = device.isDisconnected;
       _device = device; // cleared by a link loss or never set: drop it anyway
-      await disconnect();
+      await _close();
       rethrow;
     }
   }
@@ -349,7 +377,12 @@ class WicanBleHttpClient implements TelemetryReader {
   }
 
   /// [queue] false: do not wait for a Bluetooth operation still under way.
-  Future<void> disconnect({bool queue = true}) async {
+  Future<void> disconnect({bool queue = true}) {
+    _connectAttempt++;
+    return _close(queue: queue);
+  }
+
+  Future<void> _close({bool queue = true}) async {
     _failPending(StateError('Disconnected by client'));
     await _rxSub?.cancel();
     await _connSub?.cancel();

@@ -55,6 +55,11 @@ final class FakeWican extends fbp.FlutterBluePlusPlatform {
   String? corrupts;
   int? answerAllWith;
 
+  /// The link drops this many times while the app is still setting it up.
+  int dropsInSetup = 0;
+  int connects = 0;
+  void Function()? onSetupDrop;
+
   Map<String, dynamic>? _head;
   final _body = <int>[];
   int _frames = 0;
@@ -63,7 +68,8 @@ final class FakeWican extends fbp.FlutterBluePlusPlatform {
     files.clear();
     requests.clear();
     enabled = true;
-    maxBodyFrames = uploads = 0;
+    maxBodyFrames = uploads = dropsInSetup = connects = 0;
+    onSetupDrop = null;
     refuses = corrupts = null;
     dropAfterUploads = answerAllWith = null;
   }
@@ -99,6 +105,7 @@ final class FakeWican extends fbp.FlutterBluePlusPlatform {
 
   @override
   Future<bool> connect(fbp.BmConnectRequest request) async {
+    connects++;
     _state(request.remoteId, true);
     _mtu.add(fbp.BmMtuChangedResponse(remoteId: request.remoteId, mtu: 517));
     return true;
@@ -138,6 +145,12 @@ final class FakeWican extends fbp.FlutterBluePlusPlatform {
   @override
   Future<bool> discoverServices(fbp.BmDiscoverServicesRequest request) async {
     final id = request.remoteId;
+    if (dropsInSetup > 0) {
+      dropsInSetup--;
+      _state(id, false);
+      onSetupDrop?.call();
+      return true;
+    }
     _disc.add(fbp.BmDiscoverServicesResult(
       remoteId: id,
       services: [
@@ -401,6 +414,38 @@ void main() {
     await link.disconnect();
   });
 
+  group('the link drops while it is being set up (nothing sent yet)', () {
+    const id = 'AA:BB:CC:DD:EE:FF';
+
+    test('once: the app connects again and the request goes out once', () async {
+      final client = WicanBleHttpClient();
+      final link = BleWicanLink(client);
+      wican.dropsInSetup = 1;
+      await link.connect(id);
+      expect(wican.connects, 2);
+      expect((await client.get('/api/scripts')).statusCode, 200);
+      expect(wican.requests, ['GET /api/scripts']);
+      await link.disconnect();
+    });
+
+    test('twice: it gives up, with no link left open', () async {
+      final client = WicanBleHttpClient();
+      wican.dropsInSetup = 5;
+      await expectLater(BleWicanLink(client).connect(id), throwsA(anything));
+      expect(wican.connects, 2);
+      expect(client.isConnected, isFalse);
+      expect(wican.requests, isEmpty);
+    });
+
+    test('no second try once the app itself has disconnected', () async {
+      final client = WicanBleHttpClient();
+      wican.dropsInSetup = 1;
+      wican.onSetupDrop = () => unawaited(client.disconnect());
+      await expectLater(BleWicanLink(client).connect(id), throwsA(anything));
+      expect(wican.connects, 1);
+    });
+  });
+
   test('a script this firmware cannot compile stops everything before the first write', () async {
     final r = Rig(wican);
     final plan = await r.plan();
@@ -458,7 +503,7 @@ void main() {
   });
 
   testWidgets('sheet: compare, warn about another car, install, compare again', (t) async {
-    t.view.physicalSize = const Size(720, 2400);
+    t.view.physicalSize = const Size(720, 3200);
     t.view.devicePixelRatio = 2;
     addTearDown(t.view.reset);
     final plan = InstallPlan(
