@@ -486,11 +486,49 @@ class TelemetryUnits {
   }
 }
 
+/// Why WiCAN is not polling the car right now, from `GET /api/autopid`, or null
+/// while it polls (or does not say). v6 reports it under `stats`; the flat
+/// `paused` / `pause_reason` form is still read too.
+String? autopidPauseReasonOf(Map<String, dynamic> body) {
+  final stats = body['stats'];
+  if (stats is Map) {
+    if (stats['paused_voltage'] == true) return 'paused, 12 V below its limit';
+    if (stats['paused_client'] == true) return 'paused, another app is reading the car';
+    if (stats['paused_diag'] == true) return 'paused, a script or diagnostic tool is busy';
+    if (stats['paused_bus'] == true) return 'paused, car uses another protocol';
+    if (stats['running'] == false) return 'not running';
+    return null;
+  }
+  final reason = body['pause_reason'] ?? body['reason'] ?? body['state'];
+  if (reason is! String) return null;
+  return body['paused'] == true || reason.toLowerCase().contains('paused') ? reason : null;
+}
+
 /// Normalizes heterogeneous WiCAN PRO `GET /api/autopid/data` payloads into
 /// canonical sensors + rolling 60-point sparkline histories, while preserving
 /// ANY unknown/custom AutoPID keys automatically.
 class TelemetryParser {
   static const int maxHistoryPoints = 60;
+
+  /// The names WiCAN PRO v6 gives its own standard PIDs
+  /// (`GET /api/autopid/std_table`), lower case.
+  static const Map<String, String> _wicanNames = {
+    'enginerpm': CanonicalSensor.rpm,
+    'vehiclespeed': CanonicalSensor.speedKmh,
+    'enginecoolanttemp': CanonicalSensor.coolantTempC,
+    'engineoiltemp': CanonicalSensor.oilTempC,
+    'intakeairtemperature': CanonicalSensor.intakeAirTempC,
+    'ambientairtemp': CanonicalSensor.ambientTempC,
+    'controlmodulevolt': CanonicalSensor.batteryVoltage,
+    'calcengineload': CanonicalSensor.engineLoadPct,
+    'throttleposition': CanonicalSensor.throttlePct,
+    'mafairflowrate': CanonicalSensor.mafGramsPerSec,
+    'shortfueltrimbank1': CanonicalSensor.stftPct,
+    'longfueltrimbank1': CanonicalSensor.ltftPct,
+    'fueltanklevel': CanonicalSensor.fuelLevelPct,
+    'timingadvance': CanonicalSensor.timingAdvanceDeg,
+    'intakemaniabspress': CanonicalSensor.mapKpa,
+  };
 
   final Map<String, ListQueue<double>> _histories = {};
   final Map<String, double> _mins = {};
@@ -503,6 +541,9 @@ class TelemetryParser {
   }
 
   static String? matchCanonicalId(String rawKey) {
+    final wican = _wicanNames[rawKey.toLowerCase()];
+    if (wican != null) return wican;
+
     final norm = rawKey
         .toLowerCase()
         .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
@@ -521,7 +562,7 @@ class TelemetryParser {
     if ((norm.contains('oil') && norm.contains('temp')) || norm == 'eot' || norm == '5c_engine_oil_temp') {
       return CanonicalSensor.oilTempC;
     }
-    if (norm.contains('cvt') || norm.contains('trans') || norm == 'atf' || norm == 'atf_temp' || norm == 'tft') {
+    if (norm.contains('cvt') || (norm.contains('trans') && !norm.contains('gear')) || norm == 'atf' || norm == 'atf_temp' || norm == 'tft') {
       return CanonicalSensor.cvtTempC;
     }
     if (norm.contains('intake') && norm.contains('temp') || norm == 'iat' || norm == '0f_intake_air_temp') {
@@ -587,11 +628,21 @@ class TelemetryParser {
         ? flatData['autopid_data'] as Map<String, dynamic>
         : flatData;
 
+    // A loosely matched name (AbsThrottlePosB) must not replace WiCAN's own
+    // value for that sensor (ThrottlePosition).
+    final named = {
+      for (final e in source.entries)
+        if (_parseNum(e.value) != null) _wicanNames[e.key.toLowerCase()],
+    };
+
     for (final entry in source.entries) {
       final val = _parseNum(entry.value);
       if (val == null) continue;
 
-      final canonical = matchCanonicalId(entry.key);
+      var canonical = matchCanonicalId(entry.key);
+      if (named.contains(canonical) && !_wicanNames.containsKey(entry.key.toLowerCase())) {
+        canonical = null;
+      }
       final id = canonical ?? 'custom_${entry.key.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '_')}';
       final meta = canonical != null ? kKnownSensors[canonical] : null;
 

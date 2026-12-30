@@ -133,15 +133,7 @@ class TelemetryService {
           if (apRes.isOk) {
             final apJson = jsonDecode(apRes.bodyText);
             if (apJson is Map<String, dynamic>) {
-              final paused = apJson['paused'];
-              final reason = apJson['pause_reason'] ?? apJson['reason'] ?? apJson['state'];
-              if (paused == true && reason is String) {
-                _lastPauseReason = reason;
-              } else if (reason is String && reason.toLowerCase().contains('paused')) {
-                _lastPauseReason = reason;
-              } else {
-                _lastPauseReason = null;
-              }
+              _lastPauseReason = autopidPauseReasonOf(apJson);
             }
           }
         } catch (_) {}

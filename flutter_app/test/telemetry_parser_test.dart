@@ -40,6 +40,69 @@ void main() {
       );
     });
 
+    test('Reads the names WiCAN gives its own standard PIDs', () {
+      // Names from the WiCAN PRO v6 docs (GET /api/autopid/std_table).
+      final snap = TelemetryParser().ingest({
+        'EngineRPM': 1850,
+        'VehicleSpeed': 42,
+        'EngineCoolantTemp': 90,
+        'EngineOilTemp': 95,
+        'IntakeAirTemperature': 31,
+        'AmbientAirTemp': 22,
+        'ControlModuleVolt': 14.1,
+        'CalcEngineLoad': 35,
+        'ThrottlePosition': 18,
+        'MAFAirFlowRate': 7.5,
+        'ShortFuelTrimBank1': -1.5,
+        'LongFuelTrimBank1': 2.5,
+        'FuelTankLevel': 60,
+        'TimingAdvance': 12,
+        'IntakeManiAbsPress': 40,
+      });
+      double? v(String id) => snap[id]?.metricValue;
+      expect(snap.rpm, 1850);
+      expect(snap.speedKmh, 42);
+      expect(v(CanonicalSensor.coolantTempC), 90);
+      expect(v(CanonicalSensor.oilTempC), 95);
+      expect(v(CanonicalSensor.intakeAirTempC), 31);
+      expect(v(CanonicalSensor.ambientTempC), 22);
+      expect(v(CanonicalSensor.batteryVoltage), 14.1);
+      expect(v(CanonicalSensor.engineLoadPct), 35);
+      expect(v(CanonicalSensor.throttlePct), 18);
+      expect(v(CanonicalSensor.mafGramsPerSec), 7.5);
+      expect(v(CanonicalSensor.stftPct), -1.5);
+      expect(v(CanonicalSensor.ltftPct), 2.5);
+      expect(v(CanonicalSensor.fuelLevelPct), 60);
+      expect(v(CanonicalSensor.timingAdvanceDeg), 12);
+      expect(v(CanonicalSensor.mapKpa), 40);
+    });
+
+    test('A look-alike value never replaces the real sensor', () {
+      final snap = TelemetryParser().ingest({
+        'VehicleSpeed': 42,
+        'gps_speed': 7,
+        'ThrottlePosition': 18,
+        'AbsThrottlePosB': 77,
+        'TransmissionActualGear': 3,
+      });
+      expect(snap.speedKmh, 42);
+      expect(snap[CanonicalSensor.throttlePct]?.metricValue, 18);
+      expect(snap['custom_absthrottleposb']?.metricValue, 77);
+      expect(snap.cvtTempC, isNull); // a gear is not a temperature
+    });
+
+    test('Says why WiCAN is not polling the car', () {
+      Map<String, dynamic> stats(Map<String, dynamic> s) => {'stats': s};
+      expect(autopidPauseReasonOf(stats({'running': true, 'paused_voltage': false})), isNull);
+      expect(autopidPauseReasonOf(stats({'running': false, 'paused_voltage': true})), contains('12 V'));
+      expect(autopidPauseReasonOf(stats({'running': false, 'paused_client': true})), contains('another app'));
+      expect(autopidPauseReasonOf(stats({'running': false, 'paused_diag': true})), contains('diagnostic'));
+      expect(autopidPauseReasonOf(stats({'running': false, 'paused_bus': true})), contains('protocol'));
+      expect(autopidPauseReasonOf(stats({'running': false})), 'not running');
+      expect(autopidPauseReasonOf({'paused': true, 'pause_reason': 'voltage'}), 'voltage');
+      expect(autopidPauseReasonOf(const {}), isNull);
+    });
+
     test('Raises critical alerts for coolant overheat and alternator failure while running', () {
       final parser = TelemetryParser();
       final snap = parser.ingest({
