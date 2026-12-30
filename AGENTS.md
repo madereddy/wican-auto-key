@@ -21,7 +21,7 @@ This file provides architecture, invariants, safety rules, and workflows for AI 
      - `veh_panic` — Emergency deterrent (5 atomic horn + headlight cycles, ends OFF)
      - `veh_health_check` — Read-only OBD Mode 03 / Mode 07 DTC scan
      - `veh_info` — Read-only identity: logs `{"wican_auto_key_pack":"<pack>","contract":1}` (no `can_tx`/`uds(`)
-   - Every pack also ships a **`vehicle.json` capability manifest** (schema 1): `support_tier` (`full`/`partial`/`telemetry_only`), `allowed_can_tx_ids`, `interlocked_scripts`, and a per-script status `verified` (proven on a real car) / `unverified` (real frames, not yet confirmed) / `placeholder` (does nothing) / `unsupported`. Never mark a script `verified` without `verified_by`/`verified_on`. `tools/sync_pack_manifests.py` copies manifests into `flutter_app/assets/packs/` (CI fails if stale).
+   - Every pack also ships a **`vehicle.json` capability manifest** (schema 1): `support_tier` (`full`/`partial`/`telemetry_only`), `allowed_can_tx_ids`, `interlocked_scripts`, and a per-script status `verified` (proven on a real car) / `unverified` (real frames, not yet confirmed) / `placeholder` (does nothing) / `unsupported`. Never mark a script `verified` without `verified_by`/`verified_on`. `tools/sync_pack_manifests.py` copies manifests into `flutter_app/assets/packs/` and the scripts into `flutter_app/assets/pack_scripts/` (CI fails if stale): run it after every script or manifest change.
 2. **Cross-Platform Flutter App (`flutter_app/`)** talks to any vehicle's WiCAN PRO over **HTTP-over-BLE** (`POST /api/scripts/run` with `{"name": "veh_*"}`).
    - **NEVER hardcode vehicle-specific CAN IDs or hex payloads in Flutter/Dart.** Add new vehicles via `VehicleProfile` and new `berry_scripts/<vehicle>/` folders.
 
@@ -151,6 +151,7 @@ wican-auto-key/
 │   │   │   ├── walk_up_explainer.dart       # Pure: why a walk-up did not unlock
 │   │   │   ├── signal_distance.dart         # Pure: dBm -> "about 4 ft" (text only, never a decision)
 │   │   │   ├── ready_check.dart             # Pure: "Is my WiCAN ready?" rules (twin of settings_problems)
+│   │   │   ├── script_installer.dart        # Pure: compare / install the pack's scripts over BLE (section 19)
 │   │   │   ├── trouble_codes.dart           # Pure: veh_health_check output -> codes in plain words + scan log
 │   │   │   ├── practice/practice_session.dart # Pure: pretend car behind the real runner, router and gates
 │   │   │   ├── vehicle_command_runner.dart  # Foreground run path: gate/connect/identity/run/lock state/release (no UI)
@@ -350,3 +351,11 @@ python3 tools/ble_ping_test.py --run-script veh_lights
 - One JSON file (`kind: wican-auto-key-backup`, `v: 1`) with cars, drive settings and per-car history (battery, activity, scans, bring-up). Cars go through `VehicleShareCodec.toPayloadMap` / `profileFromMap`, so section 12's rules hold: no BLE ids/names or secrets, values clamped, walk-up OFF, driveway test and identity to be redone. Vehicle ids are kept so history matches. New per-car data must be added to `CarHistory`.
 - `RestorePlan` never replaces a car that is paired on this phone, and drops only untouched starter cars. Restoring merges history (twice = once) and runs only after the preview is confirmed.
 - Tests: `test/app_backup_test.dart`.
+
+## 19. Install Scripts From the Phone (`lib/services/script_installer.dart`, `install_scripts_sheet.dart`)
+
+- The phone twin of `provision_wican.py --deploy-scripts`: compare, show the list, compile ALL scripts (`/api/scripts/check`), upload, read each file back. It uses `VehicleCommandRunner.withLink`, so the link lifecycle and busy rules are those of every command. It writes only `/data/scripts/veh_*.be`, never a WiCAN setting, and runs no script but `veh_info`.
+- **Order matters:** `beforeFirstWrite` (dashboard `_distrustScripts`) turns walk-up off, clears the driveway test and the cached identity BEFORE the first upload, and a failure there writes nothing. `veh_info` is uploaded last, so another car's identity blocks commands until the install is complete.
+- A stopped install is reported as incomplete, never as installed; comparing and installing again writes only what is left. Another car's scripts are named before they are replaced.
+- `WicanBleHttpClient._cleanupRefs` must cancel its listeners: the plugin's streams outlive a dropped link, and a leftover listener hands the next connection every frame twice (*Duplicate RSP head*).
+- Tests: `test/script_installer_test.dart` runs the real client and runner against a WiCAN faked at the Bluetooth plugin (body counters, multi-frame uploads, link loss).

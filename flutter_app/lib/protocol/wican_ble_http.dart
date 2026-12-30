@@ -363,6 +363,10 @@ class WicanBleHttpClient implements TelemetryReader {
   }
 
   void _cleanupRefs() {
+    // The plugin's streams outlive the link: a listener left behind after a
+    // link loss would hand the next connection every frame twice.
+    unawaited(_rxSub?.cancel());
+    unawaited(_connSub?.cancel());
     _rxSub = null;
     _connSub = null;
     _httpOutChar = null;

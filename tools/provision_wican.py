@@ -192,7 +192,7 @@ def _main() -> int:
     print(f"==> Step 2: Reaching WiCAN PRO at {args.host}...")
     status, info_raw = client.request("GET", "/api/info")
     if status == 401:
-        print("ERROR: HTTP 401 Unauthorized. Create an App Token in WiCAN Web UI (Settings > Web server > App tokens) and pass --token.", file=sys.stderr)
+        print("ERROR: HTTP 401 Unauthorized. Pass --password <admin password> (or --token <app token>).", file=sys.stderr)
         return 1
     if not (200 <= status < 300):
         print(f"ERROR: GET /api/info failed (HTTP {status}): {info_raw}", file=sys.stderr)

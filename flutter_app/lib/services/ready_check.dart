@@ -27,7 +27,10 @@ class ReadyItem {
   /// Which setting to change, where; '' when there is nothing to do.
   final String fix;
 
-  const ReadyItem(this.title, this.level, this.detail, [this.fix = '']);
+  /// The app can fix it itself: Setup, Install Scripts.
+  final bool installScripts;
+
+  const ReadyItem(this.title, this.level, this.detail, [this.fix = '', this.installScripts = false]);
 }
 
 class ReadyReport {
@@ -39,6 +42,7 @@ class ReadyReport {
   const ReadyReport(this.items, {this.sleepVolts});
 
   int _count(ReadyLevel l) => items.where((i) => i.level == l).length;
+  bool get canInstallScripts => items.any((i) => i.installScripts);
   bool get ready => _count(ReadyLevel.fix) == 0 && _count(ReadyLevel.unknown) == 0;
 
   String get headline {
@@ -115,7 +119,7 @@ ReadyItem _scripts(LinkResponse? r, VehicleCapabilities caps, PackIdentity ident
   const title = 'Car scripts';
   if (identity.isMismatch) {
     return ReadyItem(title, ReadyLevel.fix, 'The scripts on this WiCAN are for another car (${identity.detectedPack}).',
-        'Install the scripts for ${caps.displayName} from the laptop (provision_wican.py --deploy-scripts).');
+        'If it is plugged into this car, install the scripts for ${caps.displayName}.', true);
   }
   final page = _json(r);
   final list = page?['scripts'];
@@ -137,7 +141,7 @@ ReadyItem _scripts(LinkResponse? r, VehicleCapabilities caps, PackIdentity ident
   ];
   if (missing.isNotEmpty) {
     return ReadyItem(title, ReadyLevel.fix, 'Not installed: ${missing.join(', ')}.',
-        'Install them from the laptop (provision_wican.py --deploy-scripts).');
+        'Install them from this phone.', true);
   }
   final budget = page['max_runtime_ms'];
   if (budget is num && budget < 10000) {
