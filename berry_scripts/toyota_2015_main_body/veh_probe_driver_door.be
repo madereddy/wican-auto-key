@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0
-# Toyota Main Body ECU (0x750, Sub-ECU 0x40) — driver-door-only unlock CANDIDATE.
+# Toyota Main Body ECU (0x750, Sub-ECU 0x40) — driver-door-only unlock test.
 #
-# Purpose: try the one published driver-door-only frame on this car before
-# searching bit by bit with veh_probe_body. UNVERIFIED on the Corolla.
+# Purpose: try the driver-door-only frame that veh_unlock_safe uses, without
+# the lights. Confirmed by the owner on one 2015 Corolla (2026-12-30), after
+# locking from the APP; after a key-fob lock that car accepts the frame but no
+# door unlocks. Other cars: unverified.
 #
 # Source: PriusChat "Door lock code via CAN", post by ErikJ (May 2018), Prius
 # Plug-in. That post's lock-all, unlock-all and hatch frames are the same ones
@@ -13,8 +15,8 @@
 # only when nothing answered (bus still waking up), so the log also shows
 # whether one frame is enough.
 #
-# If ONLY the driver door unlocks: put DRIVER_FRAME into UNLOCK_FRAME in
-# veh_unlock_safe.be and re-upload. Until then walk-up unlocks all doors.
+# If another door unlocks, or none: keep walk-up off and search the frame with
+# veh_probe_body, then change UNLOCK_FRAME in veh_unlock_safe.be.
 
 import string
 

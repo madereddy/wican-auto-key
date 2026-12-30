@@ -21,6 +21,7 @@
     }
   ],
   "support_tier": "full",
+  "owner_note": "On a 2015 Corolla: lock from this app, not with the key fob. After a fob lock the car ignores the app's Unlock and walk-up until you unlock it with the fob.",
   "allowed_can_tx_ids": [
     "0x750"
   ],
@@ -29,33 +30,37 @@
     "veh_trunk",
     "veh_probe_body",
     "veh_probe_lockstate",
-    "veh_probe_driver_door"
+    "veh_probe_driver_door",
+    "veh_probe_lockstate_31",
+    "veh_probe_lockstate_61",
+    "veh_probe_lockstate_91",
+    "veh_probe_lockstate_c1"
   ],
   "capabilities": {
     "veh_lock": {
       "status": "unverified",
-      "notes": "Frame 30 11 00 80 is community-known for this platform; not yet confirmed on the car.",
+      "notes": "Frame 30 11 00 80. Worked for the owner of a 2015 Corolla on 2026-12-30; no CAN trace recorded yet.",
       "verified_by": null,
       "verified_on": null,
       "firmware": null
     },
     "veh_unlock": {
       "status": "unverified",
-      "notes": "Frame 30 11 00 40 is community-known for this platform; not yet confirmed on the car. Car-asleep wake-up behaviour unknown.",
+      "notes": "Frame 30 11 00 40. Worked for the owner of a 2015 Corolla on 2026-12-30 up to 5 minutes after an app lock (alarm silent). Does nothing after a key-fob lock. Longer waits untested; no CAN trace yet.",
       "verified_by": null,
       "verified_on": null,
       "firmware": null
     },
     "veh_unlock_safe": {
       "status": "unverified",
-      "notes": "Unlocks ALL doors until the driver-door-only frame is confirmed on the car (veh_probe_driver_door, README step 7). OBD RPM/speed interlock fails closed. OEM alarm behaviour when unlocking over 0x750 while armed is unknown (SAFETY_AND_CALIBRATION.md Phase 2).",
+      "notes": "Unlocks the DRIVER DOOR ONLY (30 11 00 20). That frame worked for the owner of a 2015 Corolla on 2026-12-30 through veh_probe_driver_door, after an app lock; this script with it, the car asleep overnight and other cars are untested. Does nothing after a key-fob lock. Blocked with the engine idling on the car.",
       "verified_by": null,
       "verified_on": null,
       "firmware": null
     },
     "veh_trunk": {
       "status": "unverified",
-      "notes": "Trunk frame (30 11 00 00 80) is an unverified guess; interlocked on RPM/speed.",
+      "notes": "Frame 30 11 00 00 80. Worked for the owner of a 2015 Corolla on 2026-12-30, engine off, also after a key-fob lock; blocked with the engine idling. No CAN trace recorded yet.",
       "verified_by": null,
       "verified_on": null,
       "firmware": null
@@ -90,7 +95,7 @@
     },
     "veh_info": {
       "status": "unverified",
-      "notes": "Read-only identity script; not yet run on a real WiCAN.",
+      "notes": "Read-only identity script. Ran on a real WiCAN PRO on 2026-12-30.",
       "verified_by": null,
       "verified_on": null,
       "firmware": null

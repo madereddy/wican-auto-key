@@ -86,7 +86,7 @@ void main() {
         expect(voltageBlocksRun(r.volts, cfg.runningVoltageCutoff), isFalse, reason: k);
         expect(r.result.kind, ScriptRunKind.done, reason: k);
         expect(recorded(r), isFalse);
-        expect(r.after['doors'], 'unlocked');
+        expect(r.after['doors'], 'driver_unlocked', reason: 'the other doors stay locked');
       }
     });
 

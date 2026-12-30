@@ -141,6 +141,8 @@ void main() {
 
   testWidgets('lock-state: the third read compares with the two saved reads', (t) async {
     final plan = bringupPlanFor('toyota_2015_main_body');
+    final ranges = plan.step('lockstate_locked')!.moreScripts;
+    expect(ranges, hasLength(4));
     final car = FakeCar({});
     await t.pumpWidget(host(plan, car));
     for (final (step, fixture) in [
@@ -149,11 +151,16 @@ void main() {
       ('lockstate_relocked', 'corolla_lockstate_relocked'),
     ]) {
       car.outputs['veh_probe_lockstate'] = fx[fixture] as String;
+      for (final x in ranges) {
+        car.outputs[x] = 'lockprobe: done LIDs';
+      }
       await open(t, step);
       await tapKey(t, 'confirm_$step');
       await tapKey(t, 'run_$step');
     }
-    expect(car.runs, List.filled(3, 'veh_probe_lockstate'));
+    final read = ['veh_probe_lockstate', ...ranges];
+    expect(car.runs, [...read, ...read, ...read]);
+    expect(saved.recordOf('lockstate_locked').output, contains('lockprobe: done LIDs'));
     final r = saved.recordOf('lockstate_relocked');
     expect(r.verdict, StepVerdict.pass);
     expect(r.summary, contains('21 05 byte 4: locked 0x80, unlocked 0x00'));

@@ -86,7 +86,7 @@ With the vehicle parked, parking brake set, and driver's window rolled down:
 2. **Open pairing:** press the WiCAN's button briefly (LED breathes blue). A new phone can pair for **5 minutes**, and pairing closes after each phone, so press it again for the second one. After three failed tries in a row WiCAN makes you wait; unplugging it ends the wait.
 3. Add your vehicle from **Vehicles → Add from Vehicle Presets** (or custom), pair using your private 6-digit BLE PIN, and check off the security checklist.
 4. Verify **Lock**, **Unlock**, **Lights**, and **Hold Trunk** (confirm `veh_trunk` blocks while idling in Park).
-5. **OEM Armed-Alarm Check:** Lock with the factory key fob, wait 60 s until the security LED blinks slowly, run `veh_unlock_safe`, and open the driver's door from outside—confirm the factory alarm stays silent.
+5. **OEM Armed-Alarm Check:** Lock **from the app** (after a fob lock a 2015 Corolla ignores the app's Unlock), wait 60 s, run `veh_unlock_safe`, and open the driver's door from outside. Confirm that it unlocked and the factory alarm stayed silent.
 6. Run **Sensors & Health → Scan DTCs** (`veh_health_check`) and confirm zero new fault codes.
 7. *(Optional — Driver-Door-Only Unlock):* On the Corolla, first run `veh_probe_driver_door` (pack README step 7). If it doesn't open only the driver door, capture **Main Body → Active Test → Driver Door Unlock** via Techstream J2534 and decode with:
    ```bash
@@ -97,7 +97,7 @@ With the vehicle parked, parking brake set, and driver's window rolled down:
 
 ## Step 5: Enable Live Sensors (AutoPID) (3 min)
 1. With ignition ON, open WiCAN Web UI → **Automate → Parameters → Scan PIDs**.
-2. Enable the standard PIDs listed in `berry_scripts/toyota_2015_main_body/autopid_toyota_2015_reference.json` and click **Apply Configuration**.
+2. Turn on **Automate → Settings → Enabled** and **Poll standard PIDs**, tick the rows to read (WiCAN calls them `EngineRPM`, `VehicleSpeed`, `EngineCoolantTemp`, …; `berry_scripts/toyota_2015_main_body/autopid_toyota_2015_reference.json` lists the PIDs) and click **Apply Configuration**.
 3. For Toyota ATF/CVT temperature, test Custom PID `2182` (`7E0`/`7E8`) on a cold start and confirm it matches ambient temperature before saving.
 
 ---
@@ -105,7 +105,7 @@ With the vehicle parked, parking brake set, and driver's window rolled down:
 ## Step 6: Purse / Pocket RSSI Calibration (5 min)
 1. Pair each driver's phone (WiCAN remembers up to **3 phones**; open pairing again for each one) and tap **Disable Android Battery Optimization** inside **Walk-Up Unlock**.
 2. Stand right at the driver's door handle with the phone inside a purse or pocket → **Walk-Up Unlock → Measure Live → Set Here** (typically `-58` to `-66 dBm`).
-3. Lock the car, walk out of BLE range for **2 minutes** (> 90 s away-cooldown), then walk back to the door handle without touching the screen to confirm smooth automatic unlock.
+3. Lock the car from the app, walk out of BLE range for **2 minutes** (> 90 s away-cooldown), then walk back to the door handle without touching the screen to confirm smooth automatic unlock.
 
 ---
 

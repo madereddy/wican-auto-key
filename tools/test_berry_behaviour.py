@@ -431,10 +431,20 @@ class DriverDoorProbeTests(unittest.TestCase):
         res = self.run_probe({"can_tx_refused": True})
         self.assertTrue(res.logs[-1].startswith("BLOCKED"), res.logs)
 
-    def test_walk_up_still_unlocks_all_doors_until_confirmed(self):
+    def test_walk_up_opens_only_the_driver_door_the_way_the_probe_does(self):
         src = (BERRY_DIR / "toyota_2015_main_body" / "veh_unlock_safe.be").read_text(encoding="utf-8")
-        self.assertIn(f"var UNLOCK_FRAME   = '{self.ALL_DOORS}'", src)
-        self.assertNotIn(f"= '{self.FRAME}'", src)
+        for scenario, times in (({"rx": "40 02 70 11"}, 1), ({"rx": "40 03 7F 30 12"}, 1), (None, 2)):
+            with self.subTest(scenario=scenario):
+                sent = [e[3] for e in run_script(src, scenario).can_tx]
+                self.assertEqual([f for f in sent if f.startswith("40053011")], [self.FRAME] * times)
+                self.assertNotIn(self.ALL_DOORS, sent)
+
+    def test_lock_and_unlock_log_the_reply(self):
+        for name in ("veh_lock", "veh_unlock"):
+            src = (BERRY_DIR / "toyota_2015_main_body" / f"{name}.be").read_text(encoding="utf-8")
+            res = run_script(src, {"rx": "40 02 70 11"})
+            self.assertEqual(len(res.can_tx), 2)
+            self.assertEqual(sum("POSITIVE: 40 02 70 11" in l for l in res.logs), 2, res.logs)
 
 
 class LockStateProbeTests(unittest.TestCase):
@@ -457,6 +467,22 @@ class LockStateProbeTests(unittest.TestCase):
         self.assertEqual(res.rc, 0, res.stderr)
         self.assertEqual([e[3] for e in res.can_tx if e[3][2:4] != "02"], ["4032000000000000"])
         self.assertIn("lockprobe 21 05: 5810146105801200", res.logs)
+
+    def test_corolla_probe_reads_a_two_frame_reply_whole(self):
+        # As the 2015 Corolla answers: 40 10 08 61 09 41 4B 4C, then the rest.
+        src = (BERRY_DIR / "toyota_2015_main_body" / "veh_probe_lockstate.be").read_text(encoding="utf-8")
+        res = run_script(src, {"rx_by_tx": {
+            "4002210900000000": "40 10 08 61 09 41 4B 4C",
+            "4030000000000000": "40 21 11 22 33 00 00 00"}})
+        self.assertEqual(res.rc, 0, res.stderr)
+        self.assertEqual([e[3] for e in res.can_tx if e[3][2:4] != "02"], ["4030000000000000"])
+        self.assertIn("lockprobe 21 09: 4010086109414B4C112233000000", res.logs)
+
+    def test_the_five_corolla_probes_cover_every_range_once(self):
+        lids = []
+        for p in sorted((BERRY_DIR / "toyota_2015_main_body").glob("veh_probe_lockstate*.be")):
+            lids += [int(e[3][6:8], 16) for e in run_script(p.read_text(encoding="utf-8")).can_tx]
+        self.assertEqual(sorted(lids), list(range(0x01, 0xF1)))
 
     def test_corolla_probe_stops_when_wican_cannot_transmit(self):
         src = (BERRY_DIR / "toyota_2015_main_body" / "veh_probe_lockstate.be").read_text(encoding="utf-8")

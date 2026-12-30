@@ -1093,6 +1093,7 @@ class _VehicleDashboardScreenState extends State<VehicleDashboardScreen> {
       context: context,
       vehicle: _vehicle,
       walkUpGate: walkUpGate(_vehicle, _caps, _vehicle.packIdentity),
+      ownerNote: _caps.ownerNote,
       onConfirmDrivewayTest: () {
         final updated = _vehicle.copyWith(drivewayTestConfirmed: true);
         _replaceCurrentVehicle(updated);

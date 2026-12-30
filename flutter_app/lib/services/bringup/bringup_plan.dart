@@ -48,6 +48,9 @@ class BringupStep {
   final StepKind kind;
   final String? script;
 
+  /// Run right after [script], as part of the same step; the outputs are joined.
+  final List<String> moreScripts;
+
   /// True when the script can move something on the car if the step's
   /// expectation is wrong (e.g. the interlock check runs the real trunk script).
   final bool actuates;
@@ -85,6 +88,7 @@ class BringupStep {
     this.instructions = const [],
     this.precondition,
     this.script,
+    this.moreScripts = const [],
     this.actuates = false,
     this.readOnlyProbe = false,
     this.stopOnFail = false,
@@ -121,7 +125,7 @@ class BringupPlan {
   }
 
   Set<String> get readOnlyProbeScripts =>
-      {for (final s in steps) if (s.readOnlyProbe && s.script != null) s.script!};
+      {for (final s in steps) if (s.readOnlyProbe && s.script != null) ...[s.script!, ...s.moreScripts]};
 }
 
 // ---------------------------------------------------------------- output ----
@@ -396,8 +400,8 @@ LockProbeDiff diffLockProbe(String lockedA, String unlocked, String lockedB) {
 }
 
 String _nextStartTail(String out) {
-  final next = RegExp(r'next START = (0x[0-9A-Fa-f]{2})').firstMatch(out)?.group(1);
-  return next == null ? '' : ' Next range: START = $next.';
+  final all = RegExp(r'next START = (0x[0-9A-Fa-f]{2})').allMatches(out);
+  return all.isEmpty ? '' : ' Next range: START = ${all.last.group(1)}.';
 }
 
 /// One `veh_probe_lockstate` run: did anything answer?
@@ -493,13 +497,19 @@ const _settingsStep = BringupStep(
 
 /// Locked / unlocked / locked-again reads of `veh_probe_lockstate`; the third
 /// step compares the three (see [diffLockProbe]).
-List<BringupStep> _lockStateSteps({required bool readOnlyProbe, String? computerNote, List<String> firstInstructions = const []}) => [
+List<BringupStep> _lockStateSteps({
+  required bool readOnlyProbe,
+  String? computerNote,
+  List<String> firstInstructions = const [],
+  List<String> moreScripts = const [],
+}) => [
       BringupStep(
         id: 'lockstate_locked',
         title: 'Lock state read 1: locked',
         why: 'The app only knows the last command it sent. This finds where the car itself reports its locks.',
         kind: StepKind.script,
         script: 'veh_probe_lockstate',
+        moreScripts: moreScripts,
         precondition: 'Engine off, doors locked with the FOB (not the app), standing at the car',
         readOnlyProbe: readOnlyProbe,
         rule: lockReadRule,
@@ -515,6 +525,7 @@ List<BringupStep> _lockStateSteps({required bool readOnlyProbe, String? computer
         why: 'Same reads with the doors unlocked.',
         kind: StepKind.script,
         script: 'veh_probe_lockstate',
+        moreScripts: moreScripts,
         precondition: 'Engine off, doors UNLOCKED with the fob, doors closed',
         readOnlyProbe: readOnlyProbe,
         rule: lockReadRule,
@@ -526,6 +537,7 @@ List<BringupStep> _lockStateSteps({required bool readOnlyProbe, String? computer
             'anything that changed between the two locked reads is noise.',
         kind: StepKind.script,
         script: 'veh_probe_lockstate',
+        moreScripts: moreScripts,
         precondition: 'Engine off, doors locked again with the fob',
         readOnlyProbe: readOnlyProbe,
         compareWith: const ['lockstate_locked', 'lockstate_unlocked'],
@@ -547,7 +559,7 @@ BringupPlan _corollaPlan() => BringupPlan(
           why: 'Proves the firmware has every binding the scripts use, and what "asleep" looks like.',
           kind: StepKind.script,
           script: 'veh_probe_api',
-          precondition: 'Car locked with the fob about 10 minutes ago',
+          precondition: 'Car locked about 10 minutes ago',
           readOnlyProbe: true,
           rule: apiProbeRule(engineRunning: false),
         ),
@@ -608,10 +620,10 @@ BringupPlan _corollaPlan() => BringupPlan(
         const BringupStep(
           id: 'lock_awake',
           title: 'Lock, car awake',
-          why: 'First real command: the community-known lock frame.',
+          why: 'First real command. Unlock the car with the fob first: after a fob LOCK a Corolla ignores the app.',
           kind: StepKind.script,
           script: 'veh_lock',
-          precondition: 'Engine off, door just closed, fob in your pocket',
+          precondition: 'Engine off, car unlocked with the fob, door just closed, fob in your pocket',
           actuates: true,
           observation: 'Did all doors lock?',
         ),
@@ -621,17 +633,18 @@ BringupPlan _corollaPlan() => BringupPlan(
           why: 'The community-known unlock frame.',
           kind: StepKind.script,
           script: 'veh_unlock',
-          precondition: 'Engine off, standing at the car',
+          precondition: 'Engine off, locked by the step before (not with the fob), standing at the car',
           actuates: true,
           observation: 'Did the doors unlock?',
         ),
         const BringupStep(
           id: 'unlock_asleep',
           title: 'Unlock, car asleep',
-          why: 'Walk-up happens with the car asleep; the script double-sends to wake the bus.',
+          why: 'Walk-up happens with the car asleep; the script double-sends to wake the bus. '
+              'Worth repeating after a whole night.',
           kind: StepKind.script,
           script: 'veh_unlock',
-          precondition: 'Car locked with the fob about 10 minutes ago, standing at the car',
+          precondition: 'Car locked from the APP (not the fob) at least 10 minutes ago, standing at the car',
           actuates: true,
           observation: 'Did it unlock on the first try?',
         ),
@@ -641,33 +654,39 @@ BringupPlan _corollaPlan() => BringupPlan(
           why: 'If unlocking over the diagnostic bus sets off the alarm, walk-up is not safe.',
           kind: StepKind.manual,
           instructions: [
-            'Follow Phase 2 step 4 in SAFETY_AND_CALIBRATION.md: arm the alarm with the fob, wait, then unlock with veh_unlock.',
+            'Lock from the app, wait 60 seconds, unlock from the app, then open the driver\'s door from outside.',
+            'If the doors did not unlock, the alarm had nothing to react to: that does not count as silent.',
             'If the alarm sounds, stop: walk-up unlock is not safe to enable yet.',
           ],
-          observation: 'Did the alarm stay silent?',
+          observation: 'Did the doors unlock AND the alarm stay silent?',
           stopOnFail: true,
         ),
         const BringupStep(
           id: 'driver_door_candidate',
           title: 'Try the driver-door-only unlock',
-          why: 'A frame published for a related Toyota. If it works here, walk-up can leave the other doors locked.',
+          why: 'Walk-up opens only the driver door with this frame. It must work on your car.',
           kind: StepKind.script,
           script: 'veh_probe_driver_door',
-          precondition: 'Engine off, all doors just locked with the fob, standing at the driver door',
+          precondition: 'Engine off, all doors just locked from the APP (not the fob), standing at the driver door',
           actuates: true,
           rule: driverDoorProbeRule,
           instructions: [
-            'Try every door handle, not just the driver door. Lock the car again afterwards.',
+            'Try every door handle, not just the driver door. Lock the car again from the app afterwards.',
             'If it works, run it once more about 10 minutes after locking: walk-up happens with the car asleep.',
           ],
-          computerNote: 'Walk-up keeps unlocking all doors until you put this frame into UNLOCK_FRAME in '
-              'veh_unlock_safe.be and re-upload it from a computer.',
           observation: 'Did ONLY the driver door unlock?',
         ),
         ..._lockStateSteps(
           readOnlyProbe: false,
-          computerNote: 'Each run reads 48 body-ECU identifiers from START (shipped as 0x01). To read the next '
-              'range, edit START in veh_probe_lockstate.be and re-upload from a computer, then redo all three reads.',
+          moreScripts: const [
+            'veh_probe_lockstate_31',
+            'veh_probe_lockstate_61',
+            'veh_probe_lockstate_91',
+            'veh_probe_lockstate_c1',
+          ],
+          firstInstructions: const [
+            'Each read runs five scripts, one after the other. Wait until all are done before you touch the locks.',
+          ],
         ),
         const BringupStep(
           id: 'lights',
@@ -697,9 +716,10 @@ BringupPlan _corollaPlan() => BringupPlan(
           kind: StepKind.manual,
           instructions: [
             'Do Phase 3 calibration in SAFETY_AND_CALIBRATION.md (Home → Walk-Up Unlock).',
+            'Always lock from the app: after a fob lock the car ignores walk-up.',
             'Walk out of range, wait at least 90 s, walk back. Repeat with both phones.',
           ],
-          observation: 'Did walk-up unlock only at the door, on both phones?',
+          observation: 'Did walk-up unlock only the driver door, only at the door, on both phones?',
         ),
       ],
     );

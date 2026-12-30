@@ -435,6 +435,8 @@ def validate_manifest(pack: str, vdir: Path) -> tuple[dict | None, list[str]]:
         for v in vehicles
     ):
         errors.append(f"{pack}/vehicle.json: vehicles must be a non-empty list of {{make, model, years}}")
+    if not isinstance(m.get("owner_note", ""), str):
+        errors.append(f"{pack}/vehicle.json: owner_note must be a string")
     tier = m.get("support_tier")
     if tier not in SUPPORT_TIERS:
         errors.append(f"{pack}/vehicle.json: support_tier must be one of {SUPPORT_TIERS}")

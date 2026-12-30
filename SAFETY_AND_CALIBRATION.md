@@ -19,15 +19,16 @@ With the car parked in the driveway, windows rolled down, and engine OFF:
 2. Tap **Lock** (`veh_lock`) → verify all doors lock.
 3. Tap **Unlock** (`veh_unlock`) → verify doors unlock.
 4. **Factory Alarm Check (Critical):**
-   - Lock the vehicle using the **OEM Toyota key fob** and wait **60 seconds** for the factory security indicator to start blinking slowly (armed).
+   - Lock the vehicle **from the app** and wait **60 seconds**. (On a 2015 Corolla a key-fob lock makes the car ignore the app's Unlock, so the test would prove nothing.) A blinking red light alone does not prove an alarm is armed: it can be the immobilizer.
    - Tap **Unlock** in the app (`veh_unlock`).
    - Open the driver's door from the outside.
-   - **Verify:** Does the factory horn alarm stay silent? If the alarm sounds, use Techstream J2534 or CAN Monitor to inspect whether the Main Body ECU needs a specific disarm/unlock identifier before enabling daily walk-up unlock.
+   - **Verify:** Did the doors unlock, and did the factory horn alarm stay silent? If the alarm sounds, use Techstream J2534 or CAN Monitor to inspect whether the Main Body ECU needs a specific disarm/unlock identifier before enabling daily walk-up unlock.
+   - **Does an app lock arm the alarm at all?** Window down, lock from the app, wait 60 seconds, reach in, unlock by hand and open the door. Repeat with a fob lock. If only the fob lock sets it off, an app lock leaves the car without its alarm.
 5. **Welcome Lights Check:** Tap **Lights** (`veh_lights`) with the headlight stalk in `OFF` and in `AUTO` to confirm which stalk position illuminates exterior lights cleanly in the dark.
 6. **Driver-Door-Only Check (Recommended Upgrade):**
-   - Lock all doors with the fob, run `veh_probe_driver_door` and try every handle. It sends a frame published for a related Toyota and is unverified on the Corolla.
+   - Lock all doors from the app (not the fob), run `veh_probe_driver_door` and try every handle. Walk-up (`veh_unlock_safe`) uses the same frame; it worked on one 2015 Corolla.
    - If more than the driver door opens, or nothing does: in Toyota Techstream (`Main Body → Active Test → Door Lock / Unlock`), log the J2534 frames while triggering **Driver Door Unlock** vs **All Doors Unlock**.
-   - Only once a frame is confirmed on your car, update `veh_unlock_safe.be` with it so approaching in a dark lot keeps passenger doors locked.
+   - Keep walk-up off until a frame that opens only the driver door is confirmed on your car and in `veh_unlock_safe.be`.
 
 ---
 

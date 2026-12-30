@@ -90,9 +90,9 @@ class CorollaTests(SimCarTestCase):
         self.assertEqual(code, 200)
         self.assertTrue(body["ok"])
         car = self.c.car()
-        self.assertEqual(car["doors"], "unlocked")
+        self.assertEqual(car["doors"], "driver_unlocked", "the other doors stay locked")
         self.assertFalse(car["lights_on"], "welcome lights must end OFF")
-        self.assertEqual(self.c.events(), ["lights_on", "doors_unlocked", "lights_off", "ran"])
+        self.assertEqual(self.c.events(), ["lights_on", "driver_door_unlocked", "lights_off", "ran"])
         self.assertIn("welcome lights + unlock complete", out)
         self.assertLessEqual(body["runtime_ms"], lint.MAX_SLEEP_BUDGET_MS)
 
@@ -129,7 +129,7 @@ class CorollaTests(SimCarTestCase):
         self.assertEqual(self.c.car()["doors"], "unlocked")
 
     def test_driver_door_probe_opens_only_the_driver_door(self):
-        # Models the published Prius layout; the real Corolla is unproven.
+        # As seen on a real 2015 Corolla after an app lock.
         self.c.run("veh_probe_driver_door")
         self.assertEqual(self.c.car()["doors"], "driver_unlocked")
         self.assertEqual(self.c.events(), ["driver_door_unlocked", "ran"])

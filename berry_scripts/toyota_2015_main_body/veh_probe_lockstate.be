@@ -8,31 +8,18 @@
 #   lockprobe 21 <LID>: <reply hex>
 # Nothing is actuated; no output-control (0x30) frame is ever sent.
 #
-# How to use (the app's Bring-Up Checklist runs these three for you and
-# compares them):
-#   1. Lock the doors with the fob, run this script, keep the log.
-#   2. Unlock with the fob, run it again.
-#   3. Lock with the fob again, run it a third time.
-# A byte that is the same in runs 1 and 3 but different in run 2 follows the
-# lock state. Bytes that differ between runs 1 and 3 are counters/noise.
+# This script reads 0x01-0x30; veh_probe_lockstate_31, _61, _91 and _c1 read
+# the next ranges. The app's Bring-Up Checklist runs all five with the doors
+# locked, unlocked and locked again, and compares them: a byte that is the same
+# in both locked reads but different in the unlocked one follows the lock state.
 #
-# Frame layout (extended addressing, as the other 0x750 scripts):
-#   40 02 21 <LID> 00 00 00 00   -> reply on 0x758: .. 61 <LID> <data...>
-# Replies are read as raw frames (can_rx): obd_isotp_rx() drops them, because
-# they lead with the 0x58 address byte. A reply longer than one frame shows its
-# first 3 data bytes only; the rest is declined with a flow-control "overflow"
-# frame so the ECU is free for the next read.
-# UNVERIFIED on the car: which LIDs exist.
+# 2015 Corolla (2026-12-30): 09 0A 0B 0D 11 12 13 14 15 20 answer in 0x01-0x30
+# and no byte that was read followed the locks.
 #
 # SAFETY: it transmits (read requests) on 0x750 only, so it carries the same
 # fail-closed RPM/speed gate as veh_unlock_safe. Run it parked, engine off.
-#
-# Runtime: 48 reads x RX_MS (100 ms) + ~2 s interlock = ~6.8 s worst case.
-# To read further LIDs, set START to the "next START" the log prints and
-# re-upload (Berry scripts cannot take run arguments).
 
-var START = 0x01   # first LID read this run (0x01, 0x31, 0x61, 0x91, ...)
-var RX_MS = 100    # wait per read
+var START = 0x01
 
 import string
 
@@ -167,6 +154,24 @@ def is_safe_to_actuate_dual(tx29, rx29)
 end
 # <<< lib:obd_interlock
 
+# >>> lib:toyota_lockstate (generated from berry_scripts/_lib/toyota_lockstate.be — do not edit)
+# --- Toyota body-ECU lock-state reads (KWP 21, read-only) --------------------
+# Single source of truth: berry_scripts/_lib/toyota_lockstate.be. Copied into the
+# veh_probe_lockstate*.be scripts by tools/build_berry_packs.py. The including
+# script must `import string` and have the obd_interlock region BEFORE this one.
+#
+# Frame layout (extended addressing, as the other 0x750 scripts):
+#   40 02 21 <LID> 00 00 00 00   -> reply on 0x758: .. 61 <LID> <data...>
+# Replies are read as raw frames (can_rx): obd_isotp_rx() drops them, because
+# they lead with an address byte. A reply of up to 11 bytes is read whole (one
+# more frame); of a longer one only the first 3 data bytes are kept, and the
+# rest is declined with a flow-control "overflow" frame.
+#
+# Runtime: 48 reads x (100 + 30) ms + ~2 s interlock = ~8.3 s worst case.
+
+var RX_MS = 100    # wait per read
+var REST_MS = 30   # wait for the second frame of a reply
+
 # -1 = WiCAN did not transmit, 0 = silent, 1 = answered, 2 = refused (7F 21),
 # 3 = odd reply
 def read_lid(lid)
@@ -179,8 +184,19 @@ def read_lid(lid)
     return 0
   end
   var h = compact_hex(str(rsp))
-  if size(h) > 2 && h[2] == '1'
-    can_tx(0x750, false, '4032000000000000')
+  if size(h) >= 6 && h[2] == '1'
+    if h[3] == '0' && h[4] == '0' && string.find('6789AB', h[5]) >= 0
+      can_tx(0x750, false, '4030000000000000')
+      var rest = can_rx(0x758, REST_MS)
+      if rest != nil
+        var r = compact_hex(str(rest))
+        if size(r) > 4 && r[2] == '2'
+          h += r[4..]
+        end
+      end
+    else
+      can_tx(0x750, false, '4032000000000000')
+    end
   end
   if string.find(h, '61' + lh) >= 0
     log('lockprobe 21 ' + lh + ': ' + h)
@@ -193,35 +209,35 @@ def read_lid(lid)
   return 3
 end
 
-if START < 0 || START > 0xFF
-  log('veh_probe_lockstate: START must be 0x00..0xFF')
-  return
+# Reads the 48 LIDs from first on. Call only after is_safe_to_actuate().
+def read_lids(first)
+  var counts = [0, 0, 0, 0]
+  var last = first
+  var i = 0
+  while i < 48
+    var lid = first + i
+    if lid > 0xFF
+      break
+    end
+    var r = read_lid(lid)
+    if r < 0
+      log('BLOCKED: nothing sent, WiCAN may not transmit on CAN (set CAN Interface on, Normal, 500 kbit/s)')
+      return
+    end
+    counts[r] = counts[r] + 1
+    last = lid
+    i += 1
+  end
+  log(string.format('lockprobe: done LIDs 0x%02X-0x%02X: %d answered, %d refused, %d silent, %d odd',
+      first, last, counts[1], counts[2], counts[0], counts[3]))
+  if last < 0xFF
+    log(string.format('lockprobe: next START = 0x%02X', last + 1))
+  end
 end
+# <<< lib:toyota_lockstate
+
 if !is_safe_to_actuate()
   emit('script', 'blocked', 'reason', 'engine_or_speed')
   return
 end
-
-var counts = [0, 0, 0, 0]
-var last = START
-var i = 0
-while i < 48
-  var lid = START + i
-  if lid > 0xFF
-    break
-  end
-  var r = read_lid(lid)
-  if r < 0
-    log('BLOCKED: nothing sent, WiCAN may not transmit on CAN (set CAN Interface on, Normal, 500 kbit/s)')
-    return
-  end
-  counts[r] = counts[r] + 1
-  last = lid
-  i += 1
-end
-
-log(string.format('lockprobe: done LIDs 0x%02X-0x%02X: %d answered, %d refused, %d silent, %d odd',
-    START, last, counts[1], counts[2], counts[0], counts[3]))
-if last < 0xFF
-  log(string.format('lockprobe: next START = 0x%02X', last + 1))
-end
+read_lids(START)

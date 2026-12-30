@@ -21,6 +21,7 @@ Future<void> showSafetyProximitySheet({
   required ValueChanged<ProximityConfig> onSaveConfig,
   required VoidCallback onForceArmTest,
   required VoidCallback onOpenChecklist,
+  String ownerNote = '',
   bool metric = false,
 }) {
   return showModalBottomSheet<void>(
@@ -33,6 +34,7 @@ Future<void> showSafetyProximitySheet({
       onSaveConfig: onSaveConfig,
       onForceArmTest: onForceArmTest,
       onOpenChecklist: onOpenChecklist,
+      ownerNote: ownerNote,
       metric: metric,
     ),
   );
@@ -45,6 +47,7 @@ class _SafetyProximityContent extends StatefulWidget {
   final ValueChanged<ProximityConfig> onSaveConfig;
   final VoidCallback onForceArmTest;
   final VoidCallback onOpenChecklist;
+  final String ownerNote;
   final bool metric;
 
   const _SafetyProximityContent({
@@ -54,6 +57,7 @@ class _SafetyProximityContent extends StatefulWidget {
     required this.onSaveConfig,
     required this.onForceArmTest,
     required this.onOpenChecklist,
+    required this.ownerNote,
     required this.metric,
   });
 
@@ -162,6 +166,17 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
               child: const Text(
                 'Pair this vehicle to its WiCAN PRO first before enabling walk-up auto-unlock.',
                 style: TextStyle(fontSize: 12, color: Color(0xFFFFE1A8)),
+              ),
+            ),
+
+          if (widget.ownerNote.isNotEmpty)
+            Container(
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.all(12),
+              decoration: glassCardDecoration(tint: AppColors.amber, radius: 14),
+              child: Text(
+                widget.ownerNote,
+                style: const TextStyle(fontSize: 12, color: Color(0xFFFFE1A8)),
               ),
             ),
 

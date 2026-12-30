@@ -148,6 +148,10 @@ class ControlsSheetBody extends StatelessWidget {
           const SizedBox(height: 12),
           _Notice(text: identityMismatchMessage(caps, identity), color: AppColors.danger),
         ],
+        if (caps.ownerNote.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          _Notice(text: caps.ownerNote, color: AppColors.amber),
+        ],
         if (allUnverified) ...[
           const SizedBox(height: 12),
           const _Notice(text: kAllUnverifiedNote, color: AppColors.amber),

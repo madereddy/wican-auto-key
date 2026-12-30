@@ -105,16 +105,23 @@ class _BringupWizardScreenState extends State<BringupWizardScreen> {
         check = batteryRule(v, step);
         output = v == null ? '' : '${v.toStringAsFixed(2)} V';
       } else {
-        final res = await widget.runScript(step.script!, readOnlyProbe: step.readOnlyProbe);
-        if (res.notRunReason != null) {
-          _snack(res.notRunReason!);
-          return;
+        final outputs = <String>[];
+        var status = 200;
+        for (final script in [step.script!, ...step.moreScripts]) {
+          final res = await widget.runScript(script, readOnlyProbe: step.readOnlyProbe);
+          if (res.notRunReason != null) {
+            _snack(res.notRunReason!);
+            return; // an incomplete step is not saved
+          }
+          outputs.add(res.output);
+          status = res.httpStatus;
+          if (status < 200 || status >= 300 || res.output.contains('BLOCKED')) break;
         }
-        output = res.output;
-        check = step.check(res.output, res.httpStatus, (id) => _session.recordOf(id).output) ??
-            (res.httpStatus >= 200 && res.httpStatus < 300
+        output = outputs.join('\n');
+        check = step.check(output, status, (id) => _session.recordOf(id).output) ??
+            (status >= 200 && status < 300
                 ? const StepCheck(StepVerdict.pass, 'Ran.')
-                : StepCheck(StepVerdict.fail, 'The run failed (HTTP ${res.httpStatus}).'));
+                : StepCheck(StepVerdict.fail, 'The run failed (HTTP $status).'));
       }
       final verdict = combineVerdict(check.verdict, null, hasObservation: step.observation != null);
       _update(

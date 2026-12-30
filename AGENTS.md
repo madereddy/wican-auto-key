@@ -60,11 +60,13 @@ Do **NOT** weaken, bypass, or remove any of these invariants during refactors or
 6. **CAN Bus Safety:**
    - Confine Corolla active-test commands strictly to Main Body ECU `0x750` (sub-ECU `0x40`, Service `0x30`). Never transmit to powertrain/ABS/airbag/steering broadcast IDs (`0x000`–`0x6FF`).
    - `veh_probe_body.be` (body-ECU bit probe for finding frames without Techstream) MUST ship with `ARMED = false` and keep the RPM/speed gate; the linter enforces both.
-   - `veh_probe_driver_door.be` sends one published but UNVERIFIED driver-door-only frame (`30 11 00 20`), interlocked. It counts as an unlock (Lock Me In + relock; Dart and Swift `isUnlockScript`). `veh_unlock_safe` keeps the all-doors frame until the owner confirms the candidate on the car.
+   - `veh_probe_driver_door.be` sends the driver-door-only frame (`30 11 00 20`), interlocked; the owner confirmed it on a 2015 Corolla (2026-12-30). It counts as an unlock (Lock Me In + relock; Dart and Swift `isUnlockScript`). `veh_unlock_safe` sends the same frame and must never open the other doors; like the probe it repeats only when nothing answered (a second driver-door unlock may open every door on some cars).
+   - **Fob lock:** after a KEY-FOB lock that Corolla ignores every unlock frame (it may still answer `70`) until a fob unlock. The manifest's optional `owner_note` says so; the Controls and Walk-Up sheets show it.
 7. **Security & Secrets Hygiene:**
    - Never commit WiCAN v6 App Tokens, custom Wi-Fi passwords, private BLE passkeys, keystores, or `.env` files.
    - Keep the in-app reminder banner active until the user confirms factory BLE PIN (`123456`) and AP password (`@meatpi#`) were replaced.
    - On every connect the dashboard also reads the WiCAN's own Bluetooth security (`GET /api/ble`: 401 / `passkey_factory`, `secured`, `pairing_window_s`; `GET /api/settings/ble_manager`: `sc_only`, `bonding`) via `evaluateBleSecurity` (`lib/services/ble_security_check.dart`). A confirmed weakness keeps the banner up even when the checklist is ticked. Only named fields are read: the settings body may hold the passkey and is never logged, stored or shown.
+   - `WicanBleHttpClient.connect` opens a link that dropped during setup once more (nothing was sent yet; not when the WiCAN refused while connected, after a failure slower than 8 s, or a `disconnect` meanwhile). Never retry once a request was written.
    - Always disconnect BLE shortly (~250 ms) after completing a command so WiCAN's shared 2.4 GHz radio returns to Wi-Fi/advertising.
      - **iOS walk-up exception:** while proximity is *enabled* on iPhone, `WicanIosProximityBridge` deliberately keeps an idle link (or a pending `connect`) to the WiCAN — it is the only background wake source iOS offers and the only way to prove the user left range. With proximity *disabled*, iOS releases the link ~250 ms after each command like everywhere else.
 8. **iOS Away Proof (`WicanIosProximityBridge.swift`):**
@@ -248,6 +250,7 @@ python3 tools/ble_ping_test.py --run-script veh_lights
 ## 7. Live Telemetry & Driving Cockpit Architecture (`v0.4.0+`)
 
 - **Data Source:** Polls WiCAN PRO v6 `GET /api/autopid/data` every ~1.2 s while the `Drive` or `Sensors` tab is open (and checks `GET /api/autopid` + `GET /api/battery` every 5th cycle for pause reasons and 12V battery fallback).
+- **WiCAN's own names** (`EngineRPM`, `VehicleSpeed`, … from `/api/autopid/std_table`) are matched first; a loose match never replaces them. The pause reason is under `stats` in `GET /api/autopid` (`autopidPauseReasonOf`).
 - **Zero Hardcoded Vehicle Sensor Assumptions:** `TelemetryParser` normalizes common OBD-II / AutoPID keys into canonical sensors (`coolant_temp_c`, `oil_temp_c`, `cvt_temp_c`, `rpm`, `speed_kmh`, etc.) and automatically exposes any unknown/custom AutoPID keys under `SensorCategory.custom`.
 - **2015 Toyota Corolla `2ZR-FE` Oil Temp Note:** Do NOT synthesize fake oil temperatures on the 2015 Corolla; `oil_temp_c` stays `null` (rendered as `N/A`) unless the car actually publishes PID `01 5C` or a custom oil temp parameter.
 - **BLE Radio Courtesy:** Active telemetry polling automatically pauses before firing Berry scripts (`veh_*`) and stops when leaving the `Drive`/`Sensors` tabs so WiCAN PRO's shared 2.4 GHz radio returns cleanly to Wi-Fi/standby.

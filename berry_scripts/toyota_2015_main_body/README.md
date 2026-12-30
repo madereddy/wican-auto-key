@@ -12,32 +12,33 @@ Always bench-verify each frame on your exact vehicle before enabling daily proxi
 | `uds()` reply format | **Documented:** positive answer as spaced hex without header (`41 0C 0B B8`), or `nil` with `uds_nrc` set: `< 0` no answer (ECM asleep), `>= 0` negative response. The interlock treats a negative response as unreadable and **fails closed**. Step 1 still logs the real reply. |
 | `can_tx` needs the CAN interface in **Normal** mode with a proven bit rate | **Documented.** See *Required WiCAN settings* below. Read in the 6.0.0-beta.19 source: at a fixed bit rate WiCAN may talk after 0.3 s of silence, so a sleeping car is fine; `can_tx` returns `false` when it may not. Every script then logs `BLOCKED: nothing sent …` and the app never shows it as sent. `true` means the frame was queued, not that the car heard it. |
 | Reading the body ECU's `0x758` replies | Uses `can_rx` (raw frames). `obd_isotp_rx` can't see them: they lead with the `0x58` address byte and WiCAN's ISO-TP receiver for scripts only knows normal addressing (beta.19 source). Not yet confirmed on the car. |
-| Lock / unlock frames (`30 11 00 80` / `30 11 00 40`) | Community-known for this platform; confirm on the car. |
-| Driver-door-only unlock frame | **Candidate, unverified:** `30 11 00 20`, [published for a Prius Plug-in](https://priuschat.com/goto/post?id=1756198) next to the same lock, unlock and hatch frames this pack uses. `veh_unlock_safe` unlocks all doors until `veh_probe_driver_door` (step 7) confirms it. |
-| Trunk frame (`30 11 00 00 80`) | **Unverified.** Published as the hatch frame in the same Prius post. |
+| Lock / unlock frames (`30 11 00 80` / `30 11 00 40`) | **Worked on a 2015 Corolla** (owner test, 2026-12-30). No CAN trace yet, so the manifest stays `unverified`. |
+| Unlocking after a **key-fob lock** | **Does not work** on that Corolla: `30 11 00 40` and `30 11 00 20` do nothing until the car is unlocked with the fob, and an app lock on top does not help. The trunk frame still works. The driver-door frame was even answered `70` (accepted) without moving a door. Always lock with `veh_lock`. |
+| Driver-door-only unlock frame (`30 11 00 20`) | **Worked on a 2015 Corolla** after an app lock (owner test, 2026-12-30); [published for a Prius Plug-in](https://priuschat.com/goto/post?id=1756198). `veh_unlock_safe` uses it. Untested on other cars and after a night asleep. |
+| Trunk frame (`30 11 00 00 80`) | **Worked on a 2015 Corolla**, engine off (owner test, 2026-12-30). Published as the hatch frame in the same Prius post. |
 | Headlights (`30 15 …`), horn (`30 06 …`) frames | **Unverified guesses.** |
-| Body ECU response with ignition OFF / CAN asleep | **Unknown.** Scripts double-send to cover bus wake-up. |
+| Body ECU response with ignition OFF / CAN asleep | Unlock worked 5 minutes after an app lock (2015 Corolla). Longer waits and overnight: **unknown.** |
 | How long an active test stays on without a keep-alive | **Unknown.** It affects `LIGHTS_HOLD_MS`. |
-| OEM alarm when unlocking over `0x750` while armed | **Unknown.** It's the critical step in `SAFETY_AND_CALIBRATION.md`. |
-| Real door lock state (which body-ECU data byte reports it) | **Unknown.** The app shows the last command it sent. Find it with `veh_probe_lockstate` (step 8b). |
+| OEM alarm when unlocking over `0x750` while armed | That 2015 Corolla did not sound an alarm in an open-window test, neither after an app lock nor after a fob lock, so it seems to have none. A car **with** an alarm: **unknown**, and an app lock may not arm it. It's the critical step in `SAFETY_AND_CALIBRATION.md`. |
+| Real door lock state (which body-ECU data byte reports it) | **Unknown.** Not in the bytes read from identifiers `0x01`–`0x30` on a 2015 Corolla. The app shows the last command it sent. Keep looking with step 8b. |
 
 ## Corolla bring-up order
 
 Do these in order and stop at the first failure. Windows down, key fob in your pocket, car in Park.
 
 1. **API probe (read-only).** Deploy with `python3 tools/provision_wican.py --vehicle toyota_2015_main_body --deploy-scripts --verify`, then run `veh_probe_api` twice from the app's Scripts sheet or WiCAN's web UI:
-   - (a) about 10 minutes after locking the car with the fob (ECM asleep);
+   - (a) about 10 minutes after locking the car (ECM asleep);
    - (b) with the engine idling.
 
    Every API line should say `present`. Run (b) should show the RPM reply format, and run (a) should show no reply.
 2. **Interlock check, engine idling.** Run `veh_trunk`. The log must say `BLOCKED: engine running`, and the trunk must stay shut. Then run `veh_unlock_safe` while idling: it must also block.
 3. **Phone-side 12 V check.** Run `python3 tools/ble_ping_test.py --path /api/battery` once with the engine off and once idling. WiCAN PRO answers `{"voltage": 12.6}`; idling should read about 13.8–14.4 V, which the app's 13.4 V interlock blocks. (`/api/status` has no voltage field.)
-4. **Lock / unlock, car awake** (just closed the door): `veh_lock`, then `veh_unlock`.
-5. **Lock / unlock, car asleep** (about 10 minutes after locking with the fob): `veh_unlock`. If the first press does nothing and a second works, the bus wake-up needs a longer gap.
+4. **Lock / unlock, car awake** (unlock with the fob first, just closed the door): `veh_lock`, then `veh_unlock`.
+5. **Lock / unlock, car asleep** (about 10 minutes after locking with `veh_lock`, **not** the fob, and once after a whole night): `veh_unlock`. If the first press does nothing and a second works, the bus wake-up needs a longer gap.
 6. **OEM alarm check.** Follow Phase 2 step 4 in [`SAFETY_AND_CALIBRATION.md`](../../SAFETY_AND_CALIBRATION.md). If the alarm sounds, stop: walk-up unlock is not safe to enable yet.
-7. **Driver-door-only unlock, published frame.** Lock all doors with the fob, stand at the driver door and run `veh_probe_driver_door`. Try every handle:
-   - Only the driver door opened: lock the car, wait about 10 minutes and run it again (walk-up happens with the car asleep). If it works both times, put `4005301100200000` into `UNLOCK_FRAME` in `veh_unlock_safe.be`, re-upload, and skip step 8a.
-   - Anything else (all doors, no door, `NEGATIVE` in the log): leave `veh_unlock_safe.be` alone and use step 8a.
+7. **Driver-door-only unlock, published frame.** Lock all doors with `veh_lock` (not the fob), stand at the driver door and run `veh_probe_driver_door`. Try every handle:
+   - Only the driver door opened: lock the car, wait about 10 minutes and run it again (walk-up happens with the car asleep). If it works both times, skip step 8a: `veh_unlock_safe.be` already uses this frame.
+   - Anything else (all doors, no door, `NEGATIVE` in the log): keep walk-up off and use step 8a.
 8. **Lights timing.** Run `veh_lights` in the dark with the stalk OFF and AUTO. Time how long the lights actually stay on. If they go off before `LIGHTS_HOLD_MS`, the ECU drops the active test on its own and a keep-alive is needed.
 8a. **Search for the driver-door bit (only if step 7 failed; no Techstream needed).** Use the gated bit probe `veh_probe_body.be`:
    - In WiCAN's web UI start **CAN Monitor → Trace** (filter `0x750`/`0x758`) so you keep the raw replies; use **Save CSV** afterwards.
@@ -45,11 +46,10 @@ Do these in order and stop at the first failure. Windows down, key fob in your p
    - Repeat for `BIT` 0–4 of `BYTE = 1` (5 is the step 7 frame; 6 and 7 are the known unlock-all/lock-all), then `BYTE = 2`, `BIT` 0–7. One bit per run fits the default 10 s budget; to sweep several per run, raise **Scripts → max runtime** and `COUNT` (about 2.7 s per bit).
    - Put the bit that unlocks only the driver door into `UNLOCK_FRAME` in `veh_unlock_safe.be`, and the one that pops the trunk into `veh_trunk.be`. Then set `ARMED = false` again and re-upload.
    - If you later get Techstream (Toyota TIS subscription), WiCAN PRO is itself a J2534 PassThru device: install MeatPi's J2534 driver, run *Main Body → Active Test → Door Lock*, and the driver log in `C:\Users\Public\Documents\WiCAN\` records every frame; `tools/parse_techstream_log.py` converts it.
-8b. **Real lock state (read-only reads, no Techstream needed).** `veh_probe_lockstate.be` sends KWP `21 <LID>` (ReadDataByLocalIdentifier) to `0x750` for 48 local identifiers from `START` and logs every positive reply as `lockprobe 21 <LID>: <hex>`. It never sends an output-control (`30`) frame, but because it transmits on `0x750` it keeps the RPM/speed gate. Worst case about 6.8 s.
-   - Run it three times, engine off, standing at the car: doors locked with the **fob**, then unlocked with the fob, then locked again. The app's **Bring-Up Checklist** runs the three reads and compares them for you.
+8b. **Real lock state (read-only reads, no Techstream needed).** `veh_probe_lockstate.be` sends KWP `21 <LID>` (ReadDataByLocalIdentifier) to `0x750` for 48 local identifiers (`0x01`–`0x30`; `veh_probe_lockstate_31`, `_61`, `_91` and `_c1` read the next ranges) and logs every positive reply as `lockprobe 21 <LID>: <hex>`. It never sends an output-control (`30`) frame, but because it transmits on `0x750` it keeps the RPM/speed gate. Worst case about 8.3 s each.
+   - Run it three times, engine off, standing at the car: doors locked with the **fob**, then unlocked with the fob, then locked again. The app's **Bring-Up Checklist** runs all five ranges for each of the three reads and compares them for you.
    - A byte that matches in both locked runs and differs in the unlocked run follows the lock state. Bytes that differ between the two locked runs are counters or sensors and are ignored.
-   - Nothing found? Set `START` to the `next START` the log prints (`0x31`, `0x61`, …), re-upload, and do all three runs again.
-   - Unverified on the car: which LIDs exist. A reply longer than one frame shows only its first 3 data bytes (the script declines the rest). Keep a **CAN Monitor** trace of `0x758` running to see full replies. While the trace runs, also watch for a broadcast frame that changes with the locks: a passive frame would be even better than polling.
+   - Unverified on the car: which LIDs exist. A reply of up to 11 bytes is read whole; of a longer one only the first 3 data bytes are shown (the script declines the rest). Keep a **CAN Monitor** trace of `0x758` running to see full replies. While the trace runs, also watch for a broadcast frame that changes with the locks: a passive frame would be even better than polling.
    - Repeat the three reads once to confirm a candidate, then share the report. The app keeps showing "last command sent" until a confirmed byte is wired in.
 9. **Driveway walk-up.** Do Phase 3 calibration in `SAFETY_AND_CALIBRATION.md`. Then test both phones: walk out of range, wait at least 90 s, and walk back.
 

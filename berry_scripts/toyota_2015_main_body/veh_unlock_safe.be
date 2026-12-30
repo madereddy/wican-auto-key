@@ -4,13 +4,20 @@
 #    - Parked / Ignition OFF: ECM asleep (no reply) -> safe to proceed.
 #    - Engine Running or Moving (RPM > 0 or Speed > 0) -> ABORT immediately.
 #    - Any reply that cannot be parsed (format, header, NRC) -> ABORT (fail closed).
-# 2. Turns on welcome exterior headlights, unlocks doors (swap UNLOCK_FRAME to
-#    driver-door-only frame once veh_probe_driver_door confirms it), and releases lights
-#    cleanly inside WiCAN PRO's default 10-second Berry runtime budget.
+# 2. Turns on welcome exterior headlights, unlocks the DRIVER DOOR ONLY, and
+#    releases the lights cleanly inside WiCAN PRO's default 10-second Berry
+#    runtime budget. The other doors stay locked (veh_unlock opens them all).
+#
+# The driver-door frame was confirmed by the owner on a 2015 Corolla
+# (2026-12-30, veh_probe_driver_door after an app lock). It is sent again only
+# when nothing answered, exactly as in that test: on some cars a second
+# driver-door unlock opens the other doors too.
+# After locking with the KEY FOB this car ignores unlock frames: lock with
+# veh_lock for walk-up to work.
 
 import string
 
-var UNLOCK_FRAME   = '4005301100400000'  # All doors. Swap for the driver-only frame once confirmed
+var UNLOCK_FRAME   = '4005301100200000'  # Driver door only (all doors: 4005301100400000)
 var LIGHTS_ON      = '4005301500400000'
 var LIGHTS_OFF     = '4005301500000000'
 var LIGHTS_HOLD_MS = 4000                # Worst case ~8.35 s incl. 2 OBD timeouts + 5x 350 ms rx (10 s budget)
@@ -146,13 +153,14 @@ def is_safe_to_actuate_dual(tx29, rx29)
 end
 # <<< lib:obd_interlock
 
-# Returns true when WiCAN accepted the frame. The reply is read as a raw frame:
+# Returns nil when WiCAN refused to transmit, '' when nothing answered,
+# otherwise the raw reply. The reply is read as a raw frame:
 # obd_isotp_rx() drops 0x758 replies, because they lead with the 0x58 address
 # byte and it only knows normal ISO-TP addressing.
 def send_750_and_log(tag, hex8)
   if !can_tx(0x750, false, hex8)
     log('0x750 [' + tag + '] not sent: WiCAN refused the frame')
-    return false
+    return nil
   end
   var rsp = can_rx(0x758, 350)
 
@@ -166,8 +174,9 @@ def send_750_and_log(tag, hex8)
     end
   else
     log('0x758 [' + tag + '] RX: none')
+    return ''
   end
-  return true
+  return rsp
 end
 
 if !is_safe_to_actuate()
@@ -180,9 +189,12 @@ sleep_ms(200)
 send_750_and_log('lights_on', LIGHTS_ON)
 sleep_ms(150)
 
-var sent = send_750_and_log('unlock_1', UNLOCK_FRAME)
-sleep_ms(250)
-sent = send_750_and_log('unlock_2', UNLOCK_FRAME) || sent
+var first = send_750_and_log('unlock_1', UNLOCK_FRAME)
+var sent = first != nil
+if first == nil || first == ''
+  sleep_ms(250)
+  sent = send_750_and_log('unlock_2', UNLOCK_FRAME) != nil || sent
+end
 if sent
   log('veh_unlock_safe: welcome lights + unlock complete')
   sleep_ms(LIGHTS_HOLD_MS)

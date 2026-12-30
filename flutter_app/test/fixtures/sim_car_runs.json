@@ -176,7 +176,7 @@
   },
   "lock_can_off": {
     "battery_body": "{\n  \"voltage\": 12.45\n}",
-    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_lock\",\n  \"output\": \"BLOCKED: nothing sent, WiCAN may not transmit on CAN (set CAN Interface on, Normal, 500 kbit/s)\",\n  \"runtime_ms\": 250,\n  \"frames\": 0\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_lock\",\n  \"output\": \"0x750 [lock_1] not sent: WiCAN refused the frame\\n0x750 [lock_2] not sent: WiCAN refused the frame\\nBLOCKED: nothing sent, WiCAN may not transmit on CAN (set CAN Interface on, Normal, 500 kbit/s)\",\n  \"runtime_ms\": 250,\n  \"frames\": 0\n}",
     "car_after": {
       "alarm_sounding": false,
       "doors": "unlocked",
@@ -200,7 +200,7 @@
   },
   "lock_idling": {
     "battery_body": "{\n  \"voltage\": 14.1\n}",
-    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_lock\",\n  \"output\": \"veh_lock: sent\",\n  \"runtime_ms\": 250,\n  \"frames\": 2\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_lock\",\n  \"output\": \"0x758 [lock_1] POSITIVE: 58 02 70 11\\n0x758 [lock_2] POSITIVE: 58 02 70 11\\nveh_lock: sent\",\n  \"runtime_ms\": 950,\n  \"frames\": 2\n}",
     "car_after": {
       "alarm_sounding": false,
       "doors": "locked",
@@ -226,7 +226,7 @@
   },
   "lock_unlocked": {
     "battery_body": "{\n  \"voltage\": 12.6\n}",
-    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_lock\",\n  \"output\": \"veh_lock: sent\",\n  \"runtime_ms\": 250,\n  \"frames\": 2\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_lock\",\n  \"output\": \"0x758 [lock_1] POSITIVE: 58 02 70 11\\n0x758 [lock_2] POSITIVE: 58 02 70 11\\nveh_lock: sent\",\n  \"runtime_ms\": 950,\n  \"frames\": 2\n}",
     "car_after": {
       "alarm_sounding": false,
       "doors": "locked",
@@ -515,7 +515,7 @@
   },
   "unlock_awake": {
     "battery_body": "{\n  \"voltage\": 12.6\n}",
-    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock\",\n  \"output\": \"veh_unlock: all doors sent\",\n  \"runtime_ms\": 250,\n  \"frames\": 2\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock\",\n  \"output\": \"0x758 [unlock_1] POSITIVE: 58 02 70 11\\n0x758 [unlock_2] POSITIVE: 58 02 70 11\\nveh_unlock: all doors sent\",\n  \"runtime_ms\": 950,\n  \"frames\": 2\n}",
     "car_after": {
       "alarm_sounding": false,
       "doors": "unlocked",
@@ -541,7 +541,7 @@
   },
   "unlock_can_off": {
     "battery_body": "{\n  \"voltage\": 12.45\n}",
-    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock\",\n  \"output\": \"BLOCKED: nothing sent, WiCAN may not transmit on CAN (set CAN Interface on, Normal, 500 kbit/s)\",\n  \"runtime_ms\": 250,\n  \"frames\": 0\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock\",\n  \"output\": \"0x750 [unlock_1] not sent: WiCAN refused the frame\\n0x750 [unlock_2] not sent: WiCAN refused the frame\\nBLOCKED: nothing sent, WiCAN may not transmit on CAN (set CAN Interface on, Normal, 500 kbit/s)\",\n  \"runtime_ms\": 250,\n  \"frames\": 0\n}",
     "car_after": {
       "alarm_sounding": false,
       "doors": "locked",
@@ -565,7 +565,7 @@
   },
   "unlock_idling": {
     "battery_body": "{\n  \"voltage\": 14.1\n}",
-    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock\",\n  \"output\": \"veh_unlock: all doors sent\",\n  \"runtime_ms\": 250,\n  \"frames\": 2\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock\",\n  \"output\": \"0x758 [unlock_1] POSITIVE: 58 02 70 11\\n0x758 [unlock_2] POSITIVE: 58 02 70 11\\nveh_unlock: all doors sent\",\n  \"runtime_ms\": 950,\n  \"frames\": 2\n}",
     "car_after": {
       "alarm_sounding": false,
       "doors": "unlocked",
@@ -591,10 +591,10 @@
   },
   "unlock_safe_asleep": {
     "battery_body": "{\n  \"voltage\": 12.45\n}",
-    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock_safe\",\n  \"output\": \"OBD RPM: no reply (ECM asleep / ignition OFF)\\nOBD Speed: no reply (ECM asleep / ignition OFF)\\n0x758 [lights_wake] POSITIVE: 58 02 70 11\\n0x758 [lights_on] POSITIVE: 58 02 70 11\\n0x758 [unlock_1] POSITIVE: 58 02 70 11\\n0x758 [unlock_2] POSITIVE: 58 02 70 11\\nveh_unlock_safe: welcome lights + unlock complete\\n0x758 [lights_off] POSITIVE: 58 02 70 11\",\n  \"runtime_ms\": 8350,\n  \"frames\": 5\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock_safe\",\n  \"output\": \"OBD RPM: no reply (ECM asleep / ignition OFF)\\nOBD Speed: no reply (ECM asleep / ignition OFF)\\n0x758 [lights_wake] POSITIVE: 58 02 70 11\\n0x758 [lights_on] POSITIVE: 58 02 70 11\\n0x758 [unlock_1] POSITIVE: 58 02 70 11\\nveh_unlock_safe: welcome lights + unlock complete\\n0x758 [lights_off] POSITIVE: 58 02 70 11\",\n  \"runtime_ms\": 7750,\n  \"frames\": 4\n}",
     "car_after": {
       "alarm_sounding": false,
-      "doors": "unlocked",
+      "doors": "driver_unlocked",
       "horn_on": false,
       "lights_on": false,
       "power": "asleep",
@@ -610,7 +610,7 @@
     },
     "car_events": [
       "lights_on",
-      "doors_unlocked",
+      "driver_door_unlocked",
       "lights_off"
     ],
     "pack": "toyota_2015_main_body",
@@ -619,10 +619,10 @@
   },
   "unlock_safe_awake": {
     "battery_body": "{\n  \"voltage\": 12.6\n}",
-    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock_safe\",\n  \"output\": \"OBD RPM: 0\\nOBD Speed: 0 km/h\\n0x758 [lights_wake] POSITIVE: 58 02 70 11\\n0x758 [lights_on] POSITIVE: 58 02 70 11\\n0x758 [unlock_1] POSITIVE: 58 02 70 11\\n0x758 [unlock_2] POSITIVE: 58 02 70 11\\nveh_unlock_safe: welcome lights + unlock complete\\n0x758 [lights_off] POSITIVE: 58 02 70 11\",\n  \"runtime_ms\": 6350,\n  \"frames\": 5\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock_safe\",\n  \"output\": \"OBD RPM: 0\\nOBD Speed: 0 km/h\\n0x758 [lights_wake] POSITIVE: 58 02 70 11\\n0x758 [lights_on] POSITIVE: 58 02 70 11\\n0x758 [unlock_1] POSITIVE: 58 02 70 11\\nveh_unlock_safe: welcome lights + unlock complete\\n0x758 [lights_off] POSITIVE: 58 02 70 11\",\n  \"runtime_ms\": 5750,\n  \"frames\": 4\n}",
     "car_after": {
       "alarm_sounding": false,
-      "doors": "unlocked",
+      "doors": "driver_unlocked",
       "horn_on": false,
       "lights_on": false,
       "power": "awake",
@@ -638,7 +638,7 @@
     },
     "car_events": [
       "lights_on",
-      "doors_unlocked",
+      "driver_door_unlocked",
       "lights_off"
     ],
     "pack": "toyota_2015_main_body",
@@ -647,7 +647,7 @@
   },
   "unlock_safe_body_refuses": {
     "battery_body": "{\n  \"voltage\": 12.45\n}",
-    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock_safe\",\n  \"output\": \"OBD RPM: no reply (ECM asleep / ignition OFF)\\nOBD Speed: no reply (ECM asleep / ignition OFF)\\n0x758 [lights_wake] NEGATIVE: 58 03 7F 30 22\\n0x758 [lights_on] NEGATIVE: 58 03 7F 30 22\\n0x758 [unlock_1] NEGATIVE: 58 03 7F 30 22\\n0x758 [unlock_2] NEGATIVE: 58 03 7F 30 22\\nveh_unlock_safe: welcome lights + unlock complete\\n0x758 [lights_off] NEGATIVE: 58 03 7F 30 22\",\n  \"runtime_ms\": 8350,\n  \"frames\": 5\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock_safe\",\n  \"output\": \"OBD RPM: no reply (ECM asleep / ignition OFF)\\nOBD Speed: no reply (ECM asleep / ignition OFF)\\n0x758 [lights_wake] NEGATIVE: 58 03 7F 30 22\\n0x758 [lights_on] NEGATIVE: 58 03 7F 30 22\\n0x758 [unlock_1] NEGATIVE: 58 03 7F 30 22\\nveh_unlock_safe: welcome lights + unlock complete\\n0x758 [lights_off] NEGATIVE: 58 03 7F 30 22\",\n  \"runtime_ms\": 7750,\n  \"frames\": 4\n}",
     "car_after": {
       "alarm_sounding": false,
       "doors": "locked",
@@ -665,7 +665,6 @@
       "trunk_open": false
     },
     "car_events": [
-      "body_refused",
       "body_refused",
       "body_refused",
       "body_refused",

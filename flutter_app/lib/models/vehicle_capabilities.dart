@@ -100,6 +100,9 @@ class VehicleCapabilities {
   final Set<String> interlockedScripts;
   final Map<String, ScriptCapability> capabilities;
 
+  /// One thing the owner must know to use this car's commands, or ''.
+  final String ownerNote;
+
   /// True when this is the "unknown pack" fallback rather than a real manifest.
   final bool isFallback;
 
@@ -111,6 +114,7 @@ class VehicleCapabilities {
     this.allowedCanTxIds = const {},
     this.interlockedScripts = const {},
     this.capabilities = const {},
+    this.ownerNote = '',
     this.isFallback = false,
   });
 
@@ -145,6 +149,7 @@ class VehicleCapabilities {
         for (final x in (json['interlocked_scripts'] as List? ?? const [])) x.toString(),
       },
       capabilities: caps,
+      ownerNote: json['owner_note'] is String ? json['owner_note'] as String : '',
     );
   }
 
