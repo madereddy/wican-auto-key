@@ -439,6 +439,21 @@ class DriverDoorProbeTests(unittest.TestCase):
                 self.assertEqual([f for f in sent if f.startswith("40053011")], [self.FRAME] * times)
                 self.assertNotIn(self.ALL_DOORS, sent)
 
+    def test_walk_up_unlocks_at_once_when_the_body_ecu_is_awake(self):
+        src = (BERRY_DIR / "toyota_2015_main_body" / "veh_unlock_safe.be").read_text(encoding="utf-8")
+        on, off = "4005301500400000", "4005301500000000"
+        awake = run_script(src, {"rx": "40 02 70 15"})
+        self.assertEqual([e[3] for e in awake.can_tx], [on, self.FRAME, off])
+        first_unlock = next(i for i, e in enumerate(awake.events) if e[0] == "can_tx" and e[3] == self.FRAME)
+        self.assertFalse([e for e in awake.events[:first_unlock] if e[0] == "sleep_ms"])
+        # Asleep: a second wake-up frame before the unlock, as before.
+        asleep = run_script(src)
+        self.assertEqual([e[3] for e in asleep.can_tx], [on, on, self.FRAME, self.FRAME, off])
+
+    def test_welcome_lights_do_not_hold_up_the_walk_up_unlock(self):
+        src = (BERRY_DIR / "toyota_2015_main_body" / "veh_lights.be").read_text(encoding="utf-8")
+        self.assertLessEqual(run_script(src).runtime_ms(), 1500)
+
     def test_lock_and_unlock_log_the_reply(self):
         for name in ("veh_lock", "veh_unlock"):
             src = (BERRY_DIR / "toyota_2015_main_body" / f"{name}.be").read_text(encoding="utf-8")
@@ -608,7 +623,7 @@ class HarnessSelfTests(unittest.TestCase):
         self.assertTrue(any("not released" in e for e in errs), errs)
 
     def test_budget_overrun_is_caught(self):
-        mutated = self.src("veh_lights").replace("LIGHTS_HOLD_MS = 6000", "LIGHTS_HOLD_MS = 9000")
+        mutated = self.src("veh_lights").replace("LIGHTS_HOLD_MS = 1000", "LIGHTS_HOLD_MS = 9000")
         res = run_script(mutated)
         errs = check_actuation_run(res, mutated, {0x750}, "lights")
         self.assertTrue(any("runtime" in e for e in errs), errs)

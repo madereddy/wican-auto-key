@@ -149,7 +149,7 @@
   },
   "lights_asleep": {
     "battery_body": "{\n  \"voltage\": 12.45\n}",
-    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_lights\",\n  \"output\": \"veh_lights: ON\\nveh_lights: OFF\",\n  \"runtime_ms\": 6200,\n  \"frames\": 3\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_lights\",\n  \"output\": \"veh_lights: ON\\nveh_lights: OFF\",\n  \"runtime_ms\": 1200,\n  \"frames\": 3\n}",
     "car_after": {
       "alarm_sounding": false,
       "doors": "locked",
@@ -591,7 +591,7 @@
   },
   "unlock_safe_asleep": {
     "battery_body": "{\n  \"voltage\": 12.45\n}",
-    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock_safe\",\n  \"output\": \"OBD RPM: no reply (ECM asleep / ignition OFF)\\nOBD Speed: no reply (ECM asleep / ignition OFF)\\n0x758 [lights_wake] POSITIVE: 58 02 70 11\\n0x758 [lights_on] POSITIVE: 58 02 70 11\\n0x758 [unlock_1] POSITIVE: 58 02 70 11\\nveh_unlock_safe: welcome lights + unlock complete\\n0x758 [lights_off] POSITIVE: 58 02 70 11\",\n  \"runtime_ms\": 7750,\n  \"frames\": 4\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock_safe\",\n  \"output\": \"OBD RPM: no reply (ECM asleep / ignition OFF)\\nOBD Speed: no reply (ECM asleep / ignition OFF)\\n0x758 [lights_wake] POSITIVE: 58 02 70 11\\n0x758 [unlock_1] POSITIVE: 58 02 70 11\\nveh_unlock_safe: welcome lights + unlock complete\\n0x758 [lights_off] POSITIVE: 58 02 70 11\",\n  \"runtime_ms\": 7050,\n  \"frames\": 3\n}",
     "car_after": {
       "alarm_sounding": false,
       "doors": "driver_unlocked",
@@ -619,7 +619,7 @@
   },
   "unlock_safe_awake": {
     "battery_body": "{\n  \"voltage\": 12.6\n}",
-    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock_safe\",\n  \"output\": \"OBD RPM: 0\\nOBD Speed: 0 km/h\\n0x758 [lights_wake] POSITIVE: 58 02 70 11\\n0x758 [lights_on] POSITIVE: 58 02 70 11\\n0x758 [unlock_1] POSITIVE: 58 02 70 11\\nveh_unlock_safe: welcome lights + unlock complete\\n0x758 [lights_off] POSITIVE: 58 02 70 11\",\n  \"runtime_ms\": 5750,\n  \"frames\": 4\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock_safe\",\n  \"output\": \"OBD RPM: 0\\nOBD Speed: 0 km/h\\n0x758 [lights_wake] POSITIVE: 58 02 70 11\\n0x758 [unlock_1] POSITIVE: 58 02 70 11\\nveh_unlock_safe: welcome lights + unlock complete\\n0x758 [lights_off] POSITIVE: 58 02 70 11\",\n  \"runtime_ms\": 5050,\n  \"frames\": 3\n}",
     "car_after": {
       "alarm_sounding": false,
       "doors": "driver_unlocked",
@@ -647,7 +647,7 @@
   },
   "unlock_safe_body_refuses": {
     "battery_body": "{\n  \"voltage\": 12.45\n}",
-    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock_safe\",\n  \"output\": \"OBD RPM: no reply (ECM asleep / ignition OFF)\\nOBD Speed: no reply (ECM asleep / ignition OFF)\\n0x758 [lights_wake] NEGATIVE: 58 03 7F 30 22\\n0x758 [lights_on] NEGATIVE: 58 03 7F 30 22\\n0x758 [unlock_1] NEGATIVE: 58 03 7F 30 22\\nveh_unlock_safe: welcome lights + unlock complete\\n0x758 [lights_off] NEGATIVE: 58 03 7F 30 22\",\n  \"runtime_ms\": 7750,\n  \"frames\": 4\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_unlock_safe\",\n  \"output\": \"OBD RPM: no reply (ECM asleep / ignition OFF)\\nOBD Speed: no reply (ECM asleep / ignition OFF)\\n0x758 [lights_wake] NEGATIVE: 58 03 7F 30 22\\n0x758 [unlock_1] NEGATIVE: 58 03 7F 30 22\\nveh_unlock_safe: welcome lights + unlock complete\\n0x758 [lights_off] NEGATIVE: 58 03 7F 30 22\",\n  \"runtime_ms\": 7050,\n  \"frames\": 3\n}",
     "car_after": {
       "alarm_sounding": false,
       "doors": "locked",
@@ -665,7 +665,6 @@
       "trunk_open": false
     },
     "car_events": [
-      "body_refused",
       "body_refused",
       "body_refused",
       "body_refused"

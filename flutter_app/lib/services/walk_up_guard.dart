@@ -201,6 +201,9 @@ Object? decodeStoredJson(String? raw) {
 /// - Every [kSampleIntervalMs] each car's strongest RSSI seen in that window
 ///   (or `null` if unseen) is fed into that car's own [ProximityEngine] by the
 ///   [MultiVehicleProximityRouter].
+/// - An armed car that is being heard is sampled faster: its adverts close the
+///   window themselves once it is [MultiVehicleProximityRouter.quickWindow]
+///   old, so the 3 confirmations at the door take about 1.5 s, not 6 s.
 /// - Scan mode is `lowLatency` while ANY car is armed/approaching (fast walk-up
 ///   response) and `balanced` while all are in away-cooldown (battery).
 /// - Berry scripts run on ONE serial queue (all cars) so a slow script never
@@ -536,14 +539,16 @@ class WalkUpGuard {
     }
     if (_router.isEmpty) return;
     _router.onAdverts(samples);
+    if (_scriptsInFlight == 0 && _router.quickSampleReady) unawaited(tick(quick: true));
   }
 
   /// One sampling window. Does nothing while the previous one is still busy.
-  Future<void> tick() async {
+  /// [quick]: right after an advert, for armed cars only.
+  Future<void> tick({bool quick = false}) async {
     if (_tickBusy) return;
     _tickBusy = true;
     try {
-      await _tick();
+      await _tick(quick: quick);
     } finally {
       _tickBusy = false;
       await _saveHealth();
@@ -566,7 +571,7 @@ class WalkUpGuard {
     }
   }
 
-  Future<void> _tick() async {
+  Future<void> _tick({required bool quick}) async {
     try {
       final bluetoothOn = await _bluetoothOn();
       if (_router.isEmpty && _trial == null) {
@@ -601,17 +606,19 @@ class WalkUpGuard {
 
       // While our own GATT link is open (or just closed) WiCAN is not
       // advertising: the router drops the window instead of treating it as
-      // "away" (for every car: the radio and scan are shared).
+      // "away" (for every car: the radio and scan are shared). A quick tick
+      // needs no settling time: the car was just heard, and it never reads
+      // silence as away.
       final settledAt = _scriptEndedAt;
       final ownLinkOpen = _scriptsInFlight > 0 ||
-          (settledAt != null && _clock().difference(settledAt).abs() < _postScriptSettle);
+          (!quick && settledAt != null && _clock().difference(settledAt).abs() < _postScriptSettle);
       // The app (Drive, Sensors, Connect) may hold a link too. Ask Android
       // itself, so an app that crashed cannot leave the guard stuck.
       final held = _heldLinks.update(connectedIds: await _connectedCars(), ownLinkOpen: ownLinkOpen);
       if (held.queryFailed) _health.onLinkQueryFailed();
       held.atCar.forEach(_router.markAtCar);
 
-      final result = _router.tick(linkOpen: held.linkOpen || !_scanIsLive);
+      final result = _router.tick(linkOpen: held.linkOpen || !_scanIsLive, quick: quick);
       if (result.suppressed) return;
 
       var needsNotification = false;

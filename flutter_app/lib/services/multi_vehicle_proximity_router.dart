@@ -83,6 +83,9 @@ class _VehicleGuard {
   /// address, and the old entry stays in the scan results for a while).
   final Map<String, DateTime> lastAdvertAt = {};
   int? windowBestRssi;
+
+  /// When this car's current sampling window opened (null: not known yet).
+  DateTime? windowOpenedAt;
   DateTime? lastSeenAt;
   int? lastRssi;
   ProximityState? lastNotifiedState;
@@ -121,6 +124,16 @@ class _VehicleGuard {
 class MultiVehicleProximityRouter {
   static const Duration recentSeenWindow = Duration(seconds: 30);
   static const Duration tapConfirmValidFor = Duration(seconds: 120);
+
+  /// Shortest window of an armed car that is being heard: the walk-up reacts
+  /// at iPhone speed (rssiSampleInterval in WicanIosProximityBridge.swift).
+  static const Duration quickWindow = Duration(milliseconds: 500);
+
+  /// Silence this long is a sample of its own ("not seen").
+  static const Duration fullWindow = Duration(seconds: 2);
+
+  /// Timers fire a little early or late; a window this close to full is full.
+  static const Duration _tickSlack = Duration(milliseconds: 250);
 
   final DateTime Function() _clock;
   final Map<String, _VehicleGuard> _guards = {};
@@ -239,13 +252,56 @@ class MultiVehicleProximityRouter {
     }
   }
 
-  /// Closes one sampling window for every car.
-  RouterTickResult tick({required bool linkOpen}) {
+  /// Armed cars take quick windows. Not while walk-away relock watches the car:
+  /// it keeps its 2 s pace, so a short fade beside the car never locks it.
+  bool _isQuick(_VehicleGuard g) =>
+      !g.relock.isWatching &&
+      (g.engine.state == ProximityState.armedAway || g.engine.state == ProximityState.approaching);
+
+  /// Time since [g]'s window opened, or null when unknown (first window, or
+  /// the phone's clock was set back): the window then counts as full.
+  Duration? _windowAge(_VehicleGuard g, DateTime now) {
+    final age = g.windowOpenedAt == null ? null : now.difference(g.windowOpenedAt!);
+    return age == null || age.isNegative ? null : age;
+  }
+
+  bool _quickReady(_VehicleGuard g, DateTime now) {
+    if (g.windowBestRssi == null || !_isQuick(g)) return false;
+    final age = _windowAge(g, now);
+    return age == null || age >= quickWindow;
+  }
+
+  /// `true` when a fresh advert of an armed car is worth a [tick] with
+  /// `quick: true` now, instead of at the end of the 2 s window.
+  bool get quickSampleReady {
+    final now = _clock();
+    return _guards.values.any((g) => _quickReady(g, now));
+  }
+
+  /// Closes the sampling windows that are due.
+  ///
+  /// The regular tick (every [fullWindow]) closes every car's window. A
+  /// [quick] tick, right after an advert, closes only the windows of armed
+  /// cars that were heard for at least [quickWindow]. It never reports a car
+  /// as unseen, and a regular tick soon after one waits for a full window
+  /// before it does: a short silence is not "walked away".
+  RouterTickResult tick({required bool linkOpen, bool quick = false}) {
+    final now = _clock();
     // Always take (and reset) every window so stale samples never leak across.
     final samples = <String, int?>{};
     for (final entry in _guards.entries) {
-      samples[entry.key] = entry.value.windowBestRssi;
-      entry.value.windowBestRssi = null;
+      final g = entry.value;
+      if (!linkOpen) {
+        if (quick) {
+          if (!_quickReady(g, now)) continue;
+        } else if (_isQuick(g) && !_quickReady(g, now)) {
+          final age = _windowAge(g, now);
+          if (age != null && age < fullWindow - _tickSlack) continue;
+        }
+      }
+      samples[entry.key] = g.windowBestRssi;
+      g.windowBestRssi = null;
+      g.windowOpenedAt = now;
     }
     if (linkOpen) {
       return const RouterTickResult(suppressed: true);
@@ -256,6 +312,7 @@ class MultiVehicleProximityRouter {
     for (final entry in _guards.entries) {
       final id = entry.key;
       final g = entry.value;
+      if (!samples.containsKey(id)) continue; // its window is still open
       final sample = samples[id];
       final eval = g.engine.onScanSample(rssi: sample);
       g.lastReason = eval.reason;

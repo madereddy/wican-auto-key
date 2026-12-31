@@ -168,6 +168,29 @@ class World implements GuardRadio, GuardStore, GuardNotifier {
       await guard.idle.timeout(const Duration(seconds: 5));
     }
   }
+
+  /// Like the real radio: an advert every 100 ms from each car in range, a
+  /// regular tick every 2 s. Stops when a script was sent; returns how long it took.
+  Future<Duration?> live(Duration d, {int? Function(Duration t)? corolla, int? Function(Duration t)? second}) async {
+    final before = sent.length;
+    const step = Duration(milliseconds: 100);
+    for (var t = step; t <= d; t += step) {
+      now = now.add(step);
+      final a = corolla?.call(t);
+      final b = second?.call(t);
+      if (isScanning && (a != null || b != null)) {
+        guard.onAdverts([
+          if (a != null) AdvertSample(address: _corolla, advName: 'WiC_A', rssi: a, timestamp: now),
+          if (b != null) AdvertSample(address: _second, advName: 'WiC_B', rssi: b, timestamp: now),
+        ]);
+      }
+      if (t.inMilliseconds % 2000 == 0) await guard.tick();
+      await pumpEventQueue();
+      await guard.idle.timeout(const Duration(seconds: 5));
+      if (sent.length > before) return t;
+    }
+    return null;
+  }
 }
 
 const min1 = Duration(minutes: 1);
@@ -395,6 +418,60 @@ void main() {
         await w.spend(const Duration(seconds: 2));
       }
       expect(w.scans.length - before, lessThanOrEqualTo(4));
+    });
+  });
+
+  group('speed at the door', () {
+    setUp(() => begin(two: true));
+
+    test('unlocks within 2 s of reaching the door', () async {
+      await w.spend(min5);
+      final took = await w.live(const Duration(seconds: 20), corolla: (_) => _door);
+      expect(w.sent, ['veh_unlock_safe']);
+      expect(took, lessThanOrEqualTo(const Duration(seconds: 2)));
+    });
+
+    test('walking up from far: within 3 s of the signal reaching the door level', () async {
+      await w.spend(min5);
+      // -84 dBm, 2 dB stronger every second: -62 (the door) after 11 s.
+      final took = await w.live(const Duration(seconds: 40),
+          corolla: (t) => (-84 + t.inMilliseconds ~/ 500).clamp(-84, _door));
+      expect(w.sent, ['veh_unlock_safe']);
+      expect(took, greaterThan(const Duration(seconds: 11)));
+      expect(took, lessThanOrEqualTo(const Duration(seconds: 14)));
+    });
+
+    test('reflections of 0.4 s every 3 s from across the lot: nothing', () async {
+      await w.spend(min5);
+      await w.live(min2, corolla: (t) => t.inMilliseconds % 3000 < 400 ? _door : -80);
+      expect(w.sent, isEmpty);
+    });
+
+    test('standing at the door before the 90 s are over: nothing, however fast the adverts', () async {
+      await w.spend(const Duration(seconds: 60));
+      await w.live(min2, corolla: (_) => _door);
+      expect(w.sent, isEmpty);
+    });
+
+    test('welcome lights first: the unlock follows within 2 s of the lights script ending', () async {
+      final cars = jsonDecode(w.stored[kStoreVehiclesJson]!) as List;
+      (cars.first as Map)['proximity']['stage1WelcomeLights'] = true;
+      w.stored[kStoreVehiclesJson] = jsonEncode(cars);
+      await w.boot();
+      await w.spend(min5);
+      await w.live(const Duration(seconds: 5), corolla: (_) => -70);
+      expect(w.sent, ['veh_lights']);
+      final took = await w.live(const Duration(seconds: 20), corolla: (_) => -45);
+      expect(w.sent, ['veh_lights', 'veh_unlock_safe']);
+      expect(took, lessThanOrEqualTo(const Duration(seconds: 2)));
+    });
+
+    test('a second car heard only now and then does not slow down or unlock', () async {
+      await w.spend(min5);
+      final took = await w.live(const Duration(seconds: 20),
+          corolla: (_) => _door, second: (t) => t.inMilliseconds % 1500 == 0 ? -80 : null);
+      expect(w.sent, ['veh_unlock_safe']);
+      expect(took, lessThanOrEqualTo(const Duration(seconds: 2)));
     });
   });
 

@@ -195,6 +195,69 @@ void main() {
     expect(r.actions, isEmpty, reason: '1/3 confirmations only');
   });
 
+  group('quick windows', () {
+    void hear(int rssi, {String address = _addrA}) => router.onAdverts(
+        [AdvertSample(address: address, advName: null, rssi: rssi, timestamp: now)]);
+    void wait(int ms) => now = now.add(Duration(milliseconds: ms));
+
+    setUp(() => router.sync([carA, carB]));
+
+    test('never in cooldown', () {
+      hear(-50);
+      expect(router.quickSampleReady, isFalse);
+      expect(router.tick(linkOpen: false, quick: true).updates, isEmpty);
+    });
+
+    test('still need 3 windows of at least 0.5 s each', () {
+      armBoth();
+      final actions = <RouterAction>[];
+      final start = now;
+      while (actions.isEmpty) {
+        hear(-50);
+        if (router.quickSampleReady) actions.addAll(router.tick(linkOpen: false, quick: true).actions);
+        wait(100);
+      }
+      expect(actions.single.kind, RouterActionKind.unlock);
+      expect(now.difference(start), greaterThanOrEqualTo(const Duration(seconds: 1)));
+    });
+
+    test('leave a car that was not heard alone', () {
+      armBoth();
+      hear(-50);
+      final r = router.tick(linkOpen: false, quick: true);
+      expect(r.updates.map((u) => u.vehicleId), [carA.id]);
+    });
+
+    test('a regular tick right after one does not read the short silence as away', () {
+      armBoth();
+      hear(-50);
+      router.tick(linkOpen: false, quick: true);
+      expect(router.stateOf(carA.id), ProximityState.approaching);
+      wait(300);
+      router.tick(linkOpen: false);
+      expect(router.stateOf(carA.id), ProximityState.approaching);
+      wait(2000);
+      router.tick(linkOpen: false);
+      expect(router.stateOf(carA.id), ProximityState.armedAway);
+    });
+
+    test('not while walk-away relock watches the car', () {
+      router.onLockCommanded(carA.id, locked: false);
+      router.forceArm(carA.id);
+      expect(router.stateOf(carA.id), ProximityState.armedAway);
+      expect(router.relockOf(carA.id)!.isWatching, isTrue);
+      hear(-50);
+      expect(router.quickSampleReady, isFalse);
+    });
+
+    test('an open link drops the window', () {
+      armBoth();
+      hear(-50);
+      expect(router.tick(linkOpen: true, quick: true).suppressed, isTrue);
+      expect(router.quickSampleReady, isFalse);
+    });
+  });
+
   test('walk-away relock targets only the car that was unlocked', () {
     router.sync([carA, carB]);
     armBoth();
