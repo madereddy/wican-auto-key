@@ -184,10 +184,14 @@ if !is_safe_to_actuate()
   return
 end
 
-send_750_and_log('lights_wake', LIGHTS_ON)
-sleep_ms(200)
-send_750_and_log('lights_on', LIGHTS_ON)
-sleep_ms(150)
+# An answer means the body ECU is awake: unlock at once. Only a silent (still
+# sleeping) one gets the pause and the second wake-up frame first.
+var awake = send_750_and_log('lights_wake', LIGHTS_ON)
+if awake == nil || awake == ''
+  sleep_ms(200)
+  send_750_and_log('lights_on', LIGHTS_ON)
+  sleep_ms(150)
+end
 
 var first = send_750_and_log('unlock_1', UNLOCK_FRAME)
 var sent = first != nil
