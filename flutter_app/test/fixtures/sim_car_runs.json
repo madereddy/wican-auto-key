@@ -149,7 +149,7 @@
   },
   "lights_asleep": {
     "battery_body": "{\n  \"voltage\": 12.45\n}",
-    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_lights\",\n  \"output\": \"veh_lights: ON\\nveh_lights: OFF\",\n  \"runtime_ms\": 6200,\n  \"frames\": 3\n}",
+    "body": "{\n  \"ok\": true,\n  \"name\": \"veh_lights\",\n  \"output\": \"veh_lights: ON\\nveh_lights: OFF\",\n  \"runtime_ms\": 1200,\n  \"frames\": 3\n}",
     "car_after": {
       "alarm_sounding": false,
       "doors": "locked",

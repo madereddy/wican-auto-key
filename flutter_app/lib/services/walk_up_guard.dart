@@ -606,10 +606,12 @@ class WalkUpGuard {
 
       // While our own GATT link is open (or just closed) WiCAN is not
       // advertising: the router drops the window instead of treating it as
-      // "away" (for every car: the radio and scan are shared).
+      // "away" (for every car: the radio and scan are shared). A quick tick
+      // needs no settling time: the car was just heard, and it never reads
+      // silence as away.
       final settledAt = _scriptEndedAt;
       final ownLinkOpen = _scriptsInFlight > 0 ||
-          (settledAt != null && _clock().difference(settledAt).abs() < _postScriptSettle);
+          (!quick && settledAt != null && _clock().difference(settledAt).abs() < _postScriptSettle);
       // The app (Drive, Sensors, Connect) may hold a link too. Ask Android
       // itself, so an app that crashed cannot leave the guard stuck.
       final held = _heldLinks.update(connectedIds: await _connectedCars(), ownLinkOpen: ownLinkOpen);

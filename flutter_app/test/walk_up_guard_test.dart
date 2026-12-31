@@ -453,6 +453,19 @@ void main() {
       expect(w.sent, isEmpty);
     });
 
+    test('welcome lights first: the unlock follows within 2 s of the lights script ending', () async {
+      final cars = jsonDecode(w.stored[kStoreVehiclesJson]!) as List;
+      (cars.first as Map)['proximity']['stage1WelcomeLights'] = true;
+      w.stored[kStoreVehiclesJson] = jsonEncode(cars);
+      await w.boot();
+      await w.spend(min5);
+      await w.live(const Duration(seconds: 5), corolla: (_) => -70);
+      expect(w.sent, ['veh_lights']);
+      final took = await w.live(const Duration(seconds: 20), corolla: (_) => -45);
+      expect(w.sent, ['veh_lights', 'veh_unlock_safe']);
+      expect(took, lessThanOrEqualTo(const Duration(seconds: 2)));
+    });
+
     test('a second car heard only now and then does not slow down or unlock', () async {
       await w.spend(min5);
       final took = await w.live(const Duration(seconds: 20),

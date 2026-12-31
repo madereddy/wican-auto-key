@@ -379,7 +379,7 @@ class _SafetyProximityContentState extends State<_SafetyProximityContent> {
             contentPadding: EdgeInsets.zero,
             title: const Text('Welcome Lights First'),
             subtitle: Text(
-              'Lights the car at ${_dist(_cfg.welcomeLightsRssiDbm)}, before the doors unlock',
+              'Flashes the lights at ${_dist(_cfg.welcomeLightsRssiDbm)}. Can delay the unlock by a few seconds',
               style: const TextStyle(fontSize: 12, color: Colors.white54),
             ),
             value: _cfg.stage1WelcomeLights,

@@ -697,7 +697,7 @@ BringupPlan _corollaPlan() => BringupPlan(
           precondition: 'Dark enough to see the lights, headlight stalk OFF',
           actuates: true,
           instructions: ['Time how long the lights stay on. Write the seconds in the notes.'],
-          observation: 'Did the lights stay on for about 6 seconds, then turn off?',
+          observation: 'Did the lights stay on for about 1 second, then turn off?',
         ),
         const BringupStep(
           id: 'driver_door',

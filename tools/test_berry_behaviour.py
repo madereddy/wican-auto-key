@@ -450,6 +450,10 @@ class DriverDoorProbeTests(unittest.TestCase):
         asleep = run_script(src)
         self.assertEqual([e[3] for e in asleep.can_tx], [on, on, self.FRAME, self.FRAME, off])
 
+    def test_welcome_lights_do_not_hold_up_the_walk_up_unlock(self):
+        src = (BERRY_DIR / "toyota_2015_main_body" / "veh_lights.be").read_text(encoding="utf-8")
+        self.assertLessEqual(run_script(src).runtime_ms(), 1500)
+
     def test_lock_and_unlock_log_the_reply(self):
         for name in ("veh_lock", "veh_unlock"):
             src = (BERRY_DIR / "toyota_2015_main_body" / f"{name}.be").read_text(encoding="utf-8")
@@ -619,7 +623,7 @@ class HarnessSelfTests(unittest.TestCase):
         self.assertTrue(any("not released" in e for e in errs), errs)
 
     def test_budget_overrun_is_caught(self):
-        mutated = self.src("veh_lights").replace("LIGHTS_HOLD_MS = 6000", "LIGHTS_HOLD_MS = 9000")
+        mutated = self.src("veh_lights").replace("LIGHTS_HOLD_MS = 1000", "LIGHTS_HOLD_MS = 9000")
         res = run_script(mutated)
         errs = check_actuation_run(res, mutated, {0x750}, "lights")
         self.assertTrue(any("runtime" in e for e in errs), errs)
